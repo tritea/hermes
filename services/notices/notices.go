@@ -1,0 +1,140 @@
+// Package notices 是提醒域的业务（architecture.md 第 4 节方向表里的 notify）：
+// 一轮工作结束的提醒创建、列表与已读标记。创建由 services/turns 在 §3.3
+// 的提醒分支调用；列表与已读服务 transports/http 的通知接口（api.md 第 7 节）。
+//
+// 依赖：model、pkg（含 pkg/realtime 总线）、services/userfeed（事件流写入）。
+// 仓储接口在本包导出，由 repository/notice 实现；本包不接触 *gorm.DB。
+package notices
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+
+	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/clock"
+	"git.podcode.net/podcode/hermes/pkg/realtime"
+	"git.podcode.net/podcode/hermes/services"
+)
+
+// Transactor 把事务经 context 传播给仓储，由 repository.TxRunner 实现。
+type Transactor interface {
+	WithinTx(ctx context.Context, fn func(ctx context.Context) error) error
+}
+
+// NoticeStore 是提醒的仓储能力，由 repository/notice.Store 实现。
+// 全部方法带属主条件（ADR-0006）。
+type NoticeStore interface {
+	CreateNotice(ctx context.Context, n *model.Notice) error
+	GetNoticeByID(ctx context.Context, userID, noticeID string) (*model.Notice, error)
+	ListNoticesByUser(ctx context.Context, userID string, page, limit int) ([]model.Notice, int64, error)
+	MarkNoticeRead(ctx context.Context, userID, noticeID string, at time.Time) (bool, error)
+}
+
+// FeedAppender 是用户事件流的写入能力，由 services/userfeed.Service 实现。
+type FeedAppender interface {
+	Append(ctx context.Context, userID string, typ model.UserEventType, refID string, payload map[string]any) (model.UserEvent, error)
+}
+
+// NotificationEnqueuer 是通知出站表的入队能力（票 13）：提醒创建时
+// 与提醒行同事务写出站行。由 services/notify.Service 实现。
+type NotificationEnqueuer interface {
+	EnqueueNoticeNotification(ctx context.Context, userID, noticeID string) error
+}
+
+// Config 是构造参数。Clock、Tx、Store、Feed 必填；Bus 与 Notifications
+// 允许为 nil（不往总线发布 / 不写出站行——测试可省）。
+type Config struct {
+	Clock         clock.Clock
+	Tx            Transactor
+	Store         NoticeStore
+	Feed          FeedAppender
+	Bus           *realtime.Bus
+	Notifications NotificationEnqueuer
+	Log           *slog.Logger
+}
+
+// Service 是提醒域服务。
+type Service struct {
+	clock         clock.Clock
+	tx            Transactor
+	store         NoticeStore
+	feed          FeedAppender
+	bus           *realtime.Bus
+	notifications NotificationEnqueuer
+	log           *slog.Logger
+}
+
+// New 按配置构造服务。
+func New(cfg Config) *Service {
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+	return &Service{
+		clock:         cfg.Clock,
+		tx:            cfg.Tx,
+		store:         cfg.Store,
+		feed:          cfg.Feed,
+		bus:           cfg.Bus,
+		notifications: cfg.Notifications,
+		log:           cfg.Log,
+	}
+}
+
+// newNoticeID 生成 UUIDv7；熵不足时退回 v4，不为这个拒绝一条提醒。
+func newNoticeID() string {
+	id, err := uuid.NewV7()
+	if err != nil {
+		id = uuid.New()
+	}
+	return id.String()
+}
+
+// wrapNotFound 把仓储的 ErrNotFound 映射成 404（api.md 第 2 节）：
+// 查不到、非属主一律 404，不泄露是否存在（ADR-0005）。
+func wrapNotFound(err error) error {
+	if errors.Is(err, model.ErrNotFound) {
+		return services.NewError(404, model.CodeNotFound, "资源不存在，或不属于当前用户")
+	}
+	return err
+}
+
+// noticesDefaultLimit 是分页参数缺省时的每页条数（传输层也有自己的
+// 默认与上限，这里是服务层的兜底）。
+const noticesDefaultLimit = 20
+
+// List 分页取属主的提醒（api.md 第 7 节）：新的在前。
+func (s *Service) List(ctx context.Context, userID string, page, limit int) ([]model.Notice, int64, error) {
+	if page < 1 {
+		page = 1
+	}
+	if limit < 1 {
+		limit = noticesDefaultLimit
+	}
+	return s.store.ListNoticesByUser(ctx, userID, page, limit)
+}
+
+// MarkRead 标记属主的一条提醒已读（api.md 第 7 节）：幂等——已经读过的
+// 再标一次仍成功；未知或非属主 404，不泄露是否存在。
+func (s *Service) MarkRead(ctx context.Context, userID, noticeID string) (*model.Notice, error) {
+	row, err := s.store.GetNoticeByID(ctx, userID, noticeID)
+	if err != nil {
+		return nil, wrapNotFound(err)
+	}
+	now := s.clock.Now()
+	ok, err := s.store.MarkNoticeRead(ctx, userID, noticeID, now)
+	if err != nil {
+		return nil, fmt.Errorf("failed to mark notice read: %w", err)
+	}
+	if ok {
+		row.ReadAt = ptrOf(now)
+	}
+	return row, nil
+}
+
+// ptrOf 构造时间指针的小帮手。
+func ptrOf(t time.Time) *time.Time { return &t }

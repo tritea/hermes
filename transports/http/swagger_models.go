@@ -1,0 +1,398 @@
+// Swagger 文档用的响应形态：只服务于文档生成（swag init 读取这里的
+// 结构体与 JSON 标签），处理器不引用它们。字段以 api.md 为准，与处理器
+// 的 gin.H 一致；对应形态的断言在 *_flow_test.go（黑盒用例锁住形状，
+// 防止文档类型与实际响应漂移）。
+package http
+
+import "time"
+
+// LoginResponse 是 login 的 data（api.md 第 5 节：200，同 refresh）。
+type LoginResponse struct {
+	AccessToken  string      `json:"access_token" example:"eyJhbGciOiJIUzI1NiJ9…"`
+	RefreshToken string      `json:"refresh_token" example:"8J6s…"`
+	ExpiresIn    int64       `json:"expires_in" example:"7200"`
+	User         UserPayload `json:"user"`
+}
+
+// VerifyEmailResponse 是 verify-email 的 data：验证后直接登录，
+// 不带 expires_in（api.md 第 5 节）。
+type VerifyEmailResponse struct {
+	AccessToken  string      `json:"access_token"`
+	RefreshToken string      `json:"refresh_token"`
+	User         UserPayload `json:"user"`
+}
+
+// UserPayload 是 user 的形态（api.md 第 5 节）：id、email、role、status、
+// email_verified、created_at、settings。
+type UserPayload struct {
+	ID            string          `json:"id"`
+	Email         string          `json:"email"`
+	Role          string          `json:"role" example:"user" enums:"user,admin"`
+	Status        string          `json:"status" example:"active" enums:"pending,active,disabled"`
+	EmailVerified bool            `json:"email_verified"`
+	CreatedAt     time.Time       `json:"created_at"`
+	Settings      SettingsPayload `json:"settings"`
+}
+
+// SettingsPayload 是 settings 的形态（api.md 第 5、10 节）。
+type SettingsPayload struct {
+	NotifyEmail         bool   `json:"notify_email"`
+	NotifyPush          bool   `json:"notify_push"`
+	GraceSeconds        int    `json:"grace_seconds" example:"15"`
+	WaitSeconds         int    `json:"wait_seconds" example:"300"`
+	PresenceSeconds     int    `json:"presence_seconds" example:"300"`
+	FollowupSeconds     int    `json:"followup_seconds" example:"60"`
+	DenyOnTimeout       bool   `json:"deny_on_timeout"`
+	DenyMessage         string `json:"deny_message"`
+	InstructionTTLHours int    `json:"instruction_ttl_hours" example:"72"`
+	Locale              string `json:"locale" example:"zh-CN"`
+}
+
+// SessionItem 是登录列表里的一条（api.md 第 5 节）。
+type SessionItem struct {
+	ID         string    `json:"id"`
+	UserAgent  string    `json:"user_agent"`
+	IP         string    `json:"ip"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	IsCurrent  bool      `json:"is_current"`
+}
+
+// CreateTokenResponse 是创建 API Token 的 data：token 是明文，
+// 只在这里出现一次（api.md 第 6 节）。
+type CreateTokenResponse struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name" example:"工作笔记本"`
+	Token     string    `json:"token" example:"hermes_EUqV5NZ2Zy3T_6W9GU9cyTyWgAaUupBB1uq7RUBouXvJ_elcME08h"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// APITokenItem 是 Token 列表里的一条：永远没有明文（api.md 第 6 节）。
+type APITokenItem struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	PublicID   string     `json:"public_id" example:"EUqV5NZ2Zy3T"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	RevokedAt  *time.Time `json:"revoked_at"`
+}
+
+// HealthResponse 是健康探针的响应：不带包络，路径不带 /api/v1 前缀
+// （api.md 第 12 节）。
+type HealthResponse struct {
+	Status string `json:"status" example:"ok" enums:"ok,ready,unavailable"`
+}
+
+// MeResponse 是 GET /auth/me 的 data：{user}。
+type MeResponse struct {
+	User UserPayload `json:"user"`
+}
+
+// HookConfigResponse 是 GET /tokens/hook-config 的 data。形态就是
+// model.HookConfig（带 JSON 标签），注解直接引用它。
+
+// 请求体形态：绑定层只要求必填，业务规则在服务层（swagger 只描述字段）。
+
+// RegisterRequest 是注册与登录的请求体（api.md 第 5 节）。
+type RegisterRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+// EmailRequest 是只带邮箱的请求体：重发验证码与找回密码。
+type EmailRequest struct {
+	Email string `json:"email"`
+}
+
+// VerifyEmailRequest 是验证邮箱的请求体。
+type VerifyEmailRequest struct {
+	Email string `json:"email"`
+	Code  string `json:"code"`
+}
+
+// RefreshRequest 是续期与退出的请求体。
+type RefreshRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
+// ResetPasswordRequest 是重置口令的请求体。
+type ResetPasswordRequest struct {
+	Token       string `json:"token"`
+	NewPassword string `json:"new_password"`
+}
+
+// ChangePasswordRequest 是修改口令的请求体。
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+// CreateTokenRequest 是创建 API Token 的请求体：名称 1 到 64 个字符。
+type CreateTokenRequest struct {
+	Name string `json:"name"`
+}
+
+// EmptyResponse 是恒定回应 {}（api.md 第 5 节：注册、重发验证码、
+// 找回密码三个接口无论邮箱是否存在，回应都一样）。
+type EmptyResponse struct {
+}
+
+// HookResponseDoc 是 hook 接收接口的回应形态（api.md 第 4 节的回应表）：
+// 不带回决定是空对象 {}；带决定的形态由服务端按请求构造（ADR-0004），
+// 随票 07、票 10 逐项出现，文档随实现更新。
+type HookResponseDoc struct {
+}
+
+// DecisionBodyDoc 是决策请求体（api.md 第 7 节，按请求类型区分）。
+type DecisionBodyDoc struct {
+	Type      string            `json:"type"`
+	Message   *string           `json:"message,omitempty"`
+	Interrupt bool              `json:"interrupt,omitempty"`
+	Answers   map[string]string `json:"answers,omitempty"`
+}
+
+// DecisionResultDoc 是提交决策的回应（api.md 第 7 节）。
+type DecisionResultDoc struct {
+	Status         string `json:"status"`
+	ResponseStatus string `json:"response_status"`
+}
+
+// RequestsListDoc 是请求列表的回应壳（分页 meta 见包络）。
+type RequestsListDoc struct {
+	Items []RequestSummaryDoc `json:"items"`
+}
+
+// RequestSummaryDoc 是请求列表条目。
+type RequestSummaryDoc struct {
+	ID          string            `json:"id"`
+	Kind        string            `json:"kind"`
+	Status      string            `json:"status"`
+	ToolName    string            `json:"tool_name"`
+	Summary     string            `json:"summary"`
+	CreatedAt   string            `json:"created_at"`
+	WaitUntil   *string           `json:"wait_until"`
+	SecondsLeft int               `json:"seconds_left"`
+	Session     RequestSessionDoc `json:"session"`
+	Token       RequestTokenDoc   `json:"token"`
+}
+
+// RequestDetailDoc 是请求详情（api.md 第 7 节详情形态）。
+type RequestDetailDoc struct {
+	RequestSummaryDoc
+	RiskFlags      []string     `json:"risk_flags"`
+	Content        ContentDoc   `json:"content"`
+	Decision       *DecisionDoc `json:"decision"`
+	ResponseStatus string       `json:"response_status"`
+}
+
+// ContentDoc 是请求正文的文档占位：permission 是原始 tool_input，
+// question 是 {questions:[...]}，plan 是 {plan:"..."}。
+type ContentDoc struct {
+	// 原始 JSON 形态随 kind 变化，文档只给外壳。
+}
+
+// DecisionDoc 是请求结束后的决策记录视图。
+type DecisionDoc struct {
+	Type    string            `json:"type"`
+	Via     string            `json:"via"`
+	Message string            `json:"message,omitempty"`
+	Answers map[string]string `json:"answers,omitempty"`
+}
+
+// RequestSessionDoc 是详情里的会话摘要。
+type RequestSessionDoc struct {
+	ID          string `json:"id"`
+	ProjectName string `json:"project_name"`
+	CWD         string `json:"cwd"`
+	State       string `json:"state"`
+}
+
+// RequestTokenDoc 是详情里的来源 Token 摘要。
+type RequestTokenDoc struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// InstructionItem 是指令对象（api.md 第 8 节）：REST 列表、创建回应与
+// instruction.updated 事件载荷同一条视图路径（model.InstructionViewOf）。
+type InstructionItem struct {
+	ID           string  `json:"id"`
+	Body         string  `json:"body"`
+	Status       string  `json:"status" example:"queued" enums:"queued,delivered,expired,cancelled"`
+	CreatedVia   string  `json:"created_via" example:"web" enums:"web,api"`
+	CreatedAt    string  `json:"created_at"`
+	DeliveredAt  *string `json:"delivered_at"`
+	DeliveredVia string  `json:"delivered_via" example:"prompt_submit" enums:",followup,turn_end,prompt_submit"`
+}
+
+// CreateInstructionRequest 是下指令的请求体：正文最多 9000 个字符
+// （api.md 第 8 节）。
+type CreateInstructionRequest struct {
+	Body string `json:"body"`
+}
+
+// NoticesListDoc 是提醒列表的回应壳（分页 meta 见包络）。
+type NoticesListDoc struct {
+	Items []NoticeItemDoc `json:"items"`
+}
+
+// NoticeItemDoc 是提醒列表条目（api.md 第 7 节）：body 是解密后的正文，
+// 到期清理置空后是空串。session 只带会话 ID。
+type NoticeItemDoc struct {
+	ID        string  `json:"id"`
+	Kind      string  `json:"kind" example:"turn_finished" enums:"turn_finished"`
+	Title     string  `json:"title" example:"hermes"`
+	Body      string  `json:"body"`
+	ReadAt    *string `json:"read_at"`
+	CreatedAt string  `json:"created_at"`
+	SessionID string  `json:"session_id"`
+}
+
+// NoticeSummaryDoc 是提醒的摘要视图（api.md 第 9 节 notice.created 的
+// payload：不含正文）。事件载荷由 model.NoticeSummaryOf 拼，形态一致。
+type NoticeSummaryDoc struct {
+	ID        string  `json:"id"`
+	SessionID string  `json:"session_id"`
+	Kind      string  `json:"kind" example:"turn_finished" enums:"turn_finished"`
+	Title     string  `json:"title"`
+	ReadAt    *string `json:"read_at"`
+	CreatedAt string  `json:"created_at"`
+}
+
+// PatchSettingsRequest 是部分更新设置的请求体（api.md 第 10 节）：
+// 指针字段区分“没给”与“零值”，至少给出一个字段。
+type PatchSettingsRequest struct {
+	NotifyEmail         *bool   `json:"notify_email"`
+	NotifyPush          *bool   `json:"notify_push"`
+	GraceSeconds        *int    `json:"grace_seconds" example:"15"`
+	WaitSeconds         *int    `json:"wait_seconds" example:"300"`
+	PresenceSeconds     *int    `json:"presence_seconds" example:"300"`
+	FollowupSeconds     *int    `json:"followup_seconds" example:"60"`
+	DenyOnTimeout       *bool   `json:"deny_on_timeout"`
+	DenyMessage         *string `json:"deny_message"`
+	InstructionTTLHours *int    `json:"instruction_ttl_hours" example:"72"`
+	Locale              *string `json:"locale" example:"zh-CN"`
+}
+
+// VapidKeyDoc 是 GET /push/vapid-key 的回应：VAPID 公钥（base64url），
+// 前端转成 Uint8Array 作 applicationServerKey。
+type VapidKeyDoc struct {
+	PublicKey string `json:"public_key"`
+}
+
+// PushSubscriptionRequest 是推送订阅的请求体（api.md 第 10 节）。
+type PushSubscriptionRequest struct {
+	Endpoint string               `json:"endpoint"`
+	Keys     PushSubscriptionKeys `json:"keys"`
+}
+
+// PushSubscriptionKeys 是订阅里的浏览器密钥。
+type PushSubscriptionKeys struct {
+	P256DH string `json:"p256dh"`
+	Auth   string `json:"auth"`
+}
+
+// UnsubscribeRequest 是撤销订阅的请求体：按 endpoint 定位。
+type UnsubscribeRequest struct {
+	Endpoint string `json:"endpoint"`
+}
+
+// —— 管理员接口的文档形态（api.md 第 11 节，票 14） ——
+
+// AdminSetStatusDoc 是 PATCH /admin/users/{id} 的请求体。
+type AdminSetStatusDoc struct {
+	Status string `json:"status" example:"disabled" enums:"active,disabled"`
+}
+
+// AdminQuotaDoc 是 PATCH /admin/users/{id}/quota 的请求体：
+// 键缺席不动，显式 null 跟全局默认。
+type AdminQuotaDoc struct {
+	MaxTokens *int `json:"max_tokens" example:"10"`
+	MaxHolds  *int `json:"max_holds" example:"15"`
+}
+
+// AdminSettingsDoc 是 GET/PATCH /admin/settings 的形态。
+type AdminSettingsDoc struct {
+	RegistrationMode string `json:"registration_mode" example:"open" enums:"open,closed"`
+}
+
+// AdminStatsDoc 是 GET /admin/stats 的回应（api.md 第 11 节）。
+type AdminStatsDoc struct {
+	Users        int64 `json:"users"`
+	Requests     int64 `json:"requests"`
+	PendingHolds int64 `json:"pending_holds"`
+}
+
+// AdminUserDoc 是管理员用户条目（api.md 第 11 节）。
+type AdminUserDoc struct {
+	ID          string     `json:"id"`
+	Email       string     `json:"email"`
+	Role        string     `json:"role" example:"user" enums:"user,admin"`
+	Status      string     `json:"status" example:"active" enums:"pending,active,disabled"`
+	CreatedAt   time.Time  `json:"created_at"`
+	LastLoginAt *time.Time `json:"last_login_at"`
+	MaxTokens   *int       `json:"max_tokens"`
+	MaxHolds    *int       `json:"max_holds"`
+}
+
+// AdminUsersPageDoc 是用户列表的回应壳（分页 meta 见包络）。
+type AdminUsersPageDoc struct {
+	Items []AdminUserDoc `json:"items"`
+}
+
+// AdminAuditItemDoc 是审计条目（api.md 第 11 节）：只有元数据，不含 meta。
+type AdminAuditItemDoc struct {
+	Action     string    `json:"action" example:"admin.quota_changed"`
+	TargetType string    `json:"target_type" example:"user"`
+	TargetID   string    `json:"target_id"`
+	IP         string    `json:"ip"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// AdminAuditPageDoc 是审计列表的回应壳（分页 meta 见包络）。
+type AdminAuditPageDoc struct {
+	Items []AdminAuditItemDoc `json:"items"`
+}
+
+// —— 会话视图接口的文档形态（api.md 第 8 节，票 14） ——
+
+// SessionViewDoc 是会话列表条目（api.md 第 8 节）。
+type SessionViewDoc struct {
+	ID          string     `json:"id"`
+	State       string     `json:"state" example:"running" enums:"running,waiting,idle,ended"`
+	TokenName   string     `json:"token_name"`
+	ProjectName string     `json:"project_name"`
+	CWD         string     `json:"cwd"`
+	Model       string     `json:"model"`
+	LastEventAt *time.Time `json:"last_event_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+// SessionsPageDoc 是会话列表的回应壳（分页 meta 见包络）。
+type SessionsPageDoc struct {
+	Items []SessionViewDoc `json:"items"`
+}
+
+// SessionDetailDoc 是会话详情：列表条目加排队指令数。
+type SessionDetailDoc struct {
+	SessionViewDoc
+	QueuedInstructions int64      `json:"queued_instructions"`
+	FirstSeenAt        time.Time  `json:"first_seen_at"`
+	EndedAt            *time.Time `json:"ended_at"`
+}
+
+// SessionEventDoc 是事件时间线条目：只含元数据（api.md 第 8 节）。
+type SessionEventDoc struct {
+	ID         string    `json:"id"`
+	Event      string    `json:"event" example:"PermissionRequest"`
+	Outcome    string    `json:"outcome" example:"held"`
+	HTTPStatus int       `json:"http_status"`
+	LatencyMs  int       `json:"latency_ms"`
+	RequestID  string    `json:"request_id"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// SessionEventsPageDoc 是事件时间线的回应壳（分页 meta 见包络）。
+type SessionEventsPageDoc struct {
+	Items []SessionEventDoc `json:"items"`
+}

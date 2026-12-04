@@ -1,0 +1,325 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"gorm.io/gorm"
+
+	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/config"
+	"git.podcode.net/podcode/hermes/pkg/crypto"
+	"git.podcode.net/podcode/hermes/pkg/mail"
+	"git.podcode.net/podcode/hermes/pkg/realtime"
+	"git.podcode.net/podcode/hermes/pkg/webpush"
+	repository "git.podcode.net/podcode/hermes/repository"
+	adminrepo "git.podcode.net/podcode/hermes/repository/admin"
+	apitokenrepo "git.podcode.net/podcode/hermes/repository/apitoken"
+	auditrepo "git.podcode.net/podcode/hermes/repository/audit"
+	"git.podcode.net/podcode/hermes/repository/codec"
+	hookeventrepo "git.podcode.net/podcode/hermes/repository/hookevent"
+	instructionrepo "git.podcode.net/podcode/hermes/repository/instruction"
+	noticerepo "git.podcode.net/podcode/hermes/repository/notice"
+	outboxrepo "git.podcode.net/podcode/hermes/repository/outbox"
+	pushrepo "git.podcode.net/podcode/hermes/repository/push"
+	requestrepo "git.podcode.net/podcode/hermes/repository/request"
+	sessionrepo "git.podcode.net/podcode/hermes/repository/session"
+	userrepo "git.podcode.net/podcode/hermes/repository/user"
+	userfeedrepo "git.podcode.net/podcode/hermes/repository/userfeed"
+	servicesaccount "git.podcode.net/podcode/hermes/services/account"
+	servicesadmin "git.podcode.net/podcode/hermes/services/admin"
+	servicesaudit "git.podcode.net/podcode/hermes/services/audit"
+	servicesauth "git.podcode.net/podcode/hermes/services/auth"
+	servicesingest "git.podcode.net/podcode/hermes/services/ingest"
+	servicesinstructions "git.podcode.net/podcode/hermes/services/instructions"
+	servicesnotices "git.podcode.net/podcode/hermes/services/notices"
+	servicesnotify "git.podcode.net/podcode/hermes/services/notify"
+	servicesrequests "git.podcode.net/podcode/hermes/services/requests"
+	servicessessions "git.podcode.net/podcode/hermes/services/sessions"
+	servicessettings "git.podcode.net/podcode/hermes/services/settings"
+	servicestoken "git.podcode.net/podcode/hermes/services/token"
+	servicesturns "git.podcode.net/podcode/hermes/services/turns"
+	servicesuserfeed "git.podcode.net/podcode/hermes/services/userfeed"
+)
+
+// Services 是装配好的业务服务集合：装配函数只写这一份，
+// cmd 与 testkit 都经它拿服务（testing.md 第 2 节）。
+type Services struct {
+	Account      *servicesaccount.Service
+	Auth         *servicesauth.Service
+	Token        *servicestoken.Service
+	Ingest       *servicesingest.Service
+	Requests     *servicesrequests.Service
+	Instructions *servicesinstructions.Service
+	Notices      *servicesnotices.Service
+	Turns        *servicesturns.Service
+	UserFeed     *servicesuserfeed.Service
+	Settings     *servicessettings.Service
+	Notify       *servicesnotify.Service
+	Admin        *servicesadmin.Service
+	Sessions     *servicessessions.Service
+	// Realtime 是进程内事件总线的唯一实例：userfeed（票 12 的写入唤醒）、
+	// requests（票 07 的挂起循环）与 turns（票 11 的追问窗口循环）共用，
+	// 装配层不得再建第二个。
+	Realtime *realtime.Bus
+}
+
+// BuildServices 装配业务服务：仓储、事务执行器、散列器、邮件渠道与
+// 限流退避都只在这里拼装。deps.Mail 为 nil 时用配置的 SMTP 发信。
+func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error) {
+	if deps.Clock == nil {
+		deps.Clock = newSystemClock()
+	}
+	hasher := crypto.NewDefaultHasher()
+	// 记录级加密（票 15）：主密钥表从配置建，codec 交给带加密列的仓储。
+	// 配置校验已保证密钥表与激活编号合法，这里兜一道构造错误。
+	keyring, err := crypto.NewKeyring(cfg.Crypto.MasterKeys, cfg.Crypto.ActiveKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build keyring: %w", err)
+	}
+	recordCodec := codec.New(keyring)
+	users := userrepo.NewStore(db)
+	tokens := apitokenrepo.NewStore(db)
+	auditRepo := auditrepo.NewStore(db)
+	audits := servicesaudit.NewRecorder(auditRepo)
+	tx := repository.NewTxRunner(db)
+	var sender servicesaccount.MailSender = mail.NewSMTPSender(mail.SMTPConfig{
+		Host:       cfg.Mail.SMTP.Host,
+		Port:       cfg.Mail.SMTP.Port,
+		Username:   cfg.Mail.SMTP.Username,
+		Password:   cfg.Mail.SMTP.Password,
+		From:       cfg.Mail.SMTP.From,
+		Encryption: cfg.Mail.SMTP.Encryption,
+	})
+	if deps.Mail != nil {
+		sender = deps.Mail
+	}
+	var pushChannel servicesnotify.PushSender
+	if deps.Push != nil {
+		pushChannel = deps.Push
+	} else {
+		pushChannel = pushClient(cfg.WebPush)
+	}
+	authSvc := servicesauth.New(servicesauth.Config{
+		Clock:      deps.Clock,
+		JWTSecret:  cfg.Auth.JWTSecret,
+		AccessTTL:  cfg.Auth.AccessTTL,
+		RefreshTTL: cfg.Auth.RefreshTTL,
+		Users:      users,
+		Sessions:   users,
+		Audit:      audits,
+		Hasher:     hasher,
+		Tx:         tx,
+		Mail:       sender,
+		Log:        deps.Log,
+	})
+	// 注册开关（票 14）：account 的注册闸门读 system_settings 行。装配层的
+	// 适配器解开 account 与 admin 之间的循环（admin 需要 account 做重置
+	// 邮件，account 只需要开关的读）。行在装配时播种初始值（配置的
+	// registration.mode，api.md/§5）；已存在就不动，管理员的改动不被覆盖。
+	// 表还不存在（未迁移的库，system-design 3.8 第 2 步会拒绝启动）时跳过：
+	// 闸门读不到行按 closed，是正确的过渡状态。
+	adminRepo := adminrepo.NewStore(db)
+	if db.Migrator().HasTable(&model.SystemSetting{}) {
+		if err := adminRepo.EnsureSystemSetting(context.Background(),
+			model.SystemSettingKeyRegistrationMode,
+			map[string]any{"mode": cfg.Registration.Mode}, deps.Clock.Now()); err != nil {
+			return nil, fmt.Errorf("failed to seed registration mode: %w", err)
+		}
+	}
+	accountSvc := servicesaccount.New(servicesaccount.Config{
+		Clock:     deps.Clock,
+		PublicURL: cfg.Server.PublicURL,
+		Mail:      sender,
+		Users:     users,
+		Gate:      registrationGate{admins: adminRepo},
+		Audit:     audits,
+		Hasher:    hasher,
+		Tx:        tx,
+		Issuer:    authSvc,
+		Log:       deps.Log,
+	})
+	tokenSvc := servicestoken.New(servicestoken.Config{
+		Clock:     deps.Clock,
+		PublicURL: cfg.Server.PublicURL,
+		Tokens:    tokens,
+		Users:     users,
+		Settings:  users,
+		Audit:     audits,
+		Tx:        tx,
+		Log:       deps.Log,
+	})
+	// 进程内事件总线的唯一实例：userfeed（票 12 的写入唤醒）与
+	// requests（票 07 的挂起循环）共用。
+	bus := realtime.NewBus()
+	// 请求协调（票 07）：挂起上限三层来自 hooks 配置；等待参数按
+	// 用户设置（§6 范围）读自 user_settings。
+	requestStore, err := requestrepo.NewStore(db, recordCodec)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build request store: %w", err)
+	}
+	// 提醒仓储先建：通知域的发送要读提醒标题（票 13 的分发源）。
+	noticeStore, err := noticerepo.NewStore(db, recordCodec)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build notice store: %w", err)
+	}
+	// 通知域（票 13）：出站表、推送订阅、分发渠道在这里拼装。渠道开关
+	// 与订阅在入队点（requests/notices）读用，分发循环在 app.Build 启动。
+	pushEnabled := cfg.WebPush.VAPIDPublicKey != "" && cfg.WebPush.VAPIDPrivateKey != ""
+	notifySvc := servicesnotify.New(servicesnotify.Config{
+		Clock:       deps.Clock,
+		Outbox:      outboxrepo.NewStore(db),
+		Settings:    users,
+		Users:       users,
+		Requests:    requestStore,
+		Notices:     noticeStore,
+		PushSubs:    pushrepo.NewStore(db),
+		Mail:        sender,
+		Push:        pushChannel,
+		PushEnabled: pushEnabled,
+		PublicURL:   cfg.Server.PublicURL,
+		Audit:       audits,
+		Log:         deps.Log,
+	})
+	requestsSvc := servicesrequests.New(servicesrequests.Config{
+		Clock:         deps.Clock,
+		Store:         requestStore,
+		Settings:      users,
+		Users:         users,
+		Bus:           bus,
+		Hooks:         cfg.Hooks,
+		Notifications: notifySvc,
+		Log:           deps.Log,
+	})
+	userFeedSvc := servicesuserfeed.New(servicesuserfeed.Config{
+		Clock:  deps.Clock,
+		Tx:     tx,
+		Events: userfeedrepo.NewStore(db),
+		Bus:    bus,
+		Log:    deps.Log,
+	})
+	// 指令队列（票 10）：入队、撤销、列表与三个送达点的原子认领；本地提交
+	// 提示词的送达随 ingest 接入，其余两个送达点随票 11 复用 ClaimForDelivery。
+	instructionStore, err := instructionrepo.NewStore(db, recordCodec)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build instruction store: %w", err)
+	}
+	instructionsSvc := servicesinstructions.New(servicesinstructions.Config{
+		Clock:    deps.Clock,
+		Tx:       tx,
+		Store:    instructionStore,
+		Sessions: sessionrepo.NewStore(db),
+		Settings: users,
+		Feed:     userFeedSvc,
+		Bus:      bus,
+		Log:      deps.Log,
+	})
+	// 提醒域（票 11）：一轮结束的提醒创建、列表与已读标记；创建由 turns
+	// 的提醒分支调用，列表与已读服务 transports/http 的通知接口。
+	noticesSvc := servicesnotices.New(servicesnotices.Config{
+		Clock:         deps.Clock,
+		Tx:            tx,
+		Store:         noticeStore,
+		Feed:          userFeedSvc,
+		Bus:           bus,
+		Notifications: notifySvc,
+		Log:           deps.Log,
+	})
+	// 一轮工作结束（票 11）：§3.3 决策树与追问窗口的挂起循环；followup/
+	// presence 按用户设置，部署默认值来自 hooks 配置。
+	turnsSvc := servicesturns.New(servicesturns.Config{
+		Clock:        deps.Clock,
+		Sessions:     sessionrepo.NewStore(db),
+		Settings:     users,
+		Instructions: instructionsSvc,
+		Notices:      noticesSvc,
+		Bus:          bus,
+		Hooks:        cfg.Hooks,
+		Log:          deps.Log,
+	})
+	ingestSvc := servicesingest.New(servicesingest.Config{
+		Clock:        deps.Clock,
+		Sessions:     sessionrepo.NewStore(db),
+		Events:       hookeventrepo.NewStore(db),
+		Requests:     requestsSvc,
+		Instructions: instructionsSvc,
+		Turns:        turnsSvc,
+		Log:          deps.Log,
+	})
+	settingsSvc := servicessettings.New(servicessettings.Config{
+		Clock: deps.Clock,
+		Users: users,
+		Audit: audits,
+		Log:   deps.Log,
+	})
+	// 管理域（票 14）：用户列表、启停（ADR-0005 约束与停用级联）、额度、
+	// 注册开关、审计查询与汇总统计。重置邮件复用 account 的找回流程
+	// （ADR-0005：管理员不经手令牌，邮件发给用户本人）。
+	adminSvc := servicesadmin.New(servicesadmin.Config{
+		Clock:    deps.Clock,
+		Admins:   adminRepo,
+		Audits:   auditRepo,
+		Users:    users,
+		Tokens:   tokens,
+		Requests: requestsSvc,
+		Account:  accountSvc,
+		Audit:    audits,
+		Tx:       tx,
+		Log:      deps.Log,
+	})
+	// 会话视图（票 14）：列表、详情与事件时间线（只含元数据）。
+	sessionsSvc := servicessessions.New(servicessessions.Config{
+		Clock:        deps.Clock,
+		Sessions:     sessionrepo.NewStore(db),
+		Instructions: instructionStore,
+		Events:       hookeventrepo.NewStore(db),
+	})
+	return &Services{
+		Account:      accountSvc,
+		Auth:         authSvc,
+		Token:        tokenSvc,
+		Ingest:       ingestSvc,
+		Requests:     requestsSvc,
+		Instructions: instructionsSvc,
+		Notices:      noticesSvc,
+		Turns:        turnsSvc,
+		UserFeed:     userFeedSvc,
+		Settings:     settingsSvc,
+		Notify:       notifySvc,
+		Admin:        adminSvc,
+		Sessions:     sessionsSvc,
+		Realtime:     bus,
+	}, nil
+}
+
+// registrationGate 把 system_settings 的注册开关行适配成 account 的
+// RegistrationGate：invite、没有播种行与读失败都按 closed
+// （失败即关：注册开关宁可多关不可多开）。
+type registrationGate struct {
+	admins *adminrepo.Store
+}
+
+// RegistrationOpen 报告注册是否开放。
+func (g registrationGate) RegistrationOpen(ctx context.Context) (bool, error) {
+	row, err := g.admins.GetSystemSetting(ctx, model.SystemSettingKeyRegistrationMode)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if row == nil {
+		return false, nil
+	}
+	return model.RegistrationModeOf(row.Value) == model.RegistrationModeOpen, nil
+}
+
+// pushClient 按 VAPID 配置构造浏览器推送渠道：密钥不全时返回 nil
+// （推送静默禁用——vapid-key 404、分发器取消推送行）。
+func pushClient(cfg config.WebPushConfig) *webpush.Client {
+	if cfg.VAPIDPublicKey == "" || cfg.VAPIDPrivateKey == "" {
+		return nil
+	}
+	return webpush.NewClient(cfg.VAPIDSubject, cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey)
+}

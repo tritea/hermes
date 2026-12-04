@@ -1,0 +1,10 @@
+# 构建上下文瘦身：源码仓库里不进镜像的东西。
+.git
+.claude
+.scratch
+docs
+data
+*.exe
+frontend/node_modules
+web/dist
+# web/dist 在多阶段构建里由前端阶段生成，仓库占位不进上下文。

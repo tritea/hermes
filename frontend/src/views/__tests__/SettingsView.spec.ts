@@ -1,0 +1,144 @@
+// 设置页通知渠道用例（票 13）：读取设置渲染开关、邮件开关走 PATCH、
+// 推送开启走登记链、服务端未配置推送（unavailable）与浏览器不支持
+// （unsupported）时优雅降级（开关回弹 + 提示，不报错）、接口失败回滚。
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import SettingsView from '@/views/SettingsView.vue'
+import { mountWithApp } from '@/test-utils/mount'
+import { useAuthStore } from '@/stores/auth'
+import * as endpoints from '@/api/endpoints'
+import { enablePush as realEnablePush, disablePush as realDisablePush } from '@/push/enroll'
+import type { UserSettings } from '@/api/schema'
+
+vi.mock('@/api/endpoints', () => ({
+  getSettings: vi.fn(),
+  patchSettings: vi.fn(),
+}))
+
+vi.mock('@/push/enroll', () => ({
+  enablePush: vi.fn(),
+  disablePush: vi.fn(),
+}))
+
+const getSettings = vi.mocked(endpoints.getSettings)
+const patchSettings = vi.mocked(endpoints.patchSettings)
+const enablePush = vi.mocked(realEnablePush)
+const disablePush = vi.mocked(realDisablePush)
+
+function settingsRow(overrides: Partial<UserSettings> = {}): UserSettings {
+  return {
+    notify_email: false,
+    notify_push: false,
+    grace_seconds: 15,
+    wait_seconds: 300,
+    presence_seconds: 300,
+    followup_seconds: 60,
+    deny_on_timeout: false,
+    deny_message: '',
+    instruction_ttl_hours: 72,
+    locale: 'zh-CN',
+    ...overrides,
+  }
+}
+
+function toggle(wrapper: VueWrapper, testId: string) {
+  return wrapper.find(`[data-testid="${testId}"]`)
+}
+
+async function flush(times = 3): Promise<void> {
+  for (let i = 0; i < times; i++) await vi.dynamicImportSettled?.()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  getSettings.mockReset()
+  patchSettings.mockReset()
+  enablePush.mockReset()
+  disablePush.mockReset()
+})
+
+describe('SettingsView 通知渠道', () => {
+  it('读取设置后渲染两个开关的初始状态', async () => {
+    getSettings.mockResolvedValue(settingsRow({ notify_email: true }))
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    expect(toggle(wrapper, 'settings-email-toggle').attributes('aria-checked')).toBe('true')
+    expect(toggle(wrapper, 'settings-push-toggle').attributes('aria-checked')).toBe('false')
+  })
+
+  it('打开邮件开关走 PATCH notify_email', async () => {
+    getSettings.mockResolvedValue(settingsRow())
+    patchSettings.mockImplementation((update) => Promise.resolve(settingsRow(update)))
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    await toggle(wrapper, 'settings-email-toggle').trigger('click')
+    await flush()
+    expect(patchSettings).toHaveBeenCalledWith({ notify_email: true })
+  })
+
+  it('打开推送开关先登记再 PATCH；未登记成功不 PATCH', async () => {
+    getSettings.mockResolvedValue(settingsRow())
+    patchSettings.mockImplementation((update) => Promise.resolve(settingsRow(update)))
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    enablePush.mockResolvedValueOnce('enabled')
+    await toggle(wrapper, 'settings-push-toggle').trigger('click')
+    await flush()
+    expect(enablePush).toHaveBeenCalledTimes(1)
+    expect(patchSettings).toHaveBeenCalledWith({ notify_push: true })
+  })
+
+  it('服务端未配置推送（unavailable）：开关回弹、不 PATCH、有提示', async () => {
+    getSettings.mockResolvedValue(settingsRow())
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    enablePush.mockResolvedValueOnce('unavailable')
+    await toggle(wrapper, 'settings-push-toggle').trigger('click')
+    await flush()
+    expect(patchSettings).not.toHaveBeenCalled()
+    // Vant 的 toast 渲染在 document.body：整页文本断言。
+    expect(document.body.textContent).toContain('服务端未启用浏览器推送')
+    expect(toggle(wrapper, 'settings-push-toggle').attributes('aria-checked')).toBe('false')
+  })
+
+  it('浏览器不支持推送（unsupported）：开关回弹并有提示', async () => {
+    getSettings.mockResolvedValue(settingsRow())
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    enablePush.mockResolvedValueOnce('unsupported')
+    await toggle(wrapper, 'settings-push-toggle').trigger('click')
+    await flush()
+    expect(patchSettings).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('当前浏览器不支持推送')
+  })
+
+  it('PATCH 失败时开关回滚', async () => {
+    getSettings.mockResolvedValue(settingsRow())
+    patchSettings.mockRejectedValueOnce(new Error('network down'))
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    await toggle(wrapper, 'settings-email-toggle').trigger('click')
+    await flush()
+    expect(toggle(wrapper, 'settings-email-toggle').attributes('aria-checked')).toBe('false')
+  })
+
+  it('关闭推送开关走撤销', async () => {
+    getSettings.mockResolvedValue(settingsRow({ notify_push: true }))
+    patchSettings.mockImplementation((update) => Promise.resolve(settingsRow(update)))
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    await toggle(wrapper, 'settings-push-toggle').trigger('click')
+    await flush()
+    expect(disablePush).toHaveBeenCalledTimes(1)
+    expect(patchSettings).toHaveBeenCalledWith({ notify_push: false })
+  })
+})

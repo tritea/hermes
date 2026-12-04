@@ -1,0 +1,361 @@
+// 响应包络与各资源视图的 Zod schema（tech-doc 第 5 节）：所有外部数据先过
+// schema 才交给 store 或页面。类型是 api.md 的封闭词汇，但解析按普通
+// 字符串收——服务端新增类型时旧前端只是忽略它，不能让解析失败把
+// 长轮询打进退避循环；分发时按已知类型走各自分支。
+import { z } from 'zod'
+
+export const envelopeSchema = z.object({
+  success: z.boolean(),
+  data: z.unknown(),
+  error: z
+    .object({ code: z.string(), message: z.string() })
+    .nullable(),
+  meta: z.unknown().nullable(),
+})
+
+export const streamEventSchema = z.object({
+  seq: z.number(),
+  type: z.string(),
+  ref_id: z.string(),
+  payload: z.unknown(),
+  created_at: z.iso.datetime(),
+})
+
+export const eventsPageSchema = z.object({
+  events: z.array(streamEventSchema),
+  cursor: z.number(),
+})
+
+// 列表分页元信息（api.md 第 1 节）：只取用到的三个字段，其余忽略。
+export const pageMetaSchema = z.object({
+  total: z.number().optional(),
+  page: z.number().optional(),
+  limit: z.number().optional(),
+})
+
+export type Envelope = z.infer<typeof envelopeSchema>
+export type StreamEvent = z.infer<typeof streamEventSchema>
+export type EventsPage = z.infer<typeof eventsPageSchema>
+export type PageMeta = z.infer<typeof pageMetaSchema>
+
+// 事件类型的封闭词汇（api.md 第 9 节），分发给 store 时用。
+export const StreamEventType = {
+  RequestCreated: 'request.created',
+  RequestUpdated: 'request.updated',
+  NoticeCreated: 'notice.created',
+  SessionUpdated: 'session.updated',
+  InstructionUpdated: 'instruction.updated',
+} as const
+
+// —— 认证与用户（api.md 第 5 节） ——
+
+export const userSettingsSchema = z.object({
+  notify_email: z.boolean(),
+  notify_push: z.boolean(),
+  grace_seconds: z.number(),
+  wait_seconds: z.number(),
+  presence_seconds: z.number(),
+  followup_seconds: z.number(),
+  deny_on_timeout: z.boolean(),
+  deny_message: z.string(),
+  instruction_ttl_hours: z.number(),
+  locale: z.string(),
+})
+
+export const userSchema = z.object({
+  id: z.string(),
+  email: z.string(),
+  role: z.string(),
+  status: z.string(),
+  email_verified: z.boolean(),
+  created_at: z.iso.datetime(),
+  settings: userSettingsSchema,
+})
+
+// 登录/续期/验证后的发行回应：verify-email 不带 expires_in（api.md 第 5 节）。
+export const issuedLoginSchema = z.object({
+  access_token: z.string(),
+  refresh_token: z.string(),
+  expires_in: z.number().optional(),
+  user: userSchema,
+})
+
+// —— 请求与决策（api.md 第 7 节） ——
+
+// kind/status 解析按普通字符串收：封闭词汇之外的值只影响展示分支，
+// 不允许让整页解析失败。
+export const requestSessionSchema = z.object({
+  id: z.string(),
+  project_name: z.string(),
+  cwd: z.string(),
+  state: z.string(),
+})
+
+export const requestTokenSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+})
+
+// 列表与详情共用的摘要视图；详情在其上追加 risk_flags/content/decision。
+export const requestSummarySchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  status: z.string(),
+  hook_event: z.string().optional(),
+  tool_name: z.string(),
+  summary: z.string(),
+  created_at: z.iso.datetime(),
+  session: requestSessionSchema,
+  token: requestTokenSchema,
+  wait_until: z.iso.datetime().nullable().optional(),
+  seconds_left: z.number(),
+})
+
+export const requestDetailSchema = requestSummarySchema.extend({
+  risk_flags: z.array(z.string()),
+  content: z.unknown().nullable().optional(),
+  decision: z
+    .object({
+      type: z.string(),
+      via: z.string(),
+      message: z.string().optional(),
+      answers: z.record(z.string(), z.string()).optional(),
+    })
+    .nullable()
+    .optional(),
+  response_status: z.string().optional(),
+})
+
+export const requestsListSchema = z.object({
+  items: z.array(requestSummarySchema),
+})
+
+export const decisionResultSchema = z.object({
+  status: z.string(),
+  response_status: z.string(),
+})
+
+// 提问类正文（api.md 第 7 节 content）：questions 来自 Claude Code 的
+// AskUserQuestion 载荷，服务端原样保留 questions 字段。options[].label
+// 是提交 answers 时的合法值；description 可选。解析失败时页面退回
+// 原样 JSON 展示，不让整页失败。
+export const questionOptionSchema = z.object({
+  label: z.string(),
+  description: z.string().optional(),
+})
+
+export const questionItemSchema = z.object({
+  question: z.string(),
+  options: z.array(questionOptionSchema),
+  multiSelect: z.boolean().optional().default(false),
+})
+
+export const questionContentSchema = z.object({
+  questions: z.array(questionItemSchema).min(1),
+})
+
+export const planContentSchema = z.object({
+  plan: z.string(),
+})
+
+// —— API Token 与 hook 配置（api.md 第 6 节） ——
+
+export const tokenItemSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  public_id: z.string(),
+  created_at: z.iso.datetime(),
+  last_used_at: z.iso.datetime().nullable(),
+  revoked_at: z.iso.datetime().nullable(),
+})
+
+export const tokenCreatedSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  token: z.string(),
+  created_at: z.iso.datetime(),
+})
+
+export const hookConfigSchema = z.object({
+  public_url: z.string(),
+  events: z.array(
+    z.object({ key: z.string(), label: z.string(), required: z.boolean() }),
+  ),
+  hooks: z.record(
+    z.string(),
+    z.array(
+      z.object({
+        hooks: z.array(
+          z.object({
+            type: z.string(),
+            url: z.string(),
+            headers: z.record(z.string(), z.string()),
+            timeout: z.number(),
+          }),
+        ),
+      }),
+    ),
+  ),
+  timeouts: z.record(z.string(), z.number()),
+  instructions: z.object({ user: z.string(), project: z.string() }),
+})
+
+// —— 指令（api.md 第 8 节，InstructionView 形态） ——
+
+export const instructionSchema = z.object({
+  id: z.string(),
+  body: z.string(),
+  status: z.string(),
+  created_via: z.string(),
+  created_at: z.iso.datetime(),
+  delivered_at: z.iso.datetime().nullable(),
+  delivered_via: z.string(),
+})
+
+// —— 会话（api.md 第 8 节，票 14 定稿）——
+
+export const sessionSummarySchema = z.object({
+  id: z.string(),
+  project_name: z.string().optional(),
+  cwd: z.string().optional(),
+  state: z.string().optional(),
+  model: z.string().optional(),
+  token_name: z.string().optional(),
+  last_event_at: z.string().nullable().optional(),
+  created_at: z.string().optional(),
+})
+
+// 会话详情：列表条目加排队指令数与首见/结束时间点（api.md 第 8 节）。
+export const sessionDetailSchema = sessionSummarySchema.extend({
+  queued_instructions: z.number(),
+  first_seen_at: z.string().optional(),
+  ended_at: z.string().nullable().optional(),
+})
+
+export const sessionsListSchema = z.object({
+  items: z.array(sessionSummarySchema),
+})
+
+// 事件时间线条目：只含元数据（api.md 第 8 节）——事件名、处理结果、
+// HTTP 状态、延迟与请求 ID，不含载荷内容。
+export const sessionEventSchema = z.object({
+  id: z.string(),
+  event: z.string(),
+  outcome: z.string(),
+  http_status: z.number(),
+  latency_ms: z.number(),
+  request_id: z.string(),
+  created_at: z.string(),
+})
+
+export const sessionEventsListSchema = z.object({
+  items: z.array(sessionEventSchema),
+})
+
+// —— 管理员（api.md 第 11 节，票 14） ——
+
+export const adminUserSchema = z.object({
+  id: z.string(),
+  email: z.string(),
+  role: z.string(),
+  status: z.string(),
+  created_at: z.string(),
+  last_login_at: z.string().nullable(),
+  max_tokens: z.number().nullable().optional(),
+  max_holds: z.number().nullable().optional(),
+})
+
+export const adminUsersListSchema = z.object({
+  items: z.array(adminUserSchema),
+})
+
+export const adminSettingsSchema = z.object({
+  registration_mode: z.string(),
+})
+
+export const adminStatsSchema = z.object({
+  users: z.number(),
+  requests: z.number(),
+  pending_holds: z.number(),
+})
+
+// 审计条目只有元数据（ADR-0005）：动作、目标、IP 与时间，不含 meta。
+export const auditItemSchema = z.object({
+  action: z.string(),
+  target_type: z.string(),
+  target_id: z.string(),
+  ip: z.string(),
+  created_at: z.string(),
+})
+
+export const auditListSchema = z.object({
+  items: z.array(auditItemSchema),
+})
+
+// —— 提醒（api.md 第 9 节 notice.created 的载荷） ——
+
+// 载荷形态由票 11/13 落地，这里按“提醒的摘要视图”宽松收：能拿到标题就
+// 展示标题，其余字段存在才渲染。TODO(11/13)：形态定稿后收紧此 schema。
+export const noticePayloadSchema = z.object({
+  id: z.string().optional(),
+  kind: z.string().optional(),
+  title: z.string().optional(),
+  body: z.string().optional(),
+  session_id: z.string().optional(),
+  created_at: z.string().optional(),
+})
+
+export type User = z.infer<typeof userSchema>
+export type UserSettings = z.infer<typeof userSettingsSchema>
+export type IssuedLogin = z.infer<typeof issuedLoginSchema>
+export type RequestSummary = z.infer<typeof requestSummarySchema>
+export type RequestDetail = z.infer<typeof requestDetailSchema>
+export type DecisionResult = z.infer<typeof decisionResultSchema>
+export type QuestionContent = z.infer<typeof questionContentSchema>
+export type QuestionItem = z.infer<typeof questionItemSchema>
+export type QuestionOption = z.infer<typeof questionOptionSchema>
+export type PlanContent = z.infer<typeof planContentSchema>
+export type TokenItem = z.infer<typeof tokenItemSchema>
+export type TokenCreated = z.infer<typeof tokenCreatedSchema>
+export type HookConfig = z.infer<typeof hookConfigSchema>
+export type Instruction = z.infer<typeof instructionSchema>
+export type SessionSummary = z.infer<typeof sessionSummarySchema>
+export type SessionDetail = z.infer<typeof sessionDetailSchema>
+export type SessionEvent = z.infer<typeof sessionEventSchema>
+export type AdminUser = z.infer<typeof adminUserSchema>
+export type AdminSettings = z.infer<typeof adminSettingsSchema>
+export type AdminStats = z.infer<typeof adminStatsSchema>
+export type AuditItem = z.infer<typeof auditItemSchema>
+export type NoticePayload = z.infer<typeof noticePayloadSchema>
+
+// —— 提醒列表（api.md 第 7 节 GET /notices，票 13 落地） ——
+
+// REST 列表条目：body 是解密后的正文（到期清理置空后为空串）。
+export const noticeItemSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  title: z.string(),
+  body: z.string(),
+  read_at: z.string().nullable(),
+  created_at: z.string(),
+  session_id: z.string(),
+})
+
+export const noticesListSchema = z.object({
+  items: z.array(noticeItemSchema),
+})
+
+export type NoticeItem = z.infer<typeof noticeItemSchema>
+
+// —— 设置与浏览器推送（api.md 第 10 节，票 13 落地） ——
+
+// PATCH /settings 的请求体：指针语义在 API 里是“给不给键”，这里用
+// Partial 即可——只带要改的键。
+export type SettingsUpdate = Partial<Omit<UserSettings, never>>
+
+export const vapidKeySchema = z.object({
+  public_key: z.string(),
+})
+
+export type VapidKey = z.infer<typeof vapidKeySchema>
+

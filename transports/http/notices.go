@@ -1,0 +1,114 @@
+// 通知接口（api.md 第 7 节）：提醒列表与已读标记。全部要求登录；hermes_
+// 凭证在 requireAuth 就被 403 拒绝（api.md 第 3 节）；非属主的提醒一律
+// 404（api.md 第 1 节）。
+package http
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/httpx"
+)
+
+// registerNoticeRoutes 挂通知接口：requireAuth 通过后处理器从上下文取属主。
+func registerNoticeRoutes(api gin.IRouter, deps Deps) {
+	h := &noticeHandlers{notices: deps.Notices, log: deps.Log}
+	g := api.Group("/notices", requestMeta(), requireAuth(deps))
+	g.GET("", h.list)
+	g.POST("/:id/read", h.markRead)
+}
+
+// noticesService 是通知接口的能力，由 services/notices.Service 实现。
+type noticesService interface {
+	List(ctx context.Context, userID string, page, limit int) ([]model.Notice, int64, error)
+	MarkRead(ctx context.Context, userID, noticeID string) (*model.Notice, error)
+}
+
+type noticeHandlers struct {
+	notices noticesService
+	log     *slog.Logger
+}
+
+// list 处理 GET /notices?page&limit（api.md 第 7 节）：新的在前，正文
+// （已解密）随条目返回。
+//
+// @Summary     提醒列表
+// @Description 分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、created_at。body 是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）。
+// @Tags        通知
+// @Produce     json
+// @Security    BearerAuth
+// @Param       page  query    int false "页码，默认 1"
+// @Param       limit query    int false "每页条数，默认 20，最大 100"
+// @Success     200   {object} http.NoticesListDoc
+// @Failure     401   {object} httpx.Envelope "unauthorized"
+// @Failure     403   {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
+// @Router      /api/v1/notices [get]
+func (h *noticeHandlers) list(c *gin.Context) {
+	userID := userIDOf(c)
+	page, limit, ok := pageParams(c)
+	if !ok {
+		return
+	}
+	rows, total, err := h.notices.List(c.Request.Context(), userID, page, limit)
+	if err != nil {
+		writeServiceError(c, h.log, err)
+		return
+	}
+	items := make([]gin.H, 0, len(rows))
+	for i := range rows {
+		items = append(items, noticeItemView(&rows[i]))
+	}
+	httpx.OKWithMeta(c, 200, gin.H{"items": items}, httpx.Meta{
+		"total": total, "page": page, "limit": limit,
+	})
+}
+
+// markRead 处理 POST /notices/{id}/read（api.md 第 7 节）：204，幂等——
+// 已经读过的再标一次仍 204；未知或非属主 404。
+//
+// @Summary     标记已读
+// @Description 标记属主的一条提醒已读，204。幂等：已读过的再标一次仍 204。目标不存在或不属于当前用户按 404（api.md 第 1 节）。
+// @Tags        通知
+// @Security    BearerAuth
+// @Param       id  path     string true "提醒 ID"
+// @Success     204 {object} httpx.Envelope
+// @Failure     401 {object} httpx.Envelope "unauthorized"
+// @Failure     403 {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
+// @Failure     404 {object} httpx.Envelope "not_found：提醒不存在，或不属于当前用户"
+// @Router      /api/v1/notices/{id}/read [post]
+func (h *noticeHandlers) markRead(c *gin.Context) {
+	_, err := h.notices.MarkRead(c.Request.Context(), userIDOf(c), c.Param("id"))
+	if err != nil {
+		writeServiceError(c, h.log, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// noticeItemView 拼列表条目（api.md 第 7 节“提醒列表”）：body 是解密后的
+// 正文，没有正文（到期清理置空）时是空串；session 摘要方便前端定位会话。
+func noticeItemView(n *model.Notice) gin.H {
+	return gin.H{
+		"id":         n.ID,
+		"kind":       n.Kind,
+		"title":      n.Title,
+		"body":       noticeBodyOf(n),
+		"read_at":    timeStrOf(n.ReadAt),
+		"created_at": n.CreatedAt.UTC().Format(time.RFC3339),
+		"session_id": n.ClaudeSessionID,
+	}
+}
+
+// noticeBodyOf 取解密后的正文：没有正文（NULL 或零长度密文，codec 的空值
+// 语义）时是空串。
+func noticeBodyOf(n *model.Notice) string {
+	if len(n.Body) == 0 {
+		return ""
+	}
+	return string(n.Body)
+}

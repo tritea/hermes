@@ -1,0 +1,48 @@
+# 复制为 etc/config.yaml。任何键可用 HERMES_<键路径大写，层级换成下划线> 覆盖，
+# 例如 HERMES_AUTH_JWT_SECRET。主密钥表的编号也能逐个用环境变量覆盖：
+# HERMES_CRYPTO_MASTER_KEYS_K1=... 对应 crypto.master_keys.k1，
+# 纯环境变量部署（容器里不放配置文件）靠它配出密钥表。
+server:
+  host: "0.0.0.0"                 # 监听地址
+  port: 8080                      # 监听端口
+  public_url: "https://hermes.example.com"  # 必填，必须 https；邮件与推送里的链接以此为前缀
+  trusted_proxies: []             # 可信代理网段，如 ["10.42.0.0/16"]；空 = 不信任任何转发头
+  docs_enabled: false             # 打开后挂 /swagger 文档 UI；公开部署保持关闭
+database:
+  driver: sqlite                  # sqlite 或 postgres
+  dsn: "data/hermes.db"           # sqlite：文件路径；postgres：postgres://user:pass@host:5432/hermes?sslmode=require
+auth:
+  jwt_secret: "REPLACE_openssl_rand_-base64_48"   # 必填，至少 32 字节：openssl rand -base64 48
+  access_ttl: 2h                  # Access Token 有效期
+  refresh_ttl: 720h               # refresh token 有效期，滑动续期
+mail:                             # 必填：注册必须通过邮件验证码，v1 没有关闭邮箱验证的开关
+  smtp:
+    host: "smtp.example.com"
+    port: 587                     # STARTTLS 用 587；隐式 TLS 用 465 并把 encryption 设为 smtps
+    username: "no-reply@example.com"
+    password: "REPLACE"
+    from: "Hermes <no-reply@example.com>"
+    encryption: starttls          # starttls（强制）| smtps | none
+crypto:
+  active_key: "k1"                # 当前加密用的密钥编号
+  master_keys:                    # 必填。编号 → 32 字节 base64（openssl rand -base64 32）。轮换 = 加新编号再改 active_key
+    k1: "REPLACE_openssl_rand_-base64_32"
+registration:
+  mode: open                      # open | closed，只是 system_settings.registration_mode 的初始值
+hooks:                            # 默认值与上限，见 system-design 第 6 节
+  grace_seconds: 15               # 通知延迟，0 到 120
+  wait_seconds: 300               # 等待窗口，10 到 540
+  presence_seconds: 300           # 在电脑前，0 到 3600
+  followup_seconds: 60            # 追问窗口，0 到 300
+  instruction_ttl_hours: 72       # 指令有效期，1 到 720
+  max_holds_per_token: 10         # 同时挂起的调用：每个 Token
+  max_holds_per_user: 30          # 同时挂起的调用：每个用户
+  max_holds_global: 2000          # 同时挂起的调用：全局
+  max_body_bytes: 262144          # hook 请求体上限 256 KiB
+webpush:                          # 可选；不配则推送相关接口返回 404
+  vapid_public_key: "REPLACE_base64url"    # webpush.GenerateVAPIDKeys() 生成，见 tech-patterns 4.14
+  vapid_private_key: "REPLACE_base64url"
+  vapid_subject: "mailto:admin@example.com"
+log:
+  level: info                     # debug | info | warn | error
+  format: json                    # json | text

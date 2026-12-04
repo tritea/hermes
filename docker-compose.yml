@@ -1,0 +1,41 @@
+# Hermes 单副本部署（deploy.md 的可执行版）。SQLite + 挂卷起步；
+# 换 PostgreSQL 时改 HERMES_DATABASE_* 并去掉卷里的 db 文件依赖。
+# 配置不落文件：默认值 + 下面的 HERMES_ 环境变量即完整配置（pkg/config.Load 支持空路径）。
+# 密钥用环境变量注入（HERMES_ 前缀 + 下划线路径），不要写进镜像。
+services:
+  hermes:
+    build: .
+    image: hermes:latest
+    container_name: hermes
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"   # 只绑本机回环，公网流量走 Traefik
+    # command: ["hermes", "serve", "--config", "/data/config.yaml"]   # 挂了 config.yaml 时才需要
+    volumes:
+      - hermes-data:/data       # SQLite 文件放这里
+    environment:
+      # ---- 必填（deploy.md 第 2 节密钥清单；生产用 Secret/文件注入，勿明文提交）----
+      HERMES_SERVER_PUBLIC_URL: https://hermes.example.com
+      HERMES_SERVER_TRUSTED_PROXIES: "10.42.0.0/16,10.43.0.0/16"   # Traefik（k3s Pod/Service 网段，按实际改）
+      HERMES_AUTH_JWT_SECRET: "change-me-32-bytes-minimum-random"
+      HERMES_CRYPTO_MASTER_KEYS_K1: "change-me-base64-32-bytes"
+      HERMES_CRYPTO_ACTIVE_KEY: k1
+      HERMES_MAIL_SMTP_HOST: smtp.example.com
+      HERMES_MAIL_SMTP_PORT: "587"
+      HERMES_MAIL_SMTP_USERNAME: hermes@example.com
+      HERMES_MAIL_SMTP_PASSWORD: "change-me"
+      HERMES_MAIL_SMTP_FROM: hermes@example.com
+      HERMES_MAIL_SMTP_ENCRYPTION: starttls
+      HERMES_REGISTRATION_MODE: open
+      # ---- 可选：浏览器推送（海外服务器可用）----
+      # HERMES_WEBPUSH_VAPID_PUBLIC_KEY: ""
+      # HERMES_WEBPUSH_VAPID_PRIVATE_KEY: ""
+      # HERMES_WEBPUSH_VAPID_SUBJECT: mailto:you@example.com
+
+  # 迁移与重加密都是短任务：手动执行，不常驻（配置同样走上面的环境变量）。
+  #   docker compose run --rm hermes migrate
+  #   docker compose run --rm hermes reencrypt
+  # （serve 启动时也会校验迁移状态，未迁移直接退出，见 deploy.md 第 3 节。）
+
+volumes:
+  hermes-data:

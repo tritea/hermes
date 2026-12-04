@@ -1,0 +1,110 @@
+// Package config 提供 viper 配置加载与启动校验。
+// 配置文件是 YAML，任何键都可以用 HERMES_ 前缀的环境变量覆盖，
+// 层级用下划线连接（auth.jwt_secret → HERMES_AUTH_JWT_SECRET）。
+package config
+
+import "time"
+
+// Config 是 Hermes 的全部配置项。
+// 本工单只定义结构与加载必需的键；完整键集与校验规则在工单 02 补齐。
+type Config struct {
+	Server       ServerConfig       `mapstructure:"server"`
+	Database     DatabaseConfig     `mapstructure:"database"`
+	Auth         AuthConfig         `mapstructure:"auth"`
+	Mail         MailConfig         `mapstructure:"mail"`
+	Crypto       CryptoConfig       `mapstructure:"crypto"`
+	Registration RegistrationConfig `mapstructure:"registration"`
+	Hooks        HooksConfig        `mapstructure:"hooks"`
+	Retention    RetentionConfig    `mapstructure:"retention"`
+	WebPush      WebPushConfig      `mapstructure:"webpush"`
+	Log          LogConfig          `mapstructure:"log"`
+}
+
+// ServerConfig 是 HTTP 监听与对外地址。
+type ServerConfig struct {
+	Host           string   `mapstructure:"host"`
+	Port           int      `mapstructure:"port"`
+	PublicURL      string   `mapstructure:"public_url"`
+	TrustedProxies []string `mapstructure:"trusted_proxies"`
+	// DocsEnabled 开关 Swagger 文档 UI（/swagger/index.html）。
+	// 默认关闭：公开部署不暴露文档界面，本地开发按需打开。
+	DocsEnabled bool `mapstructure:"docs_enabled"`
+}
+
+// DatabaseConfig 是数据库驱动与连接信息。
+type DatabaseConfig struct {
+	Driver string `mapstructure:"driver"` // sqlite 或 postgres
+	DSN    string `mapstructure:"dsn"`
+}
+
+// AuthConfig 是 Access Token 的签名密钥与有效期。
+type AuthConfig struct {
+	JWTSecret  string        `mapstructure:"jwt_secret"` // #nosec G117 -- 配置项本身就是机密
+	AccessTTL  time.Duration `mapstructure:"access_ttl"`
+	RefreshTTL time.Duration `mapstructure:"refresh_ttl"`
+}
+
+// MailConfig 是 SMTP 发信配置。
+type MailConfig struct {
+	SMTP SMTPConfig `mapstructure:"smtp"`
+}
+
+// SMTPConfig 是单个 SMTP 账号。
+type SMTPConfig struct {
+	Host       string `mapstructure:"host"`
+	Port       int    `mapstructure:"port"`
+	Username   string `mapstructure:"username"`
+	Password   string `mapstructure:"password"` // #nosec G117 -- 配置项本身就是机密
+	From       string `mapstructure:"from"`
+	Encryption string `mapstructure:"encryption"` // starttls | smtps | none
+}
+
+// CryptoConfig 是记录级加密的主密钥表。
+type CryptoConfig struct {
+	MasterKeys map[string]string `mapstructure:"master_keys"`
+	ActiveKey  string            `mapstructure:"active_key"`
+}
+
+// RetentionConfig 是到期清理的保留期（system-design 1.4），
+// 各项均可配；零值或负值按部署默认值兜底（app 装配归一化）。
+type RetentionConfig struct {
+	// Content 是 requests、notices 加密内容的保留期：到期置空，元数据保留。
+	Content time.Duration `mapstructure:"content"`
+	// Events 是 hook_events、user_events 的保留期：到期整行删除。
+	Events time.Duration `mapstructure:"events"`
+	// Sessions 是已结束（ended）或不活跃（idle）会话的保留期。
+	Sessions time.Duration `mapstructure:"sessions"`
+	// Audit 是 audit_log 的保留期：到期整行删除。
+	Audit time.Duration `mapstructure:"audit"`
+}
+
+// RegistrationConfig 是注册方式的初始值。
+type RegistrationConfig struct {
+	Mode string `mapstructure:"mode"` // open | closed
+}
+
+// HooksConfig 是 hook 处理的默认值与上限。
+type HooksConfig struct {
+	GraceSeconds        int   `mapstructure:"grace_seconds"`
+	WaitSeconds         int   `mapstructure:"wait_seconds"`
+	PresenceSeconds     int   `mapstructure:"presence_seconds"`
+	FollowupSeconds     int   `mapstructure:"followup_seconds"`
+	InstructionTTLHours int   `mapstructure:"instruction_ttl_hours"`
+	MaxHoldsPerToken    int   `mapstructure:"max_holds_per_token"`
+	MaxHoldsPerUser     int   `mapstructure:"max_holds_per_user"`
+	MaxHoldsGlobal      int   `mapstructure:"max_holds_global"`
+	MaxBodyBytes        int64 `mapstructure:"max_body_bytes"`
+}
+
+// WebPushConfig 是浏览器推送的 VAPID 凭据，可选。
+type WebPushConfig struct {
+	VAPIDPublicKey  string `mapstructure:"vapid_public_key"`
+	VAPIDPrivateKey string `mapstructure:"vapid_private_key"`
+	VAPIDSubject    string `mapstructure:"vapid_subject"`
+}
+
+// LogConfig 是日志级别与格式。
+type LogConfig struct {
+	Level  string `mapstructure:"level"`  // debug | info | warn | error
+	Format string `mapstructure:"format"` // json | text
+}

@@ -1,0 +1,114 @@
+// Package ingest 是事件编排的入口半边（architecture.md 第 2 节）：解码 hook
+// 载荷、登记 Claude 会话、写入口记录，并返回封闭回应。工单 06 只登记与放行：
+// 需要等待远程答复的路径（held）、挂起上限（shed）与排队指令的送达随
+// 票 07、票 10、票 11 接入，本包的分工与返回值保持不变。
+// 任何环节失败都不改变“回 200 空回应”的承诺——失败即退回，Claude Code
+// 回到它本来的行为（architecture.md 第 1 节）。
+package ingest
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/clock"
+	"git.podcode.net/podcode/hermes/pkg/ratelimit"
+	"git.podcode.net/podcode/hermes/services"
+	"git.podcode.net/podcode/hermes/services/instructions"
+	"git.podcode.net/podcode/hermes/services/requests"
+	"git.podcode.net/podcode/hermes/services/turns"
+)
+
+// HookReportLimitPerTokenPerMinute 是 hook 接收接口的限流阈值：
+// 每个 Token 每分钟 120 次（system-design 第 4 节）。
+const HookReportLimitPerTokenPerMinute = 120
+
+// SessionStore 是会话的仓储能力，由 repository/session.Store 实现。
+// 全部方法带属主条件，唯一键是 (api_token_id, session_key, agent_id)。
+type SessionStore interface {
+	UpsertClaudeSessionByKey(ctx context.Context, fresh *model.ClaudeSession, patch model.ClaudeSessionPatch) (*model.ClaudeSession, bool, error)
+}
+
+// HookEventStore 是入口记录的仓储能力，由 repository/hookevent.Store 实现。
+type HookEventStore interface {
+	CreateHookEvent(ctx context.Context, rec *model.HookEvent) error
+}
+
+// RequestCoordinator 是请求协调能力，由 services/requests.Service 实现
+// （服务方向：ingest ──▶ requests，architecture.md 第 4 节）。
+// AwaitPermission 会阻塞到决策、等待窗口结束或对端断开；
+// ExpireForLocalActivity 把同会话还挂着的请求标为对端已处理（S1 结论）。
+type RequestCoordinator interface {
+	AwaitPermission(ctx context.Context, in requests.AwaitInput) (requests.AwaitResult, error)
+	ExpireForLocalActivity(ctx context.Context, userID, sessionID string)
+}
+
+// InstructionClaimer 是排队指令的送达能力，由 services/instructions.Service
+// 实现（服务方向：ingest ──▶ instructions，票 10）。ClaimForPromptSubmit
+// 原子认领会话排队中的指令并返回合并文本（固定说明加正文）；
+// 没有排队指令时空结果。可为 nil：按“指令队列不可用”处理，回空回应。
+type InstructionClaimer interface {
+	ClaimForPromptSubmit(ctx context.Context, userID, sessionID, hookEventID string) (instructions.ClaimResult, error)
+}
+
+// TurnCoordinator 是一轮工作结束的编排能力，由 services/turns.Service
+// 实现（服务方向：ingest ──▶ turns，票 11）。HandleStop 按 §3.3 决策树
+// 分派并可把这次调用多挂一个追问窗口；可为 nil：按“编排不可用”降级，
+// 登记会话后立即回空回应。
+type TurnCoordinator interface {
+	HandleStop(ctx context.Context, in turns.StopInput) (turns.StopResult, error)
+}
+
+// Config 是构造参数。Requests 为 nil 时按“协调不可用”处理：需要等待的
+// 路径也立即回空回应（失败即退回，Claude Code 回到本来的行为）。
+// Instructions、Turns 同理：各自的送达与窗口降级为空回应。
+type Config struct {
+	Clock        clock.Clock
+	Sessions     SessionStore
+	Events       HookEventStore
+	Requests     RequestCoordinator
+	Instructions InstructionClaimer
+	Turns        TurnCoordinator
+	Log          *slog.Logger
+}
+
+// Service 是 hook 接收的服务。
+type Service struct {
+	clock        clock.Clock
+	sessions     SessionStore
+	events       HookEventStore
+	requests     RequestCoordinator // 可为 nil：降级为立即回空回应
+	instructions InstructionClaimer // 可为 nil：不送达排队指令
+	turns        TurnCoordinator    // 可为 nil：Stop 登记后立即回空回应
+	reportLimit  *ratelimit.Limiter // 每个 Token 每分钟 120 次
+	log          *slog.Logger
+}
+
+// New 按配置构造服务。限流桶随服务一起创建，键按 Token 区分
+// （"hook:token:<id>"，tech-patterns 4.12）。
+func New(cfg Config) *Service {
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+	return &Service{
+		clock:        cfg.Clock,
+		sessions:     cfg.Sessions,
+		events:       cfg.Events,
+		requests:     cfg.Requests,
+		instructions: cfg.Instructions,
+		turns:        cfg.Turns,
+		reportLimit:  ratelimit.NewLimiter(cfg.Clock, HookReportLimitPerTokenPerMinute, time.Minute),
+		log:          cfg.Log,
+	}
+}
+
+// AllowReport 报告这条 Token 现在能否上报；超限返回 429 的业务错误
+// （retry_after 进 meta）。
+func (s *Service) AllowReport(tokenID string) error {
+	ok, retryAfter := s.reportLimit.Allow("hook:token:" + tokenID)
+	if ok {
+		return nil
+	}
+	return services.RateLimited(retryAfter)
+}

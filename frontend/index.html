@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- 安全约束（system-design 第 7 节）：本页不加载任何第三方脚本；
+         内容安全策略由服务端以响应头下发（票 16 端到端加固时核对），
+         这里不放 <meta http-equiv="CSP"> 以免与响应头形成两套口径。 -->
+    <title>Hermes</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

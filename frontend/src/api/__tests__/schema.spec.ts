@@ -1,0 +1,158 @@
+// 资源 schema 的解析用例：按 api.md 形态能收；封闭词汇之外的值按普通
+// 字符串收（向前兼容）；畸形正文让对应 schema 失败而不是抛异常。
+import { describe, expect, it } from 'vitest'
+import {
+  issuedLoginSchema,
+  noticePayloadSchema,
+  planContentSchema,
+  questionContentSchema,
+  requestDetailSchema,
+  requestSummarySchema,
+  tokenItemSchema,
+} from '@/api/schema'
+
+const summaryPayload = {
+  id: '01JZZZZZZZZZZZZZZZZZZZZZZZ',
+  kind: 'permission',
+  status: 'pending',
+  tool_name: 'Bash',
+  summary: 'npm test',
+  created_at: '2026-01-01T00:00:00Z',
+  session: { id: 's1', project_name: 'hermes', cwd: '/x/hermes', state: 'waiting' },
+  token: { id: 'u1', name: '工作笔记本' },
+  wait_until: null,
+  seconds_left: 240,
+}
+
+describe('requestSummarySchema', () => {
+  it('按 api.md 第 7 节形态解析', () => {
+    const parsed = requestSummarySchema.parse(summaryPayload)
+    expect(parsed.token.name).toBe('工作笔记本')
+    expect(parsed.seconds_left).toBe(240)
+    expect(parsed.wait_until).toBeNull()
+  })
+
+  it('未知 kind/status 按普通字符串收，不让解析失败', () => {
+    const parsed = requestSummarySchema.parse({ ...summaryPayload, kind: 'future_kind', status: 'future_state' })
+    expect(parsed.kind).toBe('future_kind')
+  })
+
+  it('缺 seconds_left 失败（列表依赖剩余秒数）', () => {
+    const broken = { ...summaryPayload } as Record<string, unknown>
+    delete broken.seconds_left
+    expect(requestSummarySchema.safeParse(broken).success).toBe(false)
+  })
+})
+
+describe('requestDetailSchema', () => {
+  it('在摘要之上收 risk_flags/content/decision', () => {
+    const parsed = requestDetailSchema.parse({
+      ...summaryPayload,
+      risk_flags: ['recursive_delete'],
+      content: { command: 'rm -rf /', description: '清理' },
+      decision: null,
+      response_status: '',
+    })
+    expect(parsed.risk_flags).toEqual(['recursive_delete'])
+    expect(parsed.decision).toBeNull()
+  })
+
+  it('结束后的 decision 带附言或答案', () => {
+    const parsed = requestDetailSchema.parse({
+      ...summaryPayload,
+      status: 'denied',
+      risk_flags: [],
+      content: { command: 'x' },
+      decision: { type: 'deny', via: 'web', message: '先不要' },
+      response_status: 'sent',
+    })
+    expect(parsed.decision?.message).toBe('先不要')
+    expect(parsed.decision?.via).toBe('web')
+  })
+})
+
+describe('questionContentSchema', () => {
+  it('解析 questions 数组：label 必需、multiSelect 缺省为 false', () => {
+    const parsed = questionContentSchema.parse({
+      questions: [
+        { question: '部署到哪？', options: [{ label: '测试环境' }, { label: '生产环境', description: '谨慎' }], multiSelect: true },
+        { question: '继续吗？', options: [{ label: '继续' }] },
+      ],
+    })
+    expect(parsed.questions[0]?.multiSelect).toBe(true)
+    expect(parsed.questions[1]?.multiSelect).toBe(false)
+    expect(parsed.questions[1]?.options[0]?.description).toBeUndefined()
+  })
+
+  it('空 questions、缺 label 都失败；零选项的题放行（表单侧不可提交，拒绝通道仍在）', () => {
+    expect(questionContentSchema.safeParse({ questions: [] }).success).toBe(false)
+    expect(questionContentSchema.safeParse({ questions: [{ question: 'q', options: [{ description: 'x' }] }] }).success).toBe(false)
+    expect(questionContentSchema.safeParse({ questions: 'bad' }).success).toBe(false)
+    expect(questionContentSchema.safeParse({ questions: [{ question: 'q', options: [] }] }).success).toBe(true)
+  })
+})
+
+describe('planContentSchema', () => {
+  it('解析 plan 全文', () => {
+    expect(planContentSchema.parse({ plan: '# 计划\n1. …' }).plan).toContain('1. …')
+  })
+
+  it('plan 缺失或不是字符串失败', () => {
+    expect(planContentSchema.safeParse({}).success).toBe(false)
+    expect(planContentSchema.safeParse({ plan: 3 }).success).toBe(false)
+  })
+})
+
+describe('issuedLoginSchema', () => {
+  const settings = {
+    notify_email: true,
+    notify_push: false,
+    grace_seconds: 15,
+    wait_seconds: 300,
+    presence_seconds: 300,
+    followup_seconds: 60,
+    deny_on_timeout: false,
+    deny_message: '',
+    instruction_ttl_hours: 72,
+    locale: 'zh-CN',
+  }
+  const user = { id: 'u', email: 'a@b.c', role: 'user', status: 'active', email_verified: true, created_at: '2026-01-01T00:00:00Z', settings }
+
+  it('login 带 expires_in，verify-email 不带也收', () => {
+    const full = issuedLoginSchema.parse({ access_token: 'a', refresh_token: 'r', expires_in: 7200, user })
+    expect(full.expires_in).toBe(7200)
+    const minimal = issuedLoginSchema.parse({ access_token: 'a', refresh_token: 'r', user })
+    expect(minimal.expires_in).toBeUndefined()
+  })
+
+  it('user.settings 缺字段失败（settings 是完整视图）', () => {
+    expect(
+      issuedLoginSchema.safeParse({
+        access_token: 'a', refresh_token: 'r',
+        user: { ...user, settings: { locale: 'zh-CN' } },
+      }).success,
+    ).toBe(false)
+  })
+})
+
+describe('tokenItemSchema', () => {
+  it('last_used_at / revoked_at 可空', () => {
+    const parsed = tokenItemSchema.parse({
+      id: 't1', name: 'n', public_id: 'pub12', created_at: '2026-01-01T00:00:00Z',
+      last_used_at: null, revoked_at: null,
+    })
+    expect(parsed.last_used_at).toBeNull()
+  })
+})
+
+describe('noticePayloadSchema', () => {
+  it('宽松收摘要视图：空对象也通过，供票 11/13 定稿前兜底', () => {
+    expect(noticePayloadSchema.parse({}).title).toBeUndefined()
+    const parsed = noticePayloadSchema.parse({ id: 'n1', kind: 'turn_finished', title: '一轮结束', body: '最后回复' })
+    expect(parsed.title).toBe('一轮结束')
+  })
+
+  it('字段类型不符失败（store 层会退回空对象）', () => {
+    expect(noticePayloadSchema.safeParse({ title: 42 }).success).toBe(false)
+  })
+})

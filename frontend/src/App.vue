@@ -1,0 +1,73 @@
+<script setup lang="ts">
+// 应用壳：路由视图 + 底部标签栏（仅登录后的主页面显示）。登录态恢复
+// （启动时 GET /auth/me）与实时循环的启停在这里编排；收到 auth.lost
+// （续期失败）时清状态回登录页。Vant 自带文案（对话框按钮等）经
+// ConfigProvider 跟随界面语言。
+import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import vantZhCN from 'vant/es/locale/lang/zh-CN'
+import vantEnUS from 'vant/es/locale/lang/en-US'
+import { onAuthLost } from '@/api/authEvents'
+import { hasTokens } from '@/api/storage'
+import { startRealtime, stopRealtime } from '@/realtime/wiring'
+import { useAuthStore } from '@/stores/auth'
+import { useRequestsStore } from '@/stores/requests'
+import { useNoticesStore } from '@/stores/notices'
+import { useRealtimeStore } from '@/stores/realtime'
+
+const { t, locale } = useI18n({ useScope: 'global' })
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
+
+// vantLocale 把应用语言映射到 Vant 内置语言包。
+const vantLocale = computed(() => (locale.value === 'en-US' ? vantEnUS : vantZhCN))
+
+// tabPaths 是显示底部标签栏的主页面；详情类页面全屏。
+const tabPaths = ['/', '/sessions', '/tokens', '/settings'] as const
+const showTabbar = computed(() => auth.isAuthed && (tabPaths as readonly string[]).includes(route.path))
+
+let offLost: (() => void) | null = null
+
+onMounted(() => {
+  if (hasTokens()) {
+    auth.bootstrap().finally(() => {
+      if (auth.isAuthed) startRealtime()
+    })
+  }
+  // 续期彻底失败：停循环、清状态、回登录页（保留去向由守卫给出）。
+  offLost = onAuthLost(() => {
+    stopRealtime()
+    auth.user = null
+    useRequestsStore().$reset()
+    useNoticesStore().reset()
+    useRealtimeStore().reset()
+    if (route.path !== '/login') router.replace('/login')
+  })
+})
+
+onBeforeUnmount(() => {
+  offLost?.()
+})
+</script>
+
+<template>
+  <van-config-provider :locale="vantLocale">
+    <div class="app-shell">
+      <router-view />
+      <van-tabbar v-if="showTabbar" route placeholder>
+        <van-tabbar-item to="/" icon="notes-o">{{ t('nav.inbox') }}</van-tabbar-item>
+        <van-tabbar-item to="/sessions" icon="chat-o">{{ t('nav.sessions') }}</van-tabbar-item>
+        <van-tabbar-item to="/tokens" icon="certificate">{{ t('nav.tokens') }}</van-tabbar-item>
+        <van-tabbar-item to="/settings" icon="setting-o">{{ t('nav.settings') }}</van-tabbar-item>
+      </van-tabbar>
+    </div>
+  </van-config-provider>
+</template>
+
+<style lang="scss">
+.app-shell {
+  min-height: 100vh;
+}
+</style>

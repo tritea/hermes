@@ -1,0 +1,88 @@
+package model
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+)
+
+// TestTruncateNoticeBody 提醒正文按字符（rune）截断到 4000：
+// 多字节字符不截半个，短正文原样返回。
+func TestTruncateNoticeBody(t *testing.T) {
+	short := "第一轮完成"
+	assert.Equal(t, short, TruncateNoticeBody(short))
+
+	long := strings.Repeat("字", NoticeBodyMaxChars+10)
+	got := TruncateNoticeBody(long)
+	assert.Len(t, []rune(got), NoticeBodyMaxChars, "截断到 4000 字符")
+
+	// 边界：恰好 4000 字符不截断。
+	exact := strings.Repeat("字", NoticeBodyMaxChars)
+	assert.Equal(t, exact, TruncateNoticeBody(exact))
+}
+
+// TestNoticeTitleOf 标题：有项目名用项目名，没有用固定文案。
+func TestNoticeTitleOf(t *testing.T) {
+	assert.Equal(t, "hermes", NoticeTitleOf("hermes"))
+	assert.Equal(t, NoticeTitleFallback, NoticeTitleOf(""))
+	assert.Equal(t, NoticeTitleFallback, NoticeTitleOf("   "))
+}
+
+// TestBuildTurnFinishedNotice 构造：类型固定、标题按项目名、正文截断、
+// 时间原样、未读。
+func TestBuildTurnFinishedNotice(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	n := BuildTurnFinishedNotice("n1", "u1", "s1", "", strings.Repeat("字", 4100), now)
+	assert.Equal(t, NoticeKindTurnFinished, n.Kind)
+	assert.Equal(t, NoticeTitleFallback, n.Title)
+	assert.Len(t, []rune(string(n.Body)), NoticeBodyMaxChars)
+	assert.True(t, n.CreatedAt.Equal(now))
+	assert.Nil(t, n.ReadAt)
+
+	named := BuildTurnFinishedNotice("n2", "u1", "s1", "hermes", "完成", now)
+	assert.Equal(t, "hermes", named.Title)
+	assert.Equal(t, "完成", string(named.Body))
+}
+
+// TestNoticeSummaryOf 摘要视图：RFC3339 UTC、不含正文（加密字段不进
+// 事件载荷）、已读时间可空。
+func TestNoticeSummaryOf(t *testing.T) {
+	now := time.Date(2026, 1, 1, 8, 30, 0, 0, time.UTC)
+	unread := NoticeSummaryOf(Notice{ID: "n1", ClaudeSessionID: "s1",
+		Kind: NoticeKindTurnFinished, Title: "hermes", CreatedAt: now})
+	assert.Equal(t, "n1", unread.ID)
+	assert.Equal(t, "s1", unread.SessionID)
+	assert.Equal(t, "2026-01-01T08:30:00Z", unread.CreatedAt)
+	assert.Nil(t, unread.ReadAt)
+
+	at := now.Add(time.Minute)
+	read := NoticeSummaryOf(Notice{ID: "n2", ClaudeSessionID: "s1",
+		Kind: NoticeKindTurnFinished, Title: "t", CreatedAt: now, ReadAt: &at})
+	require := read.ReadAt
+	if assert.NotNil(t, require) {
+		assert.Equal(t, "2026-01-01T08:31:00Z", *require)
+	}
+}
+
+// TestClaudeSessionPresent 在电脑前的判定（system-design 第 4 节）：
+// 没有记录算不在；窗口边界（恰好 presence 秒）算在；超过算不在。
+func TestClaudeSessionPresent(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	presence := 300 * time.Second
+
+	assert.False(t, ClaudeSessionPresent(nil, now, presence), "没有记录算不在")
+
+	at := now.Add(-301 * time.Second)
+	assert.False(t, ClaudeSessionPresent(&at, now, presence), "超过 presence 不在")
+
+	at = now.Add(-300 * time.Second)
+	assert.True(t, ClaudeSessionPresent(&at, now, presence), "恰好 presence 算在")
+
+	at = now.Add(-10 * time.Second)
+	assert.True(t, ClaudeSessionPresent(&at, now, presence), "刚提交过算在")
+
+	future := now.Add(time.Minute)
+	assert.True(t, ClaudeSessionPresent(&future, now, presence), "未来时间（时钟偏差）算在")
+}

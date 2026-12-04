@@ -1,0 +1,258 @@
+// Package session 是 Claude 会话的数据访问（GORM，system-design 1.2）。
+// 唯一键是 (api_token_id, session_key, agent_id)：同一会话标识复用同一行。
+// 仓储只提供带属主条件的方法，不提供按主键直取的通用方法（ADR-0006）；
+// 接口定义在使用它的 services/ingest 包里。
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"gorm.io/gorm"
+
+	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/dbtx"
+)
+
+// Store 是 Claude 会话的仓储实现。db 是默认连接；事务经由 context 传播
+// （pkg/dbtx），本包不自己开启事务。
+type Store struct {
+	db *gorm.DB
+}
+
+// NewStore 返回仓储实现。db 由装配层传入。
+func NewStore(db *gorm.DB) *Store {
+	return &Store{db: db}
+}
+
+// CreateClaudeSession 插入一条会话行。唯一键 (api_token_id, session_key,
+// agent_id) 由数据库约束保证，并发撞键返回 gorm.ErrDuplicatedKey 的包装
+// 错误，由 UpsertClaudeSessionByKey 兜底。
+func (s *Store) CreateClaudeSession(ctx context.Context, sess *model.ClaudeSession) error {
+	if err := dbtx.From(ctx, s.db).Create(sess).Error; err != nil {
+		return fmt.Errorf("failed to create claude session: %w", err)
+	}
+	return nil
+}
+
+// GetClaudeSessionByKey 按唯一键取属主的一条会话；查不到、不属于该用户
+// 或不是该 Token 上报的都返回 model.ErrNotFound（不泄露是否存在）。
+func (s *Store) GetClaudeSessionByKey(ctx context.Context, userID, tokenID, sessionKey, agentID string) (*model.ClaudeSession, error) {
+	var row model.ClaudeSession
+	err := dbtx.From(ctx, s.db).
+		Where("user_id = ? AND api_token_id = ? AND session_key = ? AND agent_id = ?",
+			userID, tokenID, sessionKey, agentID).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("claude session %s/%s/%s 不存在: %w", tokenID, sessionKey, agentID, model.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get claude session by key: %w", err)
+	}
+	return &row, nil
+}
+
+// UpsertClaudeSessionByKey 复用或创建会话行：已有就按 patch 更新并返回
+// 原行，没有就插入 fresh（patch 同时合进 fresh——首个入口事件带来的
+// 字段与登记落到同一行）。并发下两边同时首见同一会话时，插入撞唯一键
+// 会退回更新路径——同一会话标识永远只有一行。
+// created 报告本次是否新建。
+func (s *Store) UpsertClaudeSessionByKey(ctx context.Context, fresh *model.ClaudeSession, patch model.ClaudeSessionPatch) (*model.ClaudeSession, bool, error) {
+	row, err := s.GetClaudeSessionByKey(ctx, fresh.UserID, fresh.APITokenID, fresh.SessionKey, fresh.AgentID)
+	if err == nil {
+		updated, err := s.patchRow(ctx, row, patch)
+		if err != nil {
+			return nil, false, err
+		}
+		return updated, false, nil
+	}
+	if !errors.Is(err, model.ErrNotFound) {
+		return nil, false, err
+	}
+	inserted := withPatch(*fresh, patch)
+	if err := s.CreateClaudeSession(ctx, &inserted); err != nil {
+		if !errors.Is(err, gorm.ErrDuplicatedKey) {
+			return nil, false, err
+		}
+		// 撞键：并发首见同一会话，退回更新既有行。
+		row, err := s.GetClaudeSessionByKey(ctx, fresh.UserID, fresh.APITokenID, fresh.SessionKey, fresh.AgentID)
+		if err != nil {
+			return nil, false, err
+		}
+		updated, err := s.patchRow(ctx, row, patch)
+		if err != nil {
+			return nil, false, err
+		}
+		return updated, false, nil
+	}
+	return &inserted, true, nil
+}
+
+// withPatch 把 patch 合进 fresh 的副本（不改动调用方的结构体）。
+func withPatch(fresh model.ClaudeSession, patch model.ClaudeSessionPatch) model.ClaudeSession {
+	if patch.CWD != nil {
+		fresh.CWD = *patch.CWD
+	}
+	if patch.ProjectName != nil {
+		fresh.ProjectName = *patch.ProjectName
+	}
+	if patch.PermissionMode != nil {
+		fresh.PermissionMode = *patch.PermissionMode
+	}
+	if patch.State != "" {
+		fresh.State = patch.State
+	}
+	if patch.LastLocalPromptAt != nil {
+		at := *patch.LastLocalPromptAt
+		fresh.LastLocalPromptAt = &at
+	}
+	if patch.LastEventAt != nil {
+		at := *patch.LastEventAt
+		fresh.LastEventAt = &at
+	}
+	switch patch.Followup {
+	case model.FollowupOpen:
+		at := patch.FollowupAt
+		fresh.FollowupUntil = &at
+	case model.FollowupClear:
+		fresh.FollowupUntil = nil
+	case model.FollowupUnchanged:
+	}
+	switch patch.End {
+	case model.EndEnded:
+		at := patch.EndAt
+		fresh.EndedAt = &at
+	case model.EndResumed:
+		fresh.EndedAt = nil
+	case model.EndUnchanged:
+	}
+	return fresh
+}
+
+// patchRow 把 patch 翻译成带唯一键条件的 UPDATE 并返回改动后的行。
+func (s *Store) patchRow(ctx context.Context, row *model.ClaudeSession, patch model.ClaudeSessionPatch) (*model.ClaudeSession, error) {
+	fields := map[string]any{}
+	if patch.CWD != nil {
+		fields["cwd"] = *patch.CWD
+	}
+	if patch.ProjectName != nil {
+		fields["project_name"] = *patch.ProjectName
+	}
+	if patch.PermissionMode != nil {
+		fields["permission_mode"] = *patch.PermissionMode
+	}
+	if patch.State != "" {
+		fields["state"] = patch.State
+	}
+	if patch.LastLocalPromptAt != nil {
+		fields["last_local_prompt_at"] = *patch.LastLocalPromptAt
+	}
+	if patch.LastEventAt != nil {
+		fields["last_event_at"] = *patch.LastEventAt
+	}
+	switch patch.Followup {
+	case model.FollowupOpen:
+		fields["followup_until"] = patch.FollowupAt
+	case model.FollowupClear:
+		fields["followup_until"] = nil
+	case model.FollowupUnchanged:
+	}
+	switch patch.End {
+	case model.EndEnded:
+		fields["ended_at"] = patch.EndAt
+	case model.EndResumed:
+		fields["ended_at"] = nil
+	case model.EndUnchanged:
+	}
+	if len(fields) == 0 {
+		return row, nil
+	}
+	result := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("user_id = ? AND api_token_id = ? AND session_key = ? AND agent_id = ?",
+			row.UserID, row.APITokenID, row.SessionKey, row.AgentID).
+		Updates(fields)
+	if err := result.Error; err != nil {
+		return nil, fmt.Errorf("failed to patch claude session: %w", err)
+	}
+	if result.RowsAffected == 0 {
+		return nil, fmt.Errorf("failed to patch claude session: %w", model.ErrConflict)
+	}
+	return s.GetClaudeSessionByKey(ctx, row.UserID, row.APITokenID, row.SessionKey, row.AgentID)
+}
+
+// GetClaudeSessionByID 按行 ID 取属主的一条会话；查不到或不属于该用户
+// 一律 model.ErrNotFound（不泄露是否存在，api.md 第 2 节）。指令与会话
+// 接口用它校验会话归属（api.md 第 8 节）。
+func (s *Store) GetClaudeSessionByID(ctx context.Context, userID, sessionID string) (*model.ClaudeSession, error) {
+	var row model.ClaudeSession
+	err := dbtx.From(ctx, s.db).
+		Where("user_id = ? AND id = ?", userID, sessionID).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("claude session %s 不存在: %w", sessionID, model.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get claude session by id: %w", err)
+	}
+	return &row, nil
+}
+
+// GetClaudeSessionViewByID 取属主的一条会话视图（会话行加来源 Token 名），
+// 查不到或不属于该用户一律 model.ErrNotFound。
+func (s *Store) GetClaudeSessionViewByID(ctx context.Context, userID, sessionID string) (*model.ClaudeSessionView, error) {
+	row, err := s.GetClaudeSessionByID(ctx, userID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	name, err := s.tokenNameOf(ctx, userID, row.APITokenID)
+	if err != nil {
+		return nil, err
+	}
+	return &model.ClaudeSessionView{ClaudeSession: *row, TokenName: name}, nil
+}
+
+// ListClaudeSessionViewsByUser 分页取属主的会话视图，最近活动的在前
+// （api.md 第 8 节 GET /sessions）。state 非空时按会话状态过滤
+// （system-design 2.3 的封闭词汇）。
+func (s *Store) ListClaudeSessionViewsByUser(ctx context.Context, userID, state string, page, limit int) ([]model.ClaudeSessionView, int64, error) {
+	query := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).Where("user_id = ?", userID)
+	if state != "" {
+		query = query.Where("state = ?", state)
+	}
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("failed to count claude sessions: %w", err)
+	}
+	var rows []model.ClaudeSession
+	offset := (page - 1) * limit
+	err := query.
+		Order("COALESCE(last_event_at, created_at) DESC").
+		Offset(offset).Limit(limit).Find(&rows).Error
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to list claude sessions: %w", err)
+	}
+	views := make([]model.ClaudeSessionView, 0, len(rows))
+	for i := range rows {
+		name, err := s.tokenNameOf(ctx, userID, rows[i].APITokenID)
+		if err != nil {
+			return nil, 0, err
+		}
+		views = append(views, model.ClaudeSessionView{ClaudeSession: rows[i], TokenName: name})
+	}
+	return views, total, nil
+}
+
+// tokenNameOf 取属主一条 Token 的名字：会话列表的“来源 Token”列。
+// Token 行被并发删除时按空名字兜底，不让整个列表失败。
+func (s *Store) tokenNameOf(ctx context.Context, userID, tokenID string) (string, error) {
+	var name string
+	err := dbtx.From(ctx, s.db).Model(&model.APIToken{}).
+		Select("name").
+		Where("user_id = ? AND id = ?", userID, tokenID).
+		Scan(&name).Error
+	if err != nil {
+		return "", fmt.Errorf("failed to get token name: %w", err)
+	}
+	return name, nil
+}

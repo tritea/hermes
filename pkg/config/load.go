@@ -1,0 +1,112 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/spf13/viper"
+)
+
+// masterKeyEnvPrefix 是主密钥编号环境变量的前缀：
+// HERMES_CRYPTO_MASTER_KEYS_<编号大写> 对应 crypto.master_keys.<编号>。
+const masterKeyEnvPrefix = "HERMES_CRYPTO_MASTER_KEYS_"
+
+// Load 从 path 读取 YAML 配置并校验。path 为空串时不读文件，
+// 只用默认值与环境变量（容器里只用环境变量部署时这样调用）。
+// path 非空但文件不存在或无法解析时返回错误。
+func Load(path string) (*Config, error) {
+	v := viper.New()
+	v.SetEnvPrefix("HERMES")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+	v.SetConfigType("yaml")
+	if path != "" {
+		v.SetConfigFile(path)
+		if err := v.ReadInConfig(); err != nil {
+			return nil, fmt.Errorf("failed to read config %s: %w", path, err)
+		}
+	}
+	setDefaults(v)
+	var cfg Config
+	if err := v.Unmarshal(&cfg, viper.DecodeHook(mapstructure.ComposeDecodeHookFunc(
+		mapstructure.StringToTimeDurationHookFunc(), // "2h" → time.Duration
+		mapstructure.StringToSliceHookFunc(","),     // 环境变量里的 "a,b" → []string
+	))); err != nil {
+		return nil, fmt.Errorf("failed to decode config: %w", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+	return &cfg, nil
+}
+
+// setDefaults 对每个键调用 SetDefault：viper 的 Unmarshal 只认它“知道”的键，
+// 缺了默认值的环境变量覆盖会静默失效。必填项默认空串或零值，交给 Validate 报错。
+// 键与默认值见 system-design.md 第 5、6 节。
+func setDefaults(v *viper.Viper) {
+	// server
+	v.SetDefault("server.host", "0.0.0.0")
+	v.SetDefault("server.port", 8080)
+	v.SetDefault("server.public_url", "")
+	v.SetDefault("server.trusted_proxies", []string{})
+	// database
+	v.SetDefault("database.driver", DriverSQLite)
+	v.SetDefault("database.dsn", "data/hermes.db")
+	// auth
+	v.SetDefault("auth.jwt_secret", "")
+	v.SetDefault("auth.access_ttl", "2h")
+	v.SetDefault("auth.refresh_ttl", "720h")
+	// mail：必填项默认空值，Validate 报错
+	v.SetDefault("mail.smtp.host", "")
+	v.SetDefault("mail.smtp.port", 0)
+	v.SetDefault("mail.smtp.username", "")
+	v.SetDefault("mail.smtp.password", "")
+	v.SetDefault("mail.smtp.from", "")
+	v.SetDefault("mail.smtp.encryption", "")
+	// crypto
+	v.SetDefault("crypto.master_keys", map[string]string{})
+	v.SetDefault("crypto.active_key", "")
+	// registration
+	v.SetDefault("registration.mode", RegistrationOpen)
+	// hooks：默认值见 system-design.md 第 6 节
+	v.SetDefault("hooks.grace_seconds", 15)
+	v.SetDefault("hooks.wait_seconds", 300)
+	v.SetDefault("hooks.presence_seconds", 300)
+	v.SetDefault("hooks.followup_seconds", 60)
+	v.SetDefault("hooks.instruction_ttl_hours", 72)
+	v.SetDefault("hooks.max_holds_per_token", 10)
+	v.SetDefault("hooks.max_holds_per_user", 30)
+	v.SetDefault("hooks.max_holds_global", 2000)
+	v.SetDefault("hooks.max_body_bytes", 262144)
+	// retention：默认值见 system-design.md 1.4（内容 7 天、事件流 7 天、
+	// 会话 30 天、审计 180 天），与 DefaultRetention* 常量一致。
+	v.SetDefault("retention.content", DefaultRetentionContent.String())
+	v.SetDefault("retention.events", DefaultRetentionEvents.String())
+	v.SetDefault("retention.sessions", DefaultRetentionSessions.String())
+	v.SetDefault("retention.audit", DefaultRetentionAudit.String())
+	// webpush：可选，不配则推送接口返回 404
+	v.SetDefault("webpush.vapid_public_key", "")
+	v.SetDefault("webpush.vapid_private_key", "")
+	v.SetDefault("webpush.vapid_subject", "")
+	// log
+	v.SetDefault("log.level", "info")
+	v.SetDefault("log.format", "json")
+
+	registerMasterKeyEnv(v)
+}
+
+// registerMasterKeyEnv 扫描环境变量，把 HERMES_CRYPTO_MASTER_KEYS_<编号> 形式的
+// 变量注册成 viper 已知的键。编号是部署者自己起的名字，不可能预先 SetDefault；
+// 不注册的话纯环境变量部署（无配置文件）配不出密钥表。
+func registerMasterKeyEnv(v *viper.Viper) {
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		id, ok := strings.CutPrefix(name, masterKeyEnvPrefix)
+		if !ok || id == "" {
+			continue
+		}
+		v.SetDefault("crypto.master_keys."+strings.ToLower(id), "")
+	}
+}

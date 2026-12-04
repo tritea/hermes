@@ -1,0 +1,68 @@
+// 浏览器推送登记（system-design 第 7 节）：设置页点击开启 → 登记
+// Service Worker → pushManager.subscribe（VAPID 公钥取自服务端）→ 把
+// 订阅交给服务端。服务端未配置推送（vapid-key 404）或浏览器不支持时
+// 优雅降级：返回 supported=false / unavailable，界面隐藏入口不报错。
+import { getVapidKey, subscribePush, deletePushSubscription } from '@/api/endpoints'
+import { ApiError } from '@/api/client'
+
+// urlBase64ToUint8Array 把 VAPID 公钥（base64url 字符串）转成
+// applicationServerKey 需要的 Uint8Array。
+export function urlBase64ToUint8Array(base64url: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64url.length % 4)) % 4)
+  const base64 = (base64url + padding).replace(/-/g, '+').replace(/_/g, '/')
+  const raw = atob(base64)
+  const out = new Uint8Array(new ArrayBuffer(raw.length))
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i)
+  return out
+}
+
+// pushSupported 报告当前环境能否推送：浏览器要有 Service Worker 与
+// PushManager（jsdom、旧浏览器都没有）。
+export function pushSupported(): boolean {
+  return typeof navigator !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window
+}
+
+// PushEnrollState 是登记的结果：enabled 表示推送已开启并已交给服务端；
+// unavailable 表示服务端未启用推送（404，界面降级）；supported=false
+// 表示浏览器不支持。
+export type PushEnrollState = 'enabled' | 'unavailable' | 'unsupported'
+
+// enablePush 走完整登记链：SW 注册（sw.js 由 vite-plugin-pwa 产出）→
+// 取 VAPID 公钥（404 = 服务端未配置，降级）→ 订阅 → 交给服务端。
+// 已订阅过的浏览器直接复用既有订阅（pushManager.getSubscription）。
+export async function enablePush(): Promise<PushEnrollState> {
+  if (!pushSupported()) return 'unsupported'
+  const registration = await navigator.serviceWorker.register('/sw.js')
+  const key = await getVapidKey()
+  if (key === null) return 'unavailable'
+  const existing = await registration.pushManager.getSubscription()
+  const sub =
+    existing ??
+    (await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(key),
+    }))
+  const json = sub.toJSON()
+  await subscribePush({
+    endpoint: String(json.endpoint ?? ''),
+    keys: { p256dh: String(json.keys?.p256dh ?? ''), auth: String(json.keys?.auth ?? '') },
+  })
+  return 'enabled'
+}
+
+// disablePush 撤销订阅：推送服务端退订 + 服务端删除订阅行。两边都尽力
+// 而为：订阅本来就不存在时同样算成功。
+export async function disablePush(): Promise<void> {
+  if (!pushSupported()) return
+  const registration = await navigator.serviceWorker.getRegistration('/')
+  const sub = await registration?.pushManager.getSubscription()
+  if (sub) {
+    const endpoint = sub.endpoint
+    try {
+      await deletePushSubscription(endpoint)
+    } catch (err) {
+      if (!(err instanceof ApiError)) throw err
+    }
+    await sub.unsubscribe()
+  }
+}

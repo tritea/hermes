@@ -1,0 +1,212 @@
+// API 客户端的单元用例：401 单飞续期（并发只续一次并各自重试）、续期
+// 失败清凭证并广播 auth.lost、包络错误映射、204 无正文、429 retry_after。
+// fetch 用 vi.stubGlobal 注入；localStorage 用 jsdom 真实例。
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+
+// 每个用例重新 import 客户端模块：resetModules 保证 single-flight 的
+// 模块级 refreshInFlight 状态互不串扰。
+import type { ApiError } from '@/api/client'
+
+function okEnvelope(data: unknown, meta: unknown = null): unknown {
+  return { success: true, data, error: null, meta }
+}
+
+function errEnvelope(code: string, message: string, meta: unknown = null): unknown {
+  return { success: false, data: null, error: { code, message }, meta }
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(typeof body === 'string' ? body : JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+interface Call {
+  method: string
+  url: string
+  authorization: string
+}
+
+// route 客户端 fetch mock：按 URL 与当前 Authorization 决定回应，并记账。
+function stubFetch(handler: (call: Call) => Response | Promise<Response>): { calls: Call[] } {
+  const calls: Call[] = []
+  const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const headers = new Headers(init?.headers)
+    const call: Call = {
+      method: init?.method ?? 'GET',
+      url: String(input),
+      authorization: headers.get('Authorization') ?? '',
+    }
+    calls.push(call)
+    return handler(call)
+  }
+  vi.stubGlobal('fetch', vi.fn(impl))
+  return { calls }
+}
+
+async function freshClient(): Promise<typeof import('@/api/client')> {
+  vi.resetModules()
+  return import('@/api/client')
+}
+
+describe('api client', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('并发 401 只续期一次，随后各自带新令牌重试', async () => {
+    const { calls } = stubFetch((call) => {
+      if (call.url.endsWith('/auth/refresh')) {
+        return jsonResponse(200, okEnvelope({ access_token: 'a2', refresh_token: 'r2' }))
+      }
+      if (call.url.endsWith('/requests')) {
+        return call.authorization === 'Bearer a1'
+          ? jsonResponse(401, errEnvelope('unauthorized', '请先登录'))
+          : jsonResponse(200, okEnvelope({ items: [] }, { total: 0, page: 1, limit: 20 }))
+      }
+      throw new Error(`unexpected ${call.url}`)
+    })
+    const storage = await import('@/api/storage')
+    storage.setTokens('a1', 'r1')
+    const client = await freshClient()
+
+    const schema = z.unknown()
+    const [first, second] = await Promise.all([
+      client.request({ method: 'GET', path: '/requests', schema }),
+      client.request({ method: 'GET', path: '/requests', schema }),
+    ])
+
+    const refreshCalls = calls.filter((c) => c.url.endsWith('/auth/refresh'))
+    expect(refreshCalls).toHaveLength(1)
+    const retried = calls.filter((c) => c.url.endsWith('/requests') && c.authorization === 'Bearer a2')
+    expect(retried).toHaveLength(2)
+    expect(storage.getAccessToken()).toBe('a2')
+    expect(first.data).toEqual({ items: [] })
+    expect(second.meta?.limit).toBe(20)
+  })
+
+  it('续期失败：抛 401、清凭证、广播 auth.lost', async () => {
+    stubFetch((call) => {
+      if (call.url.endsWith('/auth/refresh')) return jsonResponse(401, errEnvelope('unauthorized', '凭证无效'))
+      return jsonResponse(401, errEnvelope('unauthorized', '请先登录'))
+    })
+    // 先 reset 再注册监听：保证监听的是 client 实际引用的那份 authEvents。
+    const client = await freshClient()
+    const storage = await import('@/api/storage')
+    storage.setTokens('a1', 'r1')
+    const authEvents = await import('@/api/authEvents')
+    const lost = vi.fn()
+    authEvents.onAuthLost(lost)
+
+    const err = await client
+      .request({ method: 'GET', path: '/requests', schema: z.unknown() })
+      .then(() => null)
+      .catch((e: ApiError) => e)
+
+    expect(err).not.toBeNull()
+    expect(err?.status).toBe(401)
+    expect(storage.getAccessToken()).toBeNull()
+    expect(lost).toHaveBeenCalledTimes(1)
+  })
+
+  it('匿名接口 401 不触发续期', async () => {
+    const { calls } = stubFetch(() => jsonResponse(401, errEnvelope('invalid_credentials', '邮箱或密码不正确')))
+    const client = await freshClient()
+
+    const err = await client
+      .request({
+        method: 'POST',
+        path: '/auth/login',
+        body: { email: 'a@b.c', password: 'x' },
+        schema: z.unknown(),
+        anonymous: true,
+      })
+      .then(() => null)
+      .catch((e: ApiError) => e)
+
+    expect(err?.code).toBe('invalid_credentials')
+    expect(calls.some((c) => c.url.endsWith('/auth/refresh'))).toBe(false)
+  })
+
+  it('业务错误按 code/message 冒出，409 冲突可被上层分支', async () => {
+    stubFetch(() => jsonResponse(409, errEnvelope('request_not_pending', '请求已经结束，不再接受决策')))
+    const client = await freshClient()
+
+    const err = await client
+      .request({ method: 'POST', path: '/requests/x/decision', body: { type: 'allow' }, schema: z.unknown() })
+      .then(() => null)
+      .catch((e: ApiError) => e)
+
+    expect(err).toBeInstanceOf(Error)
+    expect(err?.status).toBe(409)
+    expect(err?.code).toBe('request_not_pending')
+    expect(err?.message).toBe('请求已经结束，不再接受决策')
+  })
+
+  it('429 带 meta.retry_after 时解析出秒数', async () => {
+    stubFetch(() => jsonResponse(429, errEnvelope('rate_limited', '触发频率限制', { retry_after: 42 })))
+    const client = await freshClient()
+
+    const err = await client
+      .request({ method: 'GET', path: '/tokens', schema: z.unknown() })
+      .then(() => null)
+      .catch((e: ApiError) => e)
+
+    expect(err?.code).toBe('rate_limited')
+    expect(err?.retryAfter).toBe(42)
+  })
+
+  it('204 无回应体按成功处理，data 为 null', async () => {
+    const { client } = await stubAndImport()
+    const result = await client.request({ method: 'DELETE', path: '/tokens/t1', schema: client.voidSchema })
+    expect(result.data).toBeNull()
+  })
+
+  it('回应不是合法包络时报 internal，不把原文抛给页面', async () => {
+    stubFetch(() => jsonResponse(200, '不是 JSON'))
+    const client = await freshClient()
+
+    const err = await client
+      .request({ method: 'GET', path: '/requests', schema: z.unknown() })
+      .then(() => null)
+      .catch((e: ApiError) => e)
+
+    expect(err?.code).toBe('internal')
+  })
+
+  it('网络不可用报 network_error', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('fetch failed')
+      }),
+    )
+    const client = await freshClient()
+
+    const err = await client
+      .request({ method: 'GET', path: '/requests', schema: z.unknown() })
+      .then(() => null)
+      .catch((e: ApiError) => e)
+
+    expect(err?.code).toBe('network_error')
+  })
+})
+
+// stubAndImport 组合出带 204 通道的客户端与 mock。
+async function stubAndImport(): Promise<{ client: typeof import('@/api/client') }> {
+  stubFetch((call) => {
+    if (call.method === 'DELETE') return new Response(null, { status: 204 })
+    throw new Error(`unexpected ${call.url}`)
+  })
+  const storage = await import('@/api/storage')
+  storage.setTokens('a1', 'r1')
+  const client = await freshClient()
+  return { client }
+}

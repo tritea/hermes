@@ -1,0 +1,171 @@
+# Hermes k3s 部署清单（结构对齐桌面 drone-log-analzer.yaml 的习惯：
+# Deployment + Service + cert-manager/traefik Ingress，hostPath 数据卷）。
+# 镜像先构建推送：docker build -t tritea/hermes:latest . && docker push tritea/hermes:latest
+# 迁移在滚动发布前作为短任务执行（deploy.md 第 3 节：先迁移、后换版本）。
+#
+# 配置分两层：
+#   - ConfigMap（hermes-config）：config.yaml，非敏感项（域名、DSN、注册方式等）
+#   - Secret（hermes-secret）：密钥（JWT、主加密密钥、SMTP），以环境变量注入，优先于文件
+# 创建：kubectl apply -f hermes.yaml 之前先执行下面两行（DEPLOY.md 有完整命令）：
+#   kubectl create configmap hermes-config --from-file=config.yaml=<你的 config.yaml>
+#   kubectl create secret generic hermes-secret --from-literal=...
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hermes-deploy
+  namespace: default
+  labels:
+    app: hermes-deploy
+spec:
+  selector:
+    matchLabels:
+      app: hermes
+  replicas: 1                # SQLite 单写者，多副本会互相锁库；上 PG 再讨论多副本
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app: hermes
+    spec:
+      # 迁移短任务：新版本镜像就位后先跑 migrate，serve 因未迁移会拒启（system-design 3.8）。
+      # 与 serve 挂同一份 ConfigMap 配置。
+      initContainers:
+      - name: hermes-migrate
+        image: tritea/hermes:latest
+        imagePullPolicy: Always
+        command: ["hermes", "migrate", "--config", "/config/config.yaml"]
+        volumeMounts:
+        - name: config-volume
+          mountPath: /config
+          readOnly: true
+        - name: data-volume
+          mountPath: /data
+      containers:
+      - name: hermes
+        image: tritea/hermes:latest
+        imagePullPolicy: Always
+        command: ["hermes", "serve", "--config", "/config/config.yaml"]
+        resources:
+          requests:
+            cpu: 256m
+            memory: 128Mi
+          limits:
+            cpu: 512m
+            memory: 512Mi
+        ports:
+        - containerPort: 8080
+          name: http-port
+        # 密钥从 Secret 以环境变量注入（deploy.md 第 2 节密钥清单），
+        # 覆盖 ConfigMap 文件里的同名键——密钥不落 ConfigMap/文件。
+        env:
+        - name: HERMES_AUTH_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: hermes-secret
+              key: jwt-secret
+        - name: HERMES_CRYPTO_MASTER_KEYS_K1
+          valueFrom:
+            secretKeyRef:
+              name: hermes-secret
+              key: master-key-k1
+        - name: HERMES_CRYPTO_ACTIVE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: hermes-secret
+              key: active-key
+        - name: HERMES_MAIL_SMTP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: hermes-secret
+              key: smtp-password
+        # 浏览器推送（海外服务器可用；不配则推送自动降级）
+        # - name: HERMES_WEBPUSH_VAPID_PRIVATE_KEY
+        #   valueFrom:
+        #     secretKeyRef:
+        #       name: hermes-secret
+        #       key: vapid-private
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http-port
+          initialDelaySeconds: 10
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http-port
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        volumeMounts:
+        - name: config-volume
+          mountPath: /config
+          readOnly: true
+        - name: localtime
+          mountPath: /etc/localtime
+          readOnly: true
+        - name: data-volume
+          mountPath: /data
+      volumes:
+      - name: config-volume
+        configMap:
+          name: hermes-config
+      - name: localtime
+        hostPath:
+          path: /usr/share/zoneinfo/Asia/Taipei
+      - name: data-volume
+        hostPath:
+          path: /home/atomic/k8s-data/hermes
+          type: DirectoryOrCreate
+      restartPolicy: Always
+---
+# https://kubernetes.io/docs/concepts/services-networking/service/
+apiVersion: v1
+kind: Service
+metadata:
+  name: hermes-sv
+  namespace: default
+spec:
+  selector:
+    app: hermes
+  type: ClusterIP
+  ports:
+  - name: http-port
+    protocol: TCP
+    port: 8080
+    targetPort: 8080
+
+---
+# Traefik 入口：证书终止在 Traefik（ADR-0001）。
+# 读超时必须 ≥ wait_seconds + 30s（默认 ≥330s）：挂起中的 hook 调用靠它活，
+# 见 deploy.md 第 1 节——在 Traefik 的动态配置里设
+# transport.respondingTimeouts.readTimeout: 0s（或明确大于 540s）。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: tls-hermes-ingress
+  namespace: default
+  annotations:
+    cert-manager.io/cluster-issuer: "dnspod"
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+
+spec:
+  tls:
+  - hosts:
+      - hermes.podcode.net
+    secretName: hermes-podcode-crt
+  rules:
+  - host: hermes.podcode.net
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: hermes-sv
+            port:
+              number: 8080

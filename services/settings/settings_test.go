@@ -1,0 +1,143 @@
+// settings 用例：范围校验（非法字段一次报全）、空 patch 拒绝、
+// 部分更新只动给出的字段、审计带字段清单、未知用户 404。
+package settings
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/clock"
+	"git.podcode.net/podcode/hermes/services"
+)
+
+// fakeUsers 记录 patch 与返回行。
+type fakeUsers struct {
+	stored *model.UserSettings
+	patch  *model.SettingsPatch
+}
+
+func (f *fakeUsers) GetSettingsByUserID(_ context.Context, userID string) (*model.UserSettings, error) {
+	if f.stored == nil {
+		return nil, model.ErrNotFound
+	}
+	row := *f.stored
+	return &row, nil
+}
+
+func (f *fakeUsers) UpdateSettings(_ context.Context, _ string, patch model.SettingsPatch, now time.Time) (*model.UserSettings, error) {
+	if f.stored == nil {
+		return nil, model.ErrNotFound
+	}
+	p := patch
+	f.patch = &p
+	row := *f.stored
+	row.UpdatedAt = now
+	return &row, nil
+}
+
+type fakeAudit struct{ actions []string }
+
+func (f *fakeAudit) Record(_ context.Context, entry model.AuditEntry) error {
+	f.actions = append(f.actions, entry.Action)
+	return nil
+}
+
+func newService() (*Service, *fakeUsers, *fakeAudit) {
+	users := &fakeUsers{stored: &model.UserSettings{
+		UserID: "u-1", GraceSeconds: 15, WaitSeconds: 300,
+		PresenceSeconds: 300, FollowupSeconds: 60, InstructionTTLHours: 72, Locale: "zh-CN",
+	}}
+	audit := &fakeAudit{}
+	svc := New(Config{Clock: clock.NewFake(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)), Users: users, Audit: audit})
+	return svc, users, audit
+}
+
+func intPtr(v int) *int       { return &v }
+func strPtr(v string) *string { return &v }
+func boolPtr(v bool) *bool    { return &v }
+
+func TestUpdate_RangeValidation(t *testing.T) {
+	svc, users, _ := newService()
+	_, err := svc.Update(context.Background(), "u-1", UpdateInput{
+		GraceSeconds:        intPtr(121), // 超上界
+		WaitSeconds:         intPtr(9),   // 低于下界
+		PresenceSeconds:     intPtr(-1),
+		FollowupSeconds:     intPtr(301),
+		InstructionTTLHours: intPtr(0),
+		DenyMessage:         strPtr(string(make([]rune, 501))),
+		Locale:              strPtr("fr-FR"),
+	})
+	svcErr, ok := err.(*services.Error)
+	if !ok || svcErr.Status != 400 || svcErr.Code != model.CodeValidationFailed {
+		t.Fatalf("期望 400 validation_failed，得到 %v", err)
+	}
+	if len(svcErr.Details) != 7 {
+		t.Fatalf("七个非法字段应一次报全: %+v", svcErr.Details)
+	}
+	if users.patch != nil {
+		t.Fatalf("校验失败不应落库: %+v", users.patch)
+	}
+}
+
+func TestUpdate_PartialPatchAndAudit(t *testing.T) {
+	svc, users, audit := newService()
+	row, err := svc.Update(context.Background(), "u-1", UpdateInput{
+		NotifyEmail: boolPtr(true),
+		WaitSeconds: intPtr(120),
+	})
+	if err != nil {
+		t.Fatalf("更新失败: %v", err)
+	}
+	if users.patch == nil || users.patch.NotifyEmail == nil || *users.patch.NotifyEmail != true {
+		t.Fatalf("notify_email 应落库: %+v", users.patch)
+	}
+	if users.patch.GraceSeconds != nil {
+		t.Fatalf("未给出的字段不应出现在 patch: %+v", users.patch)
+	}
+	if row.UserID != "u-1" || !row.UpdatedAt.Equal(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("应返回更新后的行: %+v", row)
+	}
+	if len(audit.actions) != 1 || audit.actions[0] != model.AuditSettingsUpdated {
+		t.Fatalf("应写一条 settings.updated: %v", audit.actions)
+	}
+}
+
+func TestUpdate_EmptyPatchRejected(t *testing.T) {
+	svc, _, _ := newService()
+	_, err := svc.Update(context.Background(), "u-1", UpdateInput{})
+	svcErr, ok := err.(*services.Error)
+	if !ok || svcErr.Status != 400 {
+		t.Fatalf("空 patch 应 400: %v", err)
+	}
+}
+
+func TestGet_UnknownUserNotFound(t *testing.T) {
+	svc, users, _ := newService()
+	users.stored = nil
+	_, err := svc.Get(context.Background(), "u-x")
+	svcErr, ok := err.(*services.Error)
+	if !ok || svcErr.Status != 404 || svcErr.Code != model.CodeNotFound {
+		t.Fatalf("未知用户应 404: %v", err)
+	}
+}
+
+func TestUpdate_LocaleAndBoundaryAccepted(t *testing.T) {
+	svc, users, _ := newService()
+	if _, err := svc.Update(context.Background(), "u-1", UpdateInput{
+		GraceSeconds:        intPtr(0),
+		WaitSeconds:         intPtr(10),
+		PresenceSeconds:     intPtr(3600),
+		FollowupSeconds:     intPtr(0),
+		InstructionTTLHours: intPtr(720),
+		DenyMessage:         strPtr("超时默认拒绝"),
+		Locale:              strPtr("en-US"),
+		NotifyPush:          boolPtr(true),
+	}); err != nil {
+		t.Fatalf("边界值应合法: %v", err)
+	}
+	if users.patch == nil || users.patch.Locale == nil || *users.patch.Locale != "en-US" {
+		t.Fatalf("locale 应落库: %+v", users.patch)
+	}
+}

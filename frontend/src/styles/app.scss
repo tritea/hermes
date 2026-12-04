@@ -1,0 +1,30 @@
+// 全局基础样式与设计 tokens（system-design 第 7 节“样式用 SCSS tokens”）。
+// 安全约束：全站不渲染 HTML/Markdown，等宽内容一律纯文本展示。
+:root {
+  // 字体 tokens
+  --hermes-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+
+  // 颜色沿用 Vant CSS 变量，另加少量自有 token。
+  --hermes-risk-color: #ee0a24;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--van-background, #f7f8fa);
+  -webkit-tap-highlight-color: transparent;
+}
+
+// 纯文本等宽块：命令、完整工具输入、计划全文、hook 配置。pre-wrap 保证
+// 换行与空白原样，long words 换行保证移动端不横向溢出；内容永不截断。
+.mono-text {
+  font-family: var(--hermes-font-mono);
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: var(--van-text-color, #323233);
+}

@@ -1,0 +1,123 @@
+// 提醒 store 用例（票 13）：REST 拉取（load）、notice.created 事件增量
+// （新的在前、按 id 去重）、标记已读（本地先行、失败回滚）、reset。
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { useNoticesStore } from '@/stores/notices'
+import { StreamEventType } from '@/api/schema'
+import type { StreamEvent } from '@/api/schema'
+import type { NoticeItem } from '@/api/schema'
+import * as endpoints from '@/api/endpoints'
+
+vi.mock('@/api/endpoints', () => ({
+  listNotices: vi.fn(),
+  markNoticeRead: vi.fn(),
+}))
+
+const listNotices = vi.mocked(endpoints.listNotices)
+const markNoticeRead = vi.mocked(endpoints.markNoticeRead)
+
+function noticeRow(id: string, title: string, read: boolean): NoticeItem {
+  return {
+    id,
+    kind: 'turn_finished',
+    title,
+    body: '第一轮的输出',
+    read_at: read ? '2026-01-01T00:00:00Z' : null,
+    created_at: '2026-01-01T00:00:00Z',
+    session_id: 's-1',
+  }
+}
+
+function noticeEvent(seq: number, refId: string, payload: unknown): StreamEvent {
+  return { seq, type: StreamEventType.NoticeCreated, ref_id: refId, payload, created_at: '2026-01-02T00:00:00Z' }
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  listNotices.mockReset()
+  markNoticeRead.mockReset()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('notices store', () => {
+  it('load 拉取 REST 列表并归一成条目', async () => {
+    listNotices.mockResolvedValue([noticeRow('n1', 'hermes', false), noticeRow('n2', '另一会话', true)])
+    const store = useNoticesStore()
+    await store.load()
+
+    expect(store.items).toHaveLength(2)
+    expect(store.items[0]).toMatchObject({ id: 'n1', title: 'hermes', readAt: null, seq: -1 })
+    expect(store.items[1]?.readAt).not.toBeNull()
+    expect(store.unreadCount).toBe(1)
+  })
+
+  it('已加载过再 load 不重复请求；force 才重新拉', async () => {
+    listNotices.mockResolvedValue([noticeRow('n1', 'hermes', false)])
+    const store = useNoticesStore()
+    await store.load()
+    await store.load()
+    expect(listNotices).toHaveBeenCalledTimes(1)
+    await store.load(true)
+    expect(listNotices).toHaveBeenCalledTimes(2)
+  })
+
+  it('notice.created 事件插到最前，与 REST 行按 id 去重', async () => {
+    listNotices.mockResolvedValue([noticeRow('n1', '旧提醒', true)])
+    const store = useNoticesStore()
+    await store.load()
+    store.applyEvent(noticeEvent(7, 'n2', { title: '新提醒' }))
+    store.applyEvent(noticeEvent(8, 'n2', { title: '重复事件' }))
+
+    expect(store.items.map((it) => it.id)).toEqual(['n2', 'n1'])
+    expect(store.items[0]?.title).toBe('新提醒')
+    expect(store.items[0]?.readAt).toBeNull()
+    expect(store.items[0]?.seq).toBe(7)
+  })
+
+  it('载荷畸形退回空标题条目，不丢事件流', () => {
+    const store = useNoticesStore()
+    store.applyEvent(noticeEvent(1, 'n1', { title: 42 }))
+    expect(store.items).toHaveLength(1)
+    expect(store.items[0]?.title).toBe('')
+  })
+
+  it('markRead 本地先行并调接口；失败回滚', async () => {
+    listNotices.mockResolvedValue([noticeRow('n1', 'hermes', false)])
+    const store = useNoticesStore()
+    await store.load()
+
+    markNoticeRead.mockResolvedValueOnce(undefined)
+    await store.markRead('n1')
+    expect(store.items[0]?.readAt).not.toBeNull()
+    expect(store.unreadCount).toBe(0)
+    expect(markNoticeRead).toHaveBeenCalledWith('n1')
+
+    // 再标一次是幂等空操作（已读不重复请求）。
+    await store.markRead('n1')
+    expect(markNoticeRead).toHaveBeenCalledTimes(1)
+  })
+
+  it('markRead 接口失败时回滚已读状态', async () => {
+    listNotices.mockResolvedValue([noticeRow('n1', 'hermes', false)])
+    const store = useNoticesStore()
+    await store.load()
+
+    markNoticeRead.mockRejectedValueOnce(new Error('network down'))
+    await store.markRead('n1')
+    expect(store.items[0]?.readAt).toBeNull()
+    expect(store.unreadCount).toBe(1)
+  })
+
+  it('非 notice.created 事件忽略；reset 清空', () => {
+    const store = useNoticesStore()
+    store.applyEvent({ seq: 1, type: StreamEventType.SessionUpdated, ref_id: 's1', payload: {}, created_at: '2026-01-01T00:00:00Z' })
+    expect(store.items).toHaveLength(0)
+
+    store.applyEvent(noticeEvent(2, 'n2', { title: 'x' }))
+    store.reset()
+    expect(store.items).toHaveLength(0)
+  })
+})

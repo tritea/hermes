@@ -1,0 +1,131 @@
+// 会话视图接口的黑盒用例（票 14 验收第 1 条，api.md 第 8 节）：列表的
+// 状态/来源 Token/项目目录/最近活动、详情的排队指令数、事件时间线只含
+// 元数据，属主隔离 404。
+package http_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"git.podcode.net/podcode/hermes/internal/testkit"
+)
+
+// promptSess 用 UserPromptSubmit 登记一个会话（入口记录+会话行）。
+func promptSess(k *testkit.Kit, token, sessionID string) testkit.HookResult {
+	return k.PostHook(token, "user-prompt-submit", map[string]any{
+		"session_id": sessionID, "cwd": "/x/hermes", "prompt": "修一下测试",
+	})
+}
+
+// sessionsList 拉会话列表，返回条目与 meta。
+func sessionsList(t *testing.T, k *testkit.Kit, token, query string) ([]map[string]any, map[string]any) {
+	t.Helper()
+	st, env := k.DoJSON("GET", "/api/v1/sessions"+query, token, nil)
+	require.Equal(t, http.StatusOK, st, "%+v", env.Error)
+	var data struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &data))
+	return data.Items, env.Meta
+}
+
+func TestSessionsFlow_ListDetailEvents(t *testing.T) {
+	k := testkit.New(t)
+	token := k.NewUser("sess-view@example.com", "password-123")
+	apiToken := k.CreateAPIToken("会话机器")
+
+	res := promptSess(k, apiToken, "sess-view-1")
+	require.Equal(t, http.StatusOK, res.Status, "%s", res.Body)
+
+	items, meta := sessionsList(t, k, token, "")
+	require.Len(t, items, 1)
+	require.NotNil(t, meta)
+	assert.Equal(t, float64(1), meta["total"], "meta 带总数")
+	row := items[0]
+	assert.Equal(t, "running", row["state"])
+	assert.Equal(t, "会话机器", row["token_name"], "来源 Token")
+	assert.Equal(t, "hermes", row["project_name"], "项目目录的最后一段")
+	assert.Equal(t, "/x/hermes", row["cwd"])
+	require.Contains(t, row, "last_event_at")
+	require.Contains(t, row, "created_at")
+
+	// 详情：排队指令数从 0 到 1。
+	sessID := row["id"].(string)
+	detail := sessionDetail(t, k, token, sessID)
+	assert.Equal(t, float64(0), detail["queued_instructions"])
+
+	st, env := k.PostJSON("/api/v1/sessions/"+sessID+"/instructions",
+		map[string]string{"body": "把测试补完"})
+	require.Equal(t, http.StatusCreated, st, "%+v", env.Error)
+
+	detail = sessionDetail(t, k, token, sessID)
+	assert.Equal(t, float64(1), detail["queued_instructions"], "排队中的指令数")
+
+	// state 过滤：running 命中、idle 不命中。
+	items, _ = sessionsList(t, k, token, "?state=running")
+	assert.Len(t, items, 1)
+	items, _ = sessionsList(t, k, token, "?state=idle")
+	assert.Empty(t, items)
+
+	// 非法 state：400。
+	st, _ = k.DoJSON("GET", "/api/v1/sessions?state=bogus", token, nil)
+	assert.Equal(t, http.StatusBadRequest, st)
+
+	// 事件时间线：只含元数据（入口记录），不含载荷内容。
+	st, env = k.DoJSON("GET", "/api/v1/sessions/"+sessID+"/events", token, nil)
+	require.Equal(t, http.StatusOK, st, "%+v", env.Error)
+	var events struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &events))
+	require.Len(t, events.Items, 1)
+	ev := events.Items[0]
+	assert.Equal(t, "UserPromptSubmit", ev["event"])
+	assert.Equal(t, "passed", ev["outcome"])
+	for _, key := range []string{"id", "http_status", "latency_ms", "request_id", "created_at"} {
+		require.Contains(t, ev, key)
+	}
+	raw, err := json.Marshal(events.Items)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "prompt", "时间线不含载荷内容")
+
+	// 未知会话 404。
+	st, _ = k.DoJSON("GET", "/api/v1/sessions/00000000-0000-0000-0000-000000000000", token, nil)
+	assert.Equal(t, http.StatusNotFound, st)
+}
+
+// TestSessionsFlow_OwnerIsolation 别人的会话一律 404（不泄露存在）。
+func TestSessionsFlow_OwnerIsolation(t *testing.T) {
+	k := testkit.New(t)
+	ownerToken := k.NewUser("sess-owner@example.com", "password-123")
+	ownerAPIToken := k.CreateAPIToken("属主机")
+	res := promptSess(k, ownerAPIToken, "sess-owner-1")
+	require.Equal(t, http.StatusOK, res.Status, "%s", res.Body)
+
+	items, _ := sessionsList(t, k, ownerToken, "")
+	require.Len(t, items, 1)
+	sessID := items[0]["id"].(string)
+
+	k.NewUser("sess-other@example.com", "password-123")
+	for _, path := range []string{
+		"/api/v1/sessions/" + sessID,
+		"/api/v1/sessions/" + sessID + "/events",
+	} {
+		st, _ := k.DoJSON("GET", path, k.Token, nil)
+		assert.Equal(t, http.StatusNotFound, st, path)
+	}
+}
+
+// sessionDetail 拉会话详情。
+func sessionDetail(t *testing.T, k *testkit.Kit, token, id string) map[string]any {
+	t.Helper()
+	st, env := k.DoJSON("GET", "/api/v1/sessions/"+id, token, nil)
+	require.Equal(t, http.StatusOK, st, "%+v", env.Error)
+	var data map[string]any
+	require.NoError(t, json.Unmarshal(env.Data, &data))
+	return data
+}

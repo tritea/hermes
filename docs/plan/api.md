@@ -1,0 +1,249 @@
+# Hermes 接口契约
+
+> 读者：实现者与维护者。所有 JSON 只表示形态，不是逐字的样例数据。
+
+## 1. 通用约定
+
+- 前缀是 `/api/v1`，内容类型是 JSON（UTF-8）。时间是 RFC3339 的 UTC。ID 是 UUIDv7 字符串。
+- 响应包络：
+
+```json
+{"success": true, "data": {}, "error": null, "meta": null}
+{"success": false, "data": null, "error": {"code": "invalid_credentials", "message": "邮箱或密码不正确"}, "meta": null}
+```
+
+- 列表接口用 `page` 和 `limit` 翻页，`meta` 里返回 `total`、`page`、`limit`。只有事件流 `GET /events` 用游标，因为它按顺序交付新事件，不适合按页翻。
+- `error` 是带 `code` 和 `message` 的对象，不是字符串。这两条都与通用规则的字面不同，是有意的（ADR-0006）。
+- 请求体上限 64 KiB，hook 接收接口是 256 KiB。
+- `message` 是给用户看的中文或英文说明，随界面语言变化。`code` 是稳定的机器可读值。
+
+## 2. 错误码
+
+| HTTP | `code` | 含义 |
+|---|---|---|
+| 400 | `validation_failed` | 参数不合法，`details` 里列出字段 |
+| 401 | `unauthorized` | 没带凭证，或凭证无效、过期 |
+| 401 | `email_not_verified` | 用户还没有通过邮箱验证 |
+| 401 | `account_disabled` | 用户已被停用 |
+| 401 | `invalid_credentials` | 邮箱或密码不正确 |
+| 403 | `forbidden` | 凭证没有权限，例如用 API Token 访问非 hook 接口 |
+| 403 | `registration_closed` | 注册当前没有开放 |
+| 404 | `not_found` | 资源不存在，或不属于当前用户 |
+| 409 | `request_not_pending` | 请求已经结束，不再接受决策 |
+| 409 | `conflict` | 其它状态冲突 |
+| 413 | `payload_too_large` | 请求体超过上限 |
+| 429 | `rate_limited` | 触发频率限制，`meta.retry_after` 给出秒数 |
+| 500 | `internal` | 服务端错误，响应里不带任何内部细节 |
+
+对不属于当前用户的资源一律返回 404，不泄露它是否存在。
+
+## 3. 鉴权
+
+两种凭证都通过 `Authorization: Bearer <凭证>` 传递，按前缀区分：
+
+| 凭证 | 形态 | 能访问的接口 |
+|---|---|---|
+| API Token | 以 `hermes_` 开头 | 只有第 4 节的 hook 接收接口 |
+| Access Token | JWT | 除 hook 接收接口之外的全部接口 |
+
+用 API Token 访问其它接口返回 403 `forbidden`。用 Access Token 访问 hook 接收接口返回 401 `unauthorized`。
+
+## 4. Hook 接收接口
+
+`POST /api/v1/hooks/{event}`
+
+请求头带 API Token，请求体是 Claude Code 传给 hook 的原始 JSON。
+
+回应：处理成功一律 HTTP 200，响应体是 hook 回应的 JSON，“不带回决定”是空对象 `{}`。鉴权失败返回 401，请求体过大返回 413，触发限流返回 429。载荷无法处理时仍然返回 200 和 `{}`，让 Claude Code 回到它本来的行为。
+
+| 路径 | Hook 事件 | 用到的载荷字段 | 行为 |
+|---|---|---|---|
+| `user-prompt-submit` | UserPromptSubmit | `session_id`、`cwd`、`agent_id` | 记录本地活动；带上排队指令或回空回应；立即返回 |
+| `permission-request` | PermissionRequest | `session_id`、`cwd`、`tool_name`、`tool_input`、`agent_id`、`permission_mode` | 创建请求，等待远程答复。提问（AskUserQuestion）和计划审批（ExitPlanMode）在这里一并处理：请求按问题或计划渲染并代答。PreToolUse 一律回空回应，由随后的 PermissionRequest 承接（原型实测：交回后 15 毫秒内到达） |
+| `stop` | Stop | `session_id`、`cwd`、`last_assistant_message`、`stop_hook_active`、`background_tasks` | 见系统设计 3.3 |
+| `session-end` | SessionEnd | `session_id`、`reason` | 记录会话结束时间点，让排队的指令失效，立即回空回应 |
+
+其它事件（包括 PreToolUse、SessionStart）也接受，但只回空回应，不处理、不存储。`session_id` 缺失时无法处理，按“载荷无法处理”返回。
+
+**回应只有下面这些形态。** 每一种都由服务端按请求构造，接口不接受客户端直接提交 hook 回应。
+
+| 回应 | JSON |
+|---|---|
+| 同意 | `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}` |
+| 拒绝 | `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"<附言>"}}}` |
+| 拒绝并停止 | `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","interrupt":true,"message":"<附言>"}}}` |
+| 空回应 | `{}` |
+| 提问得到答案 | `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow","updatedInput":<原始 tool_input，另加 answers 字段>}}}` |
+| 计划被同意 | `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow","updatedInput":<原始 tool_input>}}}` |
+| 带指令续做 | `{"decision":"block","reason":"<固定说明加指令正文>"}` |
+| 附带指令 | `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"<固定说明加指令正文>"}}` |
+
+`answers` 是一个对象，键是问题的原文，值是所选选项的标签。多选时多个标签用逗号连接。`answers` 为空时整条决策被拒。
+
+**生成的 hook 配置。** 创建 Token 的页面从下面的模板生成，用户把它合并进自己的设置文件：
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit":  [{"hooks": ["<指向 user-prompt-submit 的 hook>"]}],
+    "PermissionRequest": [{"hooks": ["<指向 permission-request 的 hook>"]}],
+    "Stop":              [{"hooks": ["<指向 stop 的 hook>"]}],
+    "SessionEnd":        [{"hooks": ["<指向 session-end 的 hook>"]}]
+  }
+}
+```
+
+每个 hook 对象的形态：
+
+```json
+{"type": "http", "url": "<public_url>/api/v1/hooks/<event>", "headers": {"Authorization": "Bearer <API Token>"}, "timeout": <秒>}
+```
+
+`timeout` 的取值：`permission-request` 是等待窗口加 30 秒，`stop` 是追问窗口加 30 秒，`user-prompt-submit` 是 25 秒，`session-end` 是 5 秒。
+
+## 5. 认证
+
+| 方法与路径 | 请求 | 回应 |
+|---|---|---|
+| `POST /auth/register` | `{email, password}` | 202，恒定回应 `{}` |
+| `POST /auth/resend-code` | `{email}` | 202，恒定回应 `{}` |
+| `POST /auth/verify-email` | `{email, code}` | 200，`{access_token, refresh_token, user}`，验证后直接登录 |
+| `POST /auth/login` | `{email, password}` | 200，`{access_token, refresh_token, expires_in, user}`。近 30 天没有相同浏览器标识的登录时，发新设备提醒邮件 |
+| `POST /auth/refresh` | `{refresh_token}` | 200，同登录 |
+| `POST /auth/logout` | `{refresh_token}` | 204，吊销这一个登录 |
+| `GET /auth/me` | | `{user}` |
+| `GET /auth/sessions` | | 登录列表：`{id, user_agent, ip, created_at, last_seen_at, is_current}` |
+| `DELETE /auth/sessions/{id}` | | 204 |
+| `POST /auth/change-password` | `{current_password, new_password}` | 204，其它登录全部下线 |
+| `POST /auth/forgot-password` | `{email}` | 202，恒定回应 `{}` |
+| `POST /auth/reset-password` | `{token, new_password}` | 204，所有登录全部下线 |
+
+- 注册、重发验证码、找回密码三个接口无论邮箱是否存在，回应都一样，避免被用来探测邮箱。
+- `user` 的形态：`{id, email, role, status, email_verified, created_at, settings}`。
+- 口令要求 8 到 128 个字符，不能与邮箱相同。
+- 重置链接的形态是 `<public_url>/reset-password#token=<令牌>`。令牌放在片段里，不会随请求发给服务器，也不会出现在来源页里。
+
+## 6. API Token 与 hook 配置
+
+| 方法与路径 | 请求 | 回应 |
+|---|---|---|
+| `POST /tokens` | `{name}` | 201，`{id, name, token, created_at}`。`token` 是明文，只在这里出现一次 |
+| `GET /tokens` | | 列表，不含明文：`{id, name, public_id, created_at, last_used_at, revoked_at}` |
+| `DELETE /tokens/{id}` | | 204，吊销 |
+| `GET /tokens/hook-config` | | 模板与说明：`{public_url, events: [{key, label, required}], hooks, timeouts, instructions: {user, project}}` |
+
+- 名称 1 到 64 个字符。每个用户最多 20 个有效的 Token。
+- 模板里的 Authorization 值是占位符 `Bearer __TOKEN__`，由页面用创建时拿到的明文替换。服务端不保存明文，所以事后无法再生成带 Token 的配置。
+- `instructions` 是两段说明文字，分别告诉用户用户级配置和项目级配置放在哪个文件里，以及项目级配置不要放进可提交的文件。
+
+## 7. 请求与决策
+
+| 方法与路径 | 请求 | 回应 |
+|---|---|---|
+| `GET /requests` | `?status=pending\|all&page&limit` | 请求列表 |
+| `GET /requests/{id}` | | 请求详情 |
+| `POST /requests/{id}/decision` | 见下 | 200，`{status, response_status}`；已结束时 409 `request_not_pending` |
+| `GET /notices` | `?page&limit` | 提醒列表 |
+| `POST /notices/{id}/read` | | 204 |
+
+请求详情：
+
+```json
+{
+  "id": "…", "kind": "permission", "status": "pending", "hook_event": "PermissionRequest",
+  "tool_name": "Bash", "summary": "npm test",
+  "content": {"command": "npm test", "description": "运行测试"},
+  "risk_flags": [], "decision": null,
+  "session": {"id": "…", "project_name": "hermes", "cwd": "/x/hermes", "state": "waiting"},
+  "token": {"id": "…", "name": "工作笔记本"},
+  "created_at": "…", "wait_until": "…", "seconds_left": 240
+}
+```
+
+`content` 对提问类是 `{questions: [...]}`，对计划类是 `{plan: "…"}`。请求结束后 `decision` 给出类型、附言或答案，以及它是从网页还是 API 提交的。
+
+决策的请求体按请求类型区分：
+
+| 请求类型 | 允许的决策 |
+|---|---|
+| `permission` | `{type: "allow"}`；`{type: "deny", message?}`；`{type: "deny", interrupt: true, message?}`；`{type: "handback"}` |
+| `question` | `{type: "answer", answers: {…}}`；`{type: "deny", message?}`；`{type: "handback"}` |
+| `plan` | `{type: "allow"}`；`{type: "deny", message?}`；`{type: "handback"}` |
+
+附言最多 2000 个字符。`answers` 的键必须是该请求里的某个问题原文，值必须是该问题里的选项标签，否则整条决策被拒。
+
+## 8. 会话与指令
+
+| 方法与路径 | 请求 | 回应 |
+|---|---|---|
+| `GET /sessions` | `?state=&page&limit` | 会话列表 |
+| `GET /sessions/{id}` | | 会话详情，含排队中的指令数 |
+| `GET /sessions/{id}/events` | `?page&limit` | 事件时间线，只含元数据 |
+| `GET /sessions/{id}/instructions` | | 指令列表：`{id, body, status, created_via, created_at, delivered_at, delivered_via}` |
+| `POST /sessions/{id}/instructions` | `{body}` | 201，指令对象。会话在追问窗口内时立即送达 |
+| `DELETE /instructions/{id}` | | 204，只对排队中的指令有效 |
+
+指令正文最多 9000 个字符。
+
+## 9. 事件流
+
+| 方法与路径 | 请求 | 回应 |
+|---|---|---|
+| `GET /events` | `?cursor=<seq>&wait=<秒，默认 25>` | `{events: [{seq, type, ref_id, payload, created_at}], cursor}` |
+
+事件类型：
+
+| `type` | `payload` |
+|---|---|
+| `request.created` | 请求的摘要视图 |
+| `request.updated` | 请求的摘要视图，状态或剩余时间有变化 |
+| `notice.created` | 提醒的摘要视图 |
+| `session.updated` | 会话的摘要视图 |
+| `instruction.updated` | 指令对象 |
+
+没有新事件时最多等待 `wait` 秒，然后返回空列表和原游标。每个用户最多同时挂 3 个长轮询，超出的请求立即返回空列表。
+
+## 10. 设置与浏览器推送
+
+| 方法与路径 | 请求 | 回应 |
+|---|---|---|
+| `GET /settings` | | 用户设置 |
+| `PATCH /settings` | 设置的部分字段 | 更新后的设置，逐项校验取值范围 |
+| `GET /push/vapid-key` | | `{public_key}`，没有配置时 404 |
+| `POST /push/subscriptions` | `{endpoint, keys: {p256dh, auth}}` | 201 |
+| `DELETE /push/subscriptions` | `{endpoint}` | 204 |
+
+## 11. 管理员
+
+以下接口只有管理员可用，普通用户得到 403。
+
+| 方法与路径 | 请求 | 回应 |
+|---|---|---|
+| `GET /admin/users` | `?q=&status=&page&limit` | 用户列表：`{id, email, role, status, created_at, last_login_at}` |
+| `PATCH /admin/users/{id}` | `{status: "active"\|"disabled"}` | 更新后的用户 |
+| `POST /admin/users/{id}/reset-email` | | 202。给该用户发一封重置邮件 |
+| `PATCH /admin/users/{id}/quota` | `{max_tokens?, max_holds?}` | 更新后的额度 |
+| `GET /admin/settings`、`PATCH /admin/settings` | `{registration_mode: "open"\|"closed"}` | 系统设置 |
+| `GET /admin/audit` | `?action=&page&limit` | 审计记录，只有 `action`、`target_type`、`target_id`、`ip`、`created_at`，不含 `meta` |
+| `GET /admin/stats` | | 用户数、请求数、当前挂起数的汇总 |
+
+v1 只实现 `open` 和 `closed` 两种取值，`invite` 为以后的版本保留。
+
+命令行：
+
+```
+hermes admin user add --email <邮箱> --role admin [--password-stdin]
+hermes admin user list
+hermes admin user set-status --email <邮箱> --status active|disabled
+```
+
+`hermes admin user add` 创建的用户直接是已验证状态。
+
+## 12. 健康检查
+
+| 方法与路径 | 回应 |
+|---|---|
+| `GET /healthz` | 200，进程存活 |
+| `GET /readyz` | 数据库可达且迁移是最新的返回 200，否则 503 |
+
+这两个路径不带 `/api.md` 第 1 节声明的 `/api/v1` 前缀。

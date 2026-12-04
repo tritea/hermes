@@ -1,0 +1,358 @@
+// 各资源的接口函数（api.md 第 5–9 节）：薄封装，回应统一走 request()
+// 过 Zod。204 的调用用 voidSchema，data 为 null。
+import { z } from 'zod'
+import { request, voidSchema } from '@/api/client'
+import {
+  adminSettingsSchema,
+  adminStatsSchema,
+  adminUserSchema,
+  adminUsersListSchema,
+  auditListSchema,
+  decisionResultSchema,
+  hookConfigSchema,
+  instructionSchema,
+  issuedLoginSchema,
+  noticesListSchema,
+  requestsListSchema,
+  requestDetailSchema,
+  sessionDetailSchema,
+  sessionEventsListSchema,
+  sessionsListSchema,
+  sessionSummarySchema,
+  tokenCreatedSchema,
+  tokenItemSchema,
+  userSchema,
+  userSettingsSchema,
+  vapidKeySchema,
+} from '@/api/schema'
+import { ApiError } from '@/api/client'
+import type {
+  AdminSettings,
+  AdminStats,
+  AdminUser,
+  AuditItem,
+  DecisionResult,
+  HookConfig,
+  Instruction,
+  IssuedLogin,
+  NoticeItem,
+  RequestDetail,
+  SessionDetail,
+  SessionEvent,
+  SessionSummary,
+  SettingsUpdate,
+  TokenCreated,
+  TokenItem,
+  User,
+  UserSettings,
+  VapidKey,
+} from '@/api/schema'
+
+// emptyObjectSchema 给恒定回应 `{}` 的接口用（api.md 第 5 节注册等）。
+const emptyObjectSchema = z.record(z.string(), z.unknown())
+
+export interface LoginInput {
+  email: string
+  password: string
+}
+
+// —— 认证（api.md 第 5 节） ——
+
+export function register(input: LoginInput): Promise<void> {
+  return request({ method: 'POST', path: '/auth/register', body: input, schema: emptyObjectSchema, anonymous: true }).then(() => undefined)
+}
+
+export function resendCode(email: string): Promise<void> {
+  return request({ method: 'POST', path: '/auth/resend-code', body: { email }, schema: emptyObjectSchema, anonymous: true }).then(() => undefined)
+}
+
+export function verifyEmail(email: string, code: string): Promise<IssuedLogin> {
+  return request({
+    method: 'POST',
+    path: '/auth/verify-email',
+    body: { email, code },
+    schema: issuedLoginSchema,
+    anonymous: true,
+  }).then((r) => r.data)
+}
+
+export function login(input: LoginInput): Promise<IssuedLogin> {
+  return request({ method: 'POST', path: '/auth/login', body: input, schema: issuedLoginSchema, anonymous: true }).then((r) => r.data)
+}
+
+export function forgotPassword(email: string): Promise<void> {
+  return request({ method: 'POST', path: '/auth/forgot-password', body: { email }, schema: emptyObjectSchema, anonymous: true }).then(() => undefined)
+}
+
+export function resetPassword(token: string, newPassword: string): Promise<void> {
+  return request({
+    method: 'POST',
+    path: '/auth/reset-password',
+    body: { token, new_password: newPassword },
+    schema: voidSchema,
+    anonymous: true,
+  }).then(() => undefined)
+}
+
+export function logout(refreshToken: string): Promise<void> {
+  return request({
+    method: 'POST',
+    path: '/auth/logout',
+    body: { refresh_token: refreshToken },
+    schema: voidSchema,
+    anonymous: true,
+  }).then(() => undefined)
+}
+
+export function me(): Promise<User> {
+  return request({ method: 'GET', path: '/auth/me', schema: z.object({ user: userSchema }) }).then((r) => r.data.user)
+}
+
+export function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  return request({
+    method: 'POST',
+    path: '/auth/change-password',
+    body: { current_password: currentPassword, new_password: newPassword },
+    schema: voidSchema,
+  }).then(() => undefined)
+}
+
+// —— 请求与决策（api.md 第 7 节） ——
+
+export function listRequests(status: 'pending' | 'all', page: number, limit: number) {
+  return request({
+    method: 'GET',
+    path: `/requests?status=${status}&page=${page}&limit=${limit}`,
+    schema: requestsListSchema,
+  }).then((r) => r.data.items)
+}
+
+export function getRequestDetail(id: string): Promise<RequestDetail> {
+  return request({ method: 'GET', path: `/requests/${id}`, schema: requestDetailSchema }).then((r) => r.data)
+}
+
+// DecisionBody 是决策请求体（api.md 第 7 节按类型区分的决策集）。
+export type DecisionBody =
+  | { type: 'allow' }
+  | { type: 'deny'; message?: string }
+  | { type: 'deny'; interrupt: true; message?: string }
+  | { type: 'handback' }
+  | { type: 'answer'; answers: Record<string, string> }
+
+export function submitDecision(id: string, body: DecisionBody): Promise<DecisionResult> {
+  return request({
+    method: 'POST',
+    path: `/requests/${id}/decision`,
+    body,
+    schema: decisionResultSchema,
+  }).then((r) => r.data)
+}
+
+// —— API Token 与 hook 配置（api.md 第 6 节） ——
+
+export function listTokens(): Promise<TokenItem[]> {
+  return request({ method: 'GET', path: '/tokens', schema: z.array(tokenItemSchema) }).then((r) => r.data)
+}
+
+export function createToken(name: string): Promise<TokenCreated> {
+  return request({ method: 'POST', path: '/tokens', body: { name }, schema: tokenCreatedSchema }).then((r) => r.data)
+}
+
+export function revokeToken(id: string): Promise<void> {
+  return request({ method: 'DELETE', path: `/tokens/${id}`, schema: voidSchema }).then(() => undefined)
+}
+
+export function getHookConfig(): Promise<HookConfig> {
+  return request({ method: 'GET', path: '/tokens/hook-config', schema: hookConfigSchema }).then((r) => r.data)
+}
+
+// —— 会话与指令（api.md 第 8 节，票 14 落地列表/详情/时间线）。 ——
+
+export interface SessionListQuery {
+  state?: string
+  page?: number
+  limit?: number
+}
+
+export function listClaudeSessions(query: SessionListQuery = {}): Promise<SessionSummary[]> {
+  const params = new URLSearchParams()
+  if (query.state) params.set('state', query.state)
+  if (query.page) params.set('page', String(query.page))
+  if (query.limit) params.set('limit', String(query.limit))
+  const qs = params.toString()
+  return request({
+    method: 'GET',
+    path: `/sessions${qs === '' ? '' : `?${qs}`}`,
+    schema: sessionsListSchema,
+  }).then((r) => r.data.items)
+}
+
+export function getClaudeSession(id: string): Promise<SessionDetail> {
+  return request({ method: 'GET', path: `/sessions/${id}`, schema: sessionDetailSchema }).then((r) => r.data)
+}
+
+export function listSessionEvents(id: string, page = 1, limit = 20): Promise<SessionEvent[]> {
+  return request({
+    method: 'GET',
+    path: `/sessions/${id}/events?page=${page}&limit=${limit}`,
+    schema: sessionEventsListSchema,
+  }).then((r) => r.data.items)
+}
+
+export function listInstructions(sessionID: string): Promise<Instruction[]> {
+  return request({
+    method: 'GET',
+    path: `/sessions/${sessionID}/instructions`,
+    schema: z.array(instructionSchema),
+  }).then((r) => r.data)
+}
+
+export function createInstruction(sessionID: string, body: string): Promise<Instruction> {
+  return request({
+    method: 'POST',
+    path: `/sessions/${sessionID}/instructions`,
+    body: { body },
+    schema: instructionSchema,
+  }).then((r) => r.data)
+}
+
+export function cancelInstruction(instructionID: string): Promise<void> {
+  return request({ method: 'DELETE', path: `/instructions/${instructionID}`, schema: voidSchema }).then(() => undefined)
+}
+
+// —— 提醒（api.md 第 7 节，票 13 落地） ——
+
+export function listNotices(page: number, limit: number): Promise<NoticeItem[]> {
+  return request({
+    method: 'GET',
+    path: `/notices?page=${page}&limit=${limit}`,
+    schema: noticesListSchema,
+  }).then((r) => r.data.items)
+}
+
+export function markNoticeRead(id: string): Promise<void> {
+  return request({ method: 'POST', path: `/notices/${id}/read`, schema: voidSchema }).then(() => undefined)
+}
+
+// —— 设置与浏览器推送（api.md 第 10 节，票 13 落地） ——
+
+export function getSettings(): Promise<UserSettings> {
+  return request({ method: 'GET', path: '/settings', schema: userSettingsSchema }).then((r) => r.data)
+}
+
+export function patchSettings(update: SettingsUpdate): Promise<UserSettings> {
+  return request({ method: 'PATCH', path: '/settings', body: update, schema: userSettingsSchema }).then((r) => r.data)
+}
+
+// getVapidKey 取 VAPID 公钥；服务端未配置推送时返回 null（前端据此
+// 降级隐藏登记入口，不报错——api.md 第 10 节的 404 语义）。
+export function getVapidKey(): Promise<string | null> {
+  return request({ method: 'GET', path: '/push/vapid-key', schema: vapidKeySchema })
+    .then((r) => r.data.public_key)
+    .catch((err: unknown) => {
+      if (err instanceof ApiError && err.status === 404) return null
+      throw err
+    })
+}
+
+export interface PushSubscribeInput {
+  endpoint: string
+  keys: { p256dh: string; auth: string }
+}
+
+export function subscribePush(input: PushSubscribeInput): Promise<void> {
+  return request({
+    method: 'POST',
+    path: '/push/subscriptions',
+    body: input,
+    schema: z.object({}).passthrough(),
+  }).then(() => undefined)
+}
+
+export function deletePushSubscription(endpoint: string): Promise<void> {
+  return request({
+    method: 'DELETE',
+    path: '/push/subscriptions',
+    body: { endpoint },
+    schema: voidSchema,
+  }).then(() => undefined)
+}
+
+// —— 管理员（api.md 第 11 节，票 14）。普通用户 403，由调用方按
+// role 渲染入口；接口错误统一走 ApiError。 ——
+
+export interface AdminUsersQuery {
+  q?: string
+  status?: string
+  page?: number
+  limit?: number
+}
+
+export function listAdminUsers(query: AdminUsersQuery = {}): Promise<{ items: AdminUser[]; total?: number }> {
+  const params = new URLSearchParams()
+  if (query.q) params.set('q', query.q)
+  if (query.status) params.set('status', query.status)
+  if (query.page) params.set('page', String(query.page))
+  if (query.limit) params.set('limit', String(query.limit))
+  const qs = params.toString()
+  return request({
+    method: 'GET',
+    path: `/admin/users${qs === '' ? '' : `?${qs}`}`,
+    schema: adminUsersListSchema,
+  }).then((r) => ({ items: r.data.items, total: r.meta?.total }))
+}
+
+export function setAdminUserStatus(id: string, status: 'active' | 'disabled'): Promise<AdminUser> {
+  return request({
+    method: 'PATCH',
+    path: `/admin/users/${id}`,
+    body: { status },
+    schema: adminUserSchema,
+  }).then((r) => r.data)
+}
+
+export function sendResetEmail(id: string): Promise<void> {
+  return request({ method: 'POST', path: `/admin/users/${id}/reset-email`, schema: voidSchema }).then(
+    () => undefined,
+  )
+}
+
+export interface AdminQuotaPatch {
+  max_tokens?: number | null
+  max_holds?: number | null
+}
+
+export function patchAdminUserQuota(id: string, patch: AdminQuotaPatch): Promise<AdminUser> {
+  return request({
+    method: 'PATCH',
+    path: `/admin/users/${id}/quota`,
+    body: patch,
+    schema: adminUserSchema,
+  }).then((r) => r.data)
+}
+
+export function getAdminSettings(): Promise<AdminSettings> {
+  return request({ method: 'GET', path: '/admin/settings', schema: adminSettingsSchema }).then((r) => r.data)
+}
+
+export function patchAdminSettings(registrationMode: 'open' | 'closed'): Promise<AdminSettings> {
+  return request({
+    method: 'PATCH',
+    path: '/admin/settings',
+    body: { registration_mode: registrationMode },
+    schema: adminSettingsSchema,
+  }).then((r) => r.data)
+}
+
+export function listAdminAudit(page = 1, limit = 20, action = ''): Promise<{ items: AuditItem[]; total?: number }> {
+  const actionPart = action === '' ? '' : `&action=${encodeURIComponent(action)}`
+  return request({
+    method: 'GET',
+    path: `/admin/audit?page=${page}&limit=${limit}${actionPart}`,
+    schema: auditListSchema,
+  }).then((r) => ({ items: r.data.items, total: r.meta?.total }))
+}
+
+export function getAdminStats(): Promise<AdminStats> {
+  return request({ method: 'GET', path: '/admin/stats', schema: adminStatsSchema }).then((r) => r.data)
+}

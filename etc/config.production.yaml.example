@@ -1,0 +1,38 @@
+# Hermes 生产配置样例（k3s ConfigMap 用）。
+# 创建：kubectl create configmap hermes-config --from-file=config.yaml=<本文件改名后的副本>
+# 敏感项（JWT 密钥、主加密密钥、SMTP 口令）不写在这里——hermes.yaml 已用
+# Secret 环境变量注入，会覆盖文件里的同名键。
+server:
+  public_url: "https://hermes.podcode.net"   # 对外地址，邮件/推送里的链接用它
+  trusted_proxies:
+    - "10.42.0.0/16"   # k3s Pod 网段（Traefik），按集群实际改
+    - "10.43.0.0/16"   # k3s Service 网段
+
+database:
+  driver: sqlite
+  dsn: "/data/hermes.db"     # hostPath 卷里；换 PostgreSQL 改 postgres:// 连接串
+
+auth:
+  access_ttl: 2h
+  refresh_ttl: 720h          # 30 天滑动
+
+mail:
+  smtp:
+    host: "smtp.example.com"     # 口令走 Secret（HERMES_MAIL_SMTP_PASSWORD）
+    port: 587
+    username: "hermes@example.com"
+    from: "hermes@example.com"
+    encryption: starttls
+
+hooks:
+  grace_seconds: 15              # 通知延迟：期间已处理就不打扰
+  wait_seconds: 300              # 权限请求最长等待（入口超时必须 ≥ 此值 + 30）
+  presence_seconds: 300          # “在电脑前”判定窗口
+  followup_seconds: 60           # 一轮结束后的追问窗口
+
+registration:
+  mode: open                     # open | closed（首个管理员存在前注册一律关闭）
+
+log:
+  level: info
+  format: json

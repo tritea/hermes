@@ -1,0 +1,50 @@
+package model
+
+import "time"
+
+// UserEvent 是单个用户事件流里的一条事件（system-design 1.2 user_events）：
+// 供长轮询按游标增量消费。主键是 (user_id, seq)，没有 id 列。
+// Payload 只放摘要视图，绝不放加密字段或任何敏感内容——它是推给
+// 网页长轮询的数据，泄漏面按“可能被看到”设计（system-design 第 4 节）。
+type UserEvent struct {
+	UserID    string         `gorm:"column:user_id;primaryKey;size:36"`
+	Seq       int64          `gorm:"column:seq;primaryKey"`
+	Type      string         `gorm:"column:type;size:64;not null"`
+	RefID     string         `gorm:"column:ref_id;size:36;not null;default:''"`
+	Payload   map[string]any `gorm:"column:payload;serializer:json;type:json"`
+	CreatedAt time.Time      `gorm:"column:created_at;not null"`
+}
+
+// TableName 指定表名：user_events（system-design 1.2）。
+func (UserEvent) TableName() string { return "user_events" }
+
+// UserEventType 是事件类型的封闭词汇（api.md 第 9 节）。
+// 新增类型要同时更新 api.md 第 9 节与本表。
+type UserEventType string
+
+const (
+	// UserEventRequestCreated 新请求已创建，payload 是请求的摘要视图。
+	UserEventRequestCreated UserEventType = "request.created"
+	// UserEventRequestUpdated 请求状态或剩余时间有变化，payload 是请求的摘要视图。
+	UserEventRequestUpdated UserEventType = "request.updated"
+	// UserEventNoticeCreated 新提醒，payload 是提醒的摘要视图。
+	UserEventNoticeCreated UserEventType = "notice.created"
+	// UserEventSessionUpdated 会话状态有变化，payload 是会话的摘要视图。
+	UserEventSessionUpdated UserEventType = "session.updated"
+	// UserEventInstructionUpdated 指令状态有变化，payload 是指令对象。
+	UserEventInstructionUpdated UserEventType = "instruction.updated"
+)
+
+// ValidUserEventType 报告类型是否在封闭词汇内。边界校验用：
+// Append 在写入前拒绝词汇之外的类型。
+func ValidUserEventType(t string) bool {
+	switch UserEventType(t) {
+	case UserEventRequestCreated,
+		UserEventRequestUpdated,
+		UserEventNoticeCreated,
+		UserEventSessionUpdated,
+		UserEventInstructionUpdated:
+		return true
+	}
+	return false
+}

@@ -1,0 +1,10 @@
+# Go 构建产物
+/hermes
+/hermes.exe
+
+# SQLite 默认数据目录
+/data/
+
+# 前端构建产物嵌入二进制；保留 .gitkeep 让 embed 在未构建时也能编译
+web/dist/*
+!web/dist/.gitkeep

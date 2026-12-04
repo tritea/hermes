@@ -1,0 +1,48 @@
+# Hermes 生产镜像：多阶段构建。前端构建产物嵌进同一个静态二进制，
+# 运行阶段没有 Node、没有 gcc（SQLite 走 glebarez 纯 Go 驱动）。
+# 用法见 docker-compose.yml 或 deploy.md。
+
+# ---------- 阶段 1：前端 ----------
+FROM node:26-alpine AS frontend
+WORKDIR /src/frontend
+# 先拷清单装依赖，源码变更不击穿 npm 缓存层。
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+# 产物写到 /src/web/dist（vite.config 里 outDir 指向 ../web/dist）。
+RUN npm run build
+
+# ---------- 阶段 2：后端 ----------
+FROM golang:1.24-alpine AS backend
+WORKDIR /src
+# GOTOOLCHAIN=local：依赖版本都钉在 Go 1.24 可用的范围（tech-doc 第 0 节），
+# 不允许构建期悄悄下载新工具链改写 go.mod。
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+# 前端产物从阶段 1 拷进来（覆盖仓库里的占位 dist）。
+COPY --from=frontend /src/web/dist ./web/dist
+RUN go build -trimpath -ldflags="-s -w" -o /out/hermes .
+
+# ---------- 阶段 3：运行 ----------
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 hermes
+COPY --from=backend /out/hermes /usr/local/bin/hermes
+# 数据目录：SQLite 文件默认落在 /data（配置里 database.dsn 指到这里），
+# 挂卷持久化。属主给非 root 运行用户。
+RUN mkdir -p /data && chown hermes /data
+USER hermes
+WORKDIR /data
+VOLUME ["/data"]
+EXPOSE 8080
+# 健康探针：容器内自检，不经过反代。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+# 配置三种方式（启动校验缺必填项会退出并指明缺哪项，system-design 第 5 节）：
+#   1. 裸 docker run：-e HERMES_SERVER_PUBLIC_URL=... -e HERMES_AUTH_JWT_SECRET=... 等（默认 CMD 即可）；
+#   2. compose / k8s：同上，全部走环境变量（见 docker-compose.yml / hermes.yaml）；
+#   3. 配置文件：挂 /data/config.yaml 后把 CMD 改为 ["serve","--config","/data/config.yaml"]。
+# 默认 CMD 不带 --config：环境变量是容器部署的通用习惯，不强迫用户先了解配置文件格式。
+ENTRYPOINT ["/usr/local/bin/hermes"]
+CMD ["serve"]

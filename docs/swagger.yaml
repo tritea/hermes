@@ -1,0 +1,2255 @@
+definitions:
+  http.APITokenItem:
+    properties:
+      created_at:
+        type: string
+      id:
+        type: string
+      last_used_at:
+        type: string
+      name:
+        type: string
+      public_id:
+        example: EUqV5NZ2Zy3T
+        type: string
+      revoked_at:
+        type: string
+    type: object
+  http.AdminAuditItemDoc:
+    properties:
+      action:
+        example: admin.quota_changed
+        type: string
+      created_at:
+        type: string
+      ip:
+        type: string
+      target_id:
+        type: string
+      target_type:
+        example: user
+        type: string
+    type: object
+  http.AdminAuditPageDoc:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/http.AdminAuditItemDoc'
+        type: array
+    type: object
+  http.AdminQuotaDoc:
+    properties:
+      max_holds:
+        example: 15
+        type: integer
+      max_tokens:
+        example: 10
+        type: integer
+    type: object
+  http.AdminSetStatusDoc:
+    properties:
+      status:
+        enum:
+        - active
+        - disabled
+        example: disabled
+        type: string
+    type: object
+  http.AdminSettingsDoc:
+    properties:
+      registration_mode:
+        enum:
+        - open
+        - closed
+        example: open
+        type: string
+    type: object
+  http.AdminStatsDoc:
+    properties:
+      pending_holds:
+        type: integer
+      requests:
+        type: integer
+      users:
+        type: integer
+    type: object
+  http.AdminUserDoc:
+    properties:
+      created_at:
+        type: string
+      email:
+        type: string
+      id:
+        type: string
+      last_login_at:
+        type: string
+      max_holds:
+        type: integer
+      max_tokens:
+        type: integer
+      role:
+        enum:
+        - user
+        - admin
+        example: user
+        type: string
+      status:
+        enum:
+        - pending
+        - active
+        - disabled
+        example: active
+        type: string
+    type: object
+  http.AdminUsersPageDoc:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/http.AdminUserDoc'
+        type: array
+    type: object
+  http.ChangePasswordRequest:
+    properties:
+      current_password:
+        type: string
+      new_password:
+        type: string
+    type: object
+  http.ContentDoc:
+    type: object
+  http.CreateInstructionRequest:
+    properties:
+      body:
+        type: string
+    type: object
+  http.CreateTokenRequest:
+    properties:
+      name:
+        type: string
+    type: object
+  http.CreateTokenResponse:
+    properties:
+      created_at:
+        type: string
+      id:
+        type: string
+      name:
+        example: 工作笔记本
+        type: string
+      token:
+        example: hermes_EUqV5NZ2Zy3T_6W9GU9cyTyWgAaUupBB1uq7RUBouXvJ_elcME08h
+        type: string
+    type: object
+  http.DecisionBodyDoc:
+    properties:
+      answers:
+        additionalProperties:
+          type: string
+        type: object
+      interrupt:
+        type: boolean
+      message:
+        type: string
+      type:
+        type: string
+    type: object
+  http.DecisionDoc:
+    properties:
+      answers:
+        additionalProperties:
+          type: string
+        type: object
+      message:
+        type: string
+      type:
+        type: string
+      via:
+        type: string
+    type: object
+  http.DecisionResultDoc:
+    properties:
+      response_status:
+        type: string
+      status:
+        type: string
+    type: object
+  http.EmailRequest:
+    properties:
+      email:
+        type: string
+    type: object
+  http.EmptyResponse:
+    type: object
+  http.EventsPage:
+    properties:
+      cursor:
+        example: 5
+        type: integer
+      events:
+        items:
+          $ref: '#/definitions/http.StreamEventItem'
+        type: array
+    type: object
+  http.HealthResponse:
+    properties:
+      status:
+        enum:
+        - ok
+        - ready
+        - unavailable
+        example: ok
+        type: string
+    type: object
+  http.HookResponseDoc:
+    type: object
+  http.InstructionItem:
+    properties:
+      body:
+        type: string
+      created_at:
+        type: string
+      created_via:
+        enum:
+        - web
+        - api
+        example: web
+        type: string
+      delivered_at:
+        type: string
+      delivered_via:
+        enum:
+        - ""
+        - followup
+        - turn_end
+        - prompt_submit
+        example: prompt_submit
+        type: string
+      id:
+        type: string
+      status:
+        enum:
+        - queued
+        - delivered
+        - expired
+        - cancelled
+        example: queued
+        type: string
+    type: object
+  http.LoginResponse:
+    properties:
+      access_token:
+        example: eyJhbGciOiJIUzI1NiJ9…
+        type: string
+      expires_in:
+        example: 7200
+        type: integer
+      refresh_token:
+        example: 8J6s…
+        type: string
+      user:
+        $ref: '#/definitions/http.UserPayload'
+    type: object
+  http.MeResponse:
+    properties:
+      user:
+        $ref: '#/definitions/http.UserPayload'
+    type: object
+  http.NoticeItemDoc:
+    properties:
+      body:
+        type: string
+      created_at:
+        type: string
+      id:
+        type: string
+      kind:
+        enum:
+        - turn_finished
+        example: turn_finished
+        type: string
+      read_at:
+        type: string
+      session_id:
+        type: string
+      title:
+        example: hermes
+        type: string
+    type: object
+  http.NoticesListDoc:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/http.NoticeItemDoc'
+        type: array
+    type: object
+  http.PatchSettingsRequest:
+    properties:
+      deny_message:
+        type: string
+      deny_on_timeout:
+        type: boolean
+      followup_seconds:
+        example: 60
+        type: integer
+      grace_seconds:
+        example: 15
+        type: integer
+      instruction_ttl_hours:
+        example: 72
+        type: integer
+      locale:
+        example: zh-CN
+        type: string
+      notify_email:
+        type: boolean
+      notify_push:
+        type: boolean
+      presence_seconds:
+        example: 300
+        type: integer
+      wait_seconds:
+        example: 300
+        type: integer
+    type: object
+  http.PushSubscriptionKeys:
+    properties:
+      auth:
+        type: string
+      p256dh:
+        type: string
+    type: object
+  http.PushSubscriptionRequest:
+    properties:
+      endpoint:
+        type: string
+      keys:
+        $ref: '#/definitions/http.PushSubscriptionKeys'
+    type: object
+  http.RefreshRequest:
+    properties:
+      refresh_token:
+        type: string
+    type: object
+  http.RegisterRequest:
+    properties:
+      email:
+        type: string
+      password:
+        type: string
+    type: object
+  http.RequestDetailDoc:
+    properties:
+      content:
+        $ref: '#/definitions/http.ContentDoc'
+      created_at:
+        type: string
+      decision:
+        $ref: '#/definitions/http.DecisionDoc'
+      id:
+        type: string
+      kind:
+        type: string
+      response_status:
+        type: string
+      risk_flags:
+        items:
+          type: string
+        type: array
+      seconds_left:
+        type: integer
+      session:
+        $ref: '#/definitions/http.RequestSessionDoc'
+      status:
+        type: string
+      summary:
+        type: string
+      token:
+        $ref: '#/definitions/http.RequestTokenDoc'
+      tool_name:
+        type: string
+      wait_until:
+        type: string
+    type: object
+  http.RequestSessionDoc:
+    properties:
+      cwd:
+        type: string
+      id:
+        type: string
+      project_name:
+        type: string
+      state:
+        type: string
+    type: object
+  http.RequestSummaryDoc:
+    properties:
+      created_at:
+        type: string
+      id:
+        type: string
+      kind:
+        type: string
+      seconds_left:
+        type: integer
+      session:
+        $ref: '#/definitions/http.RequestSessionDoc'
+      status:
+        type: string
+      summary:
+        type: string
+      token:
+        $ref: '#/definitions/http.RequestTokenDoc'
+      tool_name:
+        type: string
+      wait_until:
+        type: string
+    type: object
+  http.RequestTokenDoc:
+    properties:
+      id:
+        type: string
+      name:
+        type: string
+    type: object
+  http.RequestsListDoc:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/http.RequestSummaryDoc'
+        type: array
+    type: object
+  http.ResetPasswordRequest:
+    properties:
+      new_password:
+        type: string
+      token:
+        type: string
+    type: object
+  http.SessionDetailDoc:
+    properties:
+      created_at:
+        type: string
+      cwd:
+        type: string
+      ended_at:
+        type: string
+      first_seen_at:
+        type: string
+      id:
+        type: string
+      last_event_at:
+        type: string
+      model:
+        type: string
+      project_name:
+        type: string
+      queued_instructions:
+        type: integer
+      state:
+        enum:
+        - running
+        - waiting
+        - idle
+        - ended
+        example: running
+        type: string
+      token_name:
+        type: string
+    type: object
+  http.SessionEventDoc:
+    properties:
+      created_at:
+        type: string
+      event:
+        example: PermissionRequest
+        type: string
+      http_status:
+        type: integer
+      id:
+        type: string
+      latency_ms:
+        type: integer
+      outcome:
+        example: held
+        type: string
+      request_id:
+        type: string
+    type: object
+  http.SessionEventsPageDoc:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/http.SessionEventDoc'
+        type: array
+    type: object
+  http.SessionItem:
+    properties:
+      created_at:
+        type: string
+      id:
+        type: string
+      ip:
+        type: string
+      is_current:
+        type: boolean
+      last_seen_at:
+        type: string
+      user_agent:
+        type: string
+    type: object
+  http.SessionViewDoc:
+    properties:
+      created_at:
+        type: string
+      cwd:
+        type: string
+      id:
+        type: string
+      last_event_at:
+        type: string
+      model:
+        type: string
+      project_name:
+        type: string
+      state:
+        enum:
+        - running
+        - waiting
+        - idle
+        - ended
+        example: running
+        type: string
+      token_name:
+        type: string
+    type: object
+  http.SessionsPageDoc:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/http.SessionViewDoc'
+        type: array
+    type: object
+  http.SettingsPayload:
+    properties:
+      deny_message:
+        type: string
+      deny_on_timeout:
+        type: boolean
+      followup_seconds:
+        example: 60
+        type: integer
+      grace_seconds:
+        example: 15
+        type: integer
+      instruction_ttl_hours:
+        example: 72
+        type: integer
+      locale:
+        example: zh-CN
+        type: string
+      notify_email:
+        type: boolean
+      notify_push:
+        type: boolean
+      presence_seconds:
+        example: 300
+        type: integer
+      wait_seconds:
+        example: 300
+        type: integer
+    type: object
+  http.StreamEventItem:
+    properties:
+      created_at:
+        example: "2026-01-01T00:00:00Z"
+        type: string
+      payload:
+        additionalProperties: {}
+        type: object
+      ref_id:
+        example: 0197c1ad-…
+        type: string
+      seq:
+        example: 3
+        type: integer
+      type:
+        enum:
+        - request.created
+        - request.updated
+        - notice.created
+        - session.updated
+        - instruction.updated
+        example: request.created
+        type: string
+    type: object
+  http.UnsubscribeRequest:
+    properties:
+      endpoint:
+        type: string
+    type: object
+  http.UserPayload:
+    properties:
+      created_at:
+        type: string
+      email:
+        type: string
+      email_verified:
+        type: boolean
+      id:
+        type: string
+      role:
+        enum:
+        - user
+        - admin
+        example: user
+        type: string
+      settings:
+        $ref: '#/definitions/http.SettingsPayload'
+      status:
+        enum:
+        - pending
+        - active
+        - disabled
+        example: active
+        type: string
+    type: object
+  http.VapidKeyDoc:
+    properties:
+      public_key:
+        type: string
+    type: object
+  http.VerifyEmailRequest:
+    properties:
+      code:
+        type: string
+      email:
+        type: string
+    type: object
+  http.VerifyEmailResponse:
+    properties:
+      access_token:
+        type: string
+      refresh_token:
+        type: string
+      user:
+        $ref: '#/definitions/http.UserPayload'
+    type: object
+  httpx.Envelope:
+    properties:
+      data: {}
+      error:
+        $ref: '#/definitions/httpx.ErrorBody'
+      meta:
+        $ref: '#/definitions/httpx.Meta'
+      success:
+        type: boolean
+    type: object
+  httpx.ErrorBody:
+    properties:
+      code:
+        type: string
+      details:
+        items:
+          $ref: '#/definitions/httpx.FieldError'
+        type: array
+      message:
+        type: string
+    type: object
+  httpx.FieldError:
+    properties:
+      field:
+        type: string
+      rule:
+        type: string
+    type: object
+  httpx.Meta:
+    additionalProperties: {}
+    type: object
+  model.HookConfig:
+    properties:
+      events:
+        items:
+          $ref: '#/definitions/model.HookConfigEvent'
+        type: array
+      hooks:
+        additionalProperties:
+          items:
+            $ref: '#/definitions/model.HookConfigMatcher'
+          type: array
+        type: object
+      instructions:
+        $ref: '#/definitions/model.HookConfigInstructions'
+      public_url:
+        type: string
+      timeouts:
+        additionalProperties:
+          type: integer
+        type: object
+    type: object
+  model.HookConfigEvent:
+    properties:
+      key:
+        type: string
+      label:
+        type: string
+      required:
+        type: boolean
+    type: object
+  model.HookConfigHook:
+    properties:
+      headers:
+        additionalProperties:
+          type: string
+        type: object
+      timeout:
+        type: integer
+      type:
+        type: string
+      url:
+        type: string
+    type: object
+  model.HookConfigInstructions:
+    properties:
+      project:
+        type: string
+      user:
+        type: string
+    type: object
+  model.HookConfigMatcher:
+    properties:
+      hooks:
+        items:
+          $ref: '#/definitions/model.HookConfigHook'
+        type: array
+    type: object
+info:
+  contact: {}
+  description: |-
+    Hermes 把本机 Claude Code 的 Hook 事件接到公网服务上，让用户离开电脑后仍能收到提醒、处理待确认的事项、给正在运行的会话补充指示。
+    接口形态与 docs/plan/api.md 一致。所有 /api/v1 响应用统一包络：
+    `{"success": true, "data": {}, "error": null, "meta": null}`；
+    失败时 `error` 是带 `code` 与 `message` 的对象，`code` 是稳定的机器可读值（api.md 第 2 节）。
+    时间一律 RFC3339 的 UTC，ID 是 UUIDv7 字符串。列表接口用 `page` 与 `limit` 翻页，`meta` 里返回 `total`、`page`、`limit`。
+    两种凭证都走 `Authorization: Bearer <凭证>`，按前缀区分（api.md 第 3 节）：
+    API Token 以 `hermes_` 开头，只能上报 Hook 事件；Access Token 是 JWT，调用除 Hook 接收接口之外的全部接口。
+  title: Hermes API
+  version: v1
+paths:
+  /api/v1/admin/audit:
+    get:
+      description: 分页返回全站审计记录的元数据（api.md 第 11 节、ADR-0005）：只有 action、target_type、target_id、ip、created_at，不含
+        meta。
+      parameters:
+      - description: 按动作过滤，如 admin.quota_changed
+        in: query
+        name: action
+        type: string
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 20，最大 100
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.AdminAuditPageDoc'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：需要管理员角色
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 审计记录
+      tags:
+      - 管理员
+  /api/v1/admin/settings:
+    get:
+      description: 返回系统设置（api.md 第 11 节）：v1 只有注册开关。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.AdminSettingsDoc'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：需要管理员角色
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 系统设置
+      tags:
+      - 管理员
+    patch:
+      consumes:
+      - application/json
+      description: 更新注册开关（api.md 第 11 节）：open 或 closed，invite 为以后版本保留不可设（400 validation_failed）。切换立即生效。
+      parameters:
+      - description: 设置
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.AdminSettingsDoc'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 更新后的设置
+          schema:
+            $ref: '#/definitions/http.AdminSettingsDoc'
+        "400":
+          description: validation_failed：registration_mode 不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：需要管理员角色
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 更新系统设置
+      tags:
+      - 管理员
+  /api/v1/admin/stats:
+    get:
+      description: 用户数、请求数、当前挂起数（api.md 第 11 节）。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.AdminStatsDoc'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：需要管理员角色
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 汇总统计
+      tags:
+      - 管理员
+  /api/v1/admin/users:
+    get:
+      description: 分页返回全部用户（api.md 第 11 节）：id、email、role、status、created_at、last_login_at。
+      parameters:
+      - description: 按邮箱子串搜索
+        in: query
+        name: q
+        type: string
+      - description: pending、active 或 disabled
+        in: query
+        name: status
+        type: string
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 20，最大 100
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.AdminUsersPageDoc'
+        "400":
+          description: validation_failed：status 不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：需要管理员角色
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 管理员用户列表
+      tags:
+      - 管理员
+  /api/v1/admin/users/{id}:
+    patch:
+      consumes:
+      - application/json
+      description: |-
+        在 active 与 disabled 之间切换（api.md 第 11 节）。不能停用自己，也不能停用最后一个 active 管理员，409 conflict。
+        停用即该用户全部登录下线、全部 API Token 吊销、挂起的调用立即回空回应（请求转 abandoned）。
+      parameters:
+      - description: 用户 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 目标状态
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.AdminSetStatusDoc'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 更新后的用户
+          schema:
+            $ref: '#/definitions/http.AdminUserDoc'
+        "400":
+          description: validation_failed：status 不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：需要管理员角色
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：用户不存在
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "409":
+          description: conflict：不能停用自己或最后一个 active 管理员
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 启停用户
+      tags:
+      - 管理员
+  /api/v1/admin/users/{id}/quota:
+    patch:
+      consumes:
+      - application/json
+      description: 调整该用户的额度覆盖（api.md 第 11 节）：max_tokens 0-20、max_holds 0-30；键缺席不动，显式
+        null 跟全局默认。调整即时生效。
+      parameters:
+      - description: 用户 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 额度
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.AdminQuotaDoc'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 更新后的用户（含 max_tokens/max_holds）
+          schema:
+            $ref: '#/definitions/http.AdminUserDoc'
+        "400":
+          description: validation_failed：数值超范围
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：需要管理员角色
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：用户不存在
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 调整额度
+      tags:
+      - 管理员
+  /api/v1/admin/users/{id}/reset-email:
+    post:
+      description: 给该用户本人发一封重置口令的邮件（api.md 第 11 节、ADR-0005：管理员不经手令牌）。202，回应恒定。
+      parameters:
+      - description: 用户 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：需要管理员角色
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：用户不存在
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 触发重置邮件
+      tags:
+      - 管理员
+  /api/v1/auth/change-password:
+    post:
+      consumes:
+      - application/json
+      description: 校验当前口令后落新口令，其它登录全部下线，204（api.md 第 5 节）。
+      parameters:
+      - description: 当前口令与新口令
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.ChangePasswordRequest'
+      responses:
+        "204":
+          description: No Content
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "400":
+          description: validation_failed：当前口令不正确，或新口令不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 修改口令
+      tags:
+      - 认证
+  /api/v1/auth/forgot-password:
+    post:
+      consumes:
+      - application/json
+      description: 给邮箱发一封带重置链接的邮件，链接 30 分钟有效、一次性。无论邮箱是否存在，回应都一样（api.md 第 5 节）。
+      parameters:
+      - description: 邮箱
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.EmailRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.EmptyResponse'
+              type: object
+        "400":
+          description: validation_failed
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "429":
+          description: rate_limited：每个地址每小时 5 次、每个邮箱每小时 3 次
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      summary: 申请找回密码
+      tags:
+      - 认证
+  /api/v1/auth/login:
+    post:
+      consumes:
+      - application/json
+      description: 校验邮箱与口令，签发一对令牌。近 30 天没有相同浏览器标识的登录时，发新设备提醒邮件（api.md 第 5 节）。
+      parameters:
+      - description: 邮箱与口令
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.RegisterRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.LoginResponse'
+              type: object
+        "400":
+          description: validation_failed
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: invalid_credentials：邮箱或密码不正确；email_not_verified：邮箱尚未验证；account_disabled：账号已被停用
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "429":
+          description: rate_limited：15 分钟内 5 次失败后开始延迟，meta.retry_after 给出秒数
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      summary: 登录
+      tags:
+      - 认证
+  /api/v1/auth/logout:
+    post:
+      consumes:
+      - application/json
+      description: 吊销这一个登录，204 无正文。
+      parameters:
+      - description: refresh token
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.RefreshRequest'
+      responses:
+        "204":
+          description: No Content
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "400":
+          description: validation_failed
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      summary: 退出登录
+      tags:
+      - 认证
+  /api/v1/auth/me:
+    get:
+      description: 返回当前登录用户的用户与设置，形态与登录回应里的 user 一致（api.md 第 5 节）。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.MeResponse'
+              type: object
+        "401":
+          description: unauthorized：请先登录
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 当前用户
+      tags:
+      - 认证
+  /api/v1/auth/refresh:
+    post:
+      consumes:
+      - application/json
+      description: 换发新的 Access Token 与 refresh token，旧的 refresh token 作废（system-design
+        3.7）。被重放的旧 refresh token 会吊销整个登录族并发邮件提醒。
+      parameters:
+      - description: refresh token
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.RefreshRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.LoginResponse'
+              type: object
+        "400":
+          description: validation_failed
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized：凭证无效或已过期
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      summary: 续期
+      tags:
+      - 认证
+  /api/v1/auth/register:
+    post:
+      consumes:
+      - application/json
+      description: 提交邮箱与口令，发一封带验证码的邮件。无论邮箱是否存在，回应都一样（api.md 第 5 节），不能被用来探测邮箱。
+      parameters:
+      - description: 邮箱与口令（口令 8 到 128 个字符，不能与邮箱相同）
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.RegisterRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.EmptyResponse'
+              type: object
+        "400":
+          description: validation_failed：参数不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: registration_closed：注册当前没有开放
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "429":
+          description: rate_limited：每个地址每小时 5 次
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      summary: 注册用户
+      tags:
+      - 认证
+  /api/v1/auth/resend-code:
+    post:
+      consumes:
+      - application/json
+      description: 给未验证的邮箱重发一封验证码邮件。恒定 202，不区分邮箱是否存在。两次重发间隔 60 秒、每天最多 5 次。
+      parameters:
+      - description: 邮箱
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.EmailRequest'
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: Accepted
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.EmptyResponse'
+              type: object
+        "400":
+          description: validation_failed
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "429":
+          description: rate_limited：60 秒间隔或每天 5 次
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      summary: 重发验证码
+      tags:
+      - 认证
+  /api/v1/auth/reset-password:
+    post:
+      consumes:
+      - application/json
+      description: 提交重置链接里的一次性令牌与新口令，全部登录下线（api.md 第 5 节）。
+      parameters:
+      - description: 重置令牌与新口令
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.ResetPasswordRequest'
+      responses:
+        "204":
+          description: No Content
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "400":
+          description: validation_failed：令牌无效、已过期或口令不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      summary: 重置口令
+      tags:
+      - 认证
+  /api/v1/auth/sessions:
+    get:
+      description: 属主仍在有效的登录：浏览器标识、IP、登录时间、最近活跃与是否是当前这一条（api.md 第 5 节）。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/http.SessionItem'
+                  type: array
+              type: object
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 登录列表
+      tags:
+      - 认证
+  /api/v1/auth/sessions/{id}:
+    delete:
+      description: 吊销指定的另一条登录，204。下线当前登录返回 409 conflict，应走退出接口；目标不存在或不属于当前用户按 404（api.md
+        第 1 节）。
+      parameters:
+      - description: 登录 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：登录不存在，或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "409":
+          description: conflict：不能下线当前登录
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 下线登录
+      tags:
+      - 认证
+  /api/v1/auth/verify-email:
+    post:
+      consumes:
+      - application/json
+      description: 提交邮箱与验证码，验证通过后激活用户并直接签发一对令牌（api.md 第 5 节）。回应不带 expires_in。
+      parameters:
+      - description: 邮箱与 6 位验证码
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.VerifyEmailRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.VerifyEmailResponse'
+              type: object
+        "400":
+          description: validation_failed：验证码不正确、已过期或尝试超限
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: account_disabled：账号已被停用
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "409":
+          description: conflict：账号已激活，请直接登录
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      summary: 验证邮箱并直接登录
+      tags:
+      - 认证
+  /api/v1/events:
+    get:
+      description: 按用户游标增量返回新事件。有新事件立即返回；没有就最多挂 wait 秒（上限 25 秒，缺省 25 秒）返回空列表和原游标。每个用户最多同时挂
+        3 个长轮询，超出的请求立即返回空列表。游标是上次回应里的 cursor，首次为 0（api.md 第 9 节）。
+      parameters:
+      - description: 上次拿到的 seq，首次为 0
+        in: query
+        name: cursor
+        type: integer
+      - description: 没有事件时最多等待的秒数，上限 25，缺省 25
+        in: query
+        name: wait
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.EventsPage'
+              type: object
+        "400":
+          description: validation_failed：cursor 或 wait 不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized：请先登录
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 事件流长轮询
+      tags:
+      - 事件流
+  /api/v1/hooks/{event}:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        接收 Claude Code 上报的一条 Hook 事件（api.md 第 4 节）。请求头带 API Token（Authorization: Bearer hermes_…），请求体是 hook 的原始 JSON，上限 256 KiB 且在鉴权之前检查。
+        处理成功一律 HTTP 200，响应体是服务端构造的封闭回应，不带回决定就是空对象 {}。UserPromptSubmit 记录本地活动并立即返回；PermissionRequest 创建请求并挂起这次调用，直到远程决策、等待窗口结束或对端断开，回应按决策构造（ADR-0004）；同会话的下一个入口事件到达时，之前挂起的请求按“已在本地处理”收尾（回空回应）。Stop、SessionEnd 登记会话与入口后立即回空回应。PreToolUse、SessionStart、Notification 等其它事件只回空回应，不处理、不存储；载荷无法处理（畸形 JSON、缺 session_id）也回 200 和 {}。
+        鉴权失败 401；每个 Token 每分钟 120 次，超限 429 并给出 retry_after。
+      parameters:
+      - description: 事件路径键：user-prompt-submit、permission-request、stop、session-end；其它事件按未处理接受
+        in: path
+        name: event
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 封闭回应：空对象 {} 或按决策构造的回应
+          schema:
+            $ref: '#/definitions/http.HookResponseDoc'
+        "401":
+          description: unauthorized：凭证缺失、不是 hermes_ 前缀或校验未通过
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "413":
+          description: payload_too_large：请求体超过 256 KiB
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "429":
+          description: rate_limited：超过每 Token 每分钟 120 次，meta.retry_after 给出秒数
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: hook 接收
+      tags:
+      - Hook 接收
+  /api/v1/instructions/{id}:
+    delete:
+      description: 撤销属主的一条排队指令，204。只对排队中的指令有效：已送达、已撤销或已过期的返回 409 conflict。目标不存在或不属于当前用户按
+        404（api.md 第 1、8 节）。
+      parameters:
+      - description: 指令 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：指令不存在，或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "409":
+          description: conflict：指令已不在排队
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 撤销指令
+      tags:
+      - 会话与指令
+  /api/v1/notices:
+    get:
+      description: 分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、created_at。body
+        是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）。
+      parameters:
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 20，最大 100
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.NoticesListDoc'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 提醒列表
+      tags:
+      - 通知
+  /api/v1/notices/{id}/read:
+    post:
+      description: 标记属主的一条提醒已读，204。幂等：已读过的再标一次仍 204。目标不存在或不属于当前用户按 404（api.md 第 1
+        节）。
+      parameters:
+      - description: 提醒 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：提醒不存在，或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 标记已读
+      tags:
+      - 通知
+  /api/v1/push/subscriptions:
+    delete:
+      consumes:
+      - application/json
+      description: 撤销属主的一条推送订阅，204。幂等：endpoint 不存在或已属于其它用户时也 204，不泄露是否存在（api.md 第
+        1 节）。
+      parameters:
+      - description: endpoint
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.UnsubscribeRequest'
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 撤销推送订阅
+      tags:
+      - 推送
+    post:
+      consumes:
+      - application/json
+      description: 登记一条浏览器推送订阅：endpoint 与 p256dh/auth 密钥（api.md 第 10 节）。同一 endpoint
+        重复登记按更新处理；endpoint 已属于其它用户返回 409 conflict。
+      parameters:
+      - description: endpoint 与密钥
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.PushSubscriptionRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "400":
+          description: validation_failed：形态不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "409":
+          description: conflict：endpoint 已属于其它用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 登记推送订阅
+      tags:
+      - 推送
+  /api/v1/push/vapid-key:
+    get:
+      description: 返回浏览器推送的 VAPID 公钥（base64url）。服务端没有配置 webpush.vapid_* 时返回 404：推送未启用，前端降级隐藏登记入口（api.md
+        第 10 节）。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.VapidKeyDoc'
+              type: object
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：推送未配置
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: VAPID 公钥
+      tags:
+      - 推送
+  /api/v1/requests:
+    get:
+      description: 分页返回当前用户的请求；status 取 pending（默认，收件箱）或 all。
+      parameters:
+      - description: pending 或 all，默认 pending
+        in: query
+        name: status
+        type: string
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 20，最大 100
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.RequestsListDoc'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 请求列表
+      tags:
+      - 请求与决策
+  /api/v1/requests/{id}:
+    get:
+      description: 返回当前用户的一条请求详情：正文、风险标记、决策记录、会话与来源 Token。
+      parameters:
+      - description: 请求 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.RequestDetailDoc'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：不存在或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 请求详情
+      tags:
+      - 请求与决策
+  /api/v1/requests/{id}/decision:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        对当前用户的一条 pending 请求提交决策；已结束时 409 request_not_pending。
+        决策体按请求类型区分：permission 收 allow/deny/handback，question 收
+        answer/deny/handback，plan 收 allow/deny/handback；附言最多 2000 字符；
+        answers 的键必须是问题原文、值必须是选项标签（多选逗号连接）。
+      parameters:
+      - description: 请求 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 决策体
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.DecisionBodyDoc'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: '{status, response_status}'
+          schema:
+            $ref: '#/definitions/http.DecisionResultDoc'
+        "400":
+          description: validation_failed：决策体不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：不存在或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "409":
+          description: request_not_pending：请求已经结束
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 提交决策
+      tags:
+      - 请求与决策
+  /api/v1/sessions:
+    get:
+      description: 分页返回当前用户的会话（api.md 第 8 节）：状态、来源 Token、项目目录与最近活动，最近活动的在前。
+      parameters:
+      - description: running、waiting、idle 或 ended
+        in: query
+        name: state
+        type: string
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 20，最大 100
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.SessionsPageDoc'
+        "400":
+          description: validation_failed：state 不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized：请先登录
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 会话列表
+      tags:
+      - 会话
+  /api/v1/sessions/{id}:
+    get:
+      description: 返回当前用户的一条会话：摘要与排队中的指令数（api.md 第 8 节）。未知或不属于当前用户按 404（api.md 第 2
+        节）。
+      parameters:
+      - description: 会话 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.SessionDetailDoc'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：不存在或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 会话详情
+      tags:
+      - 会话
+  /api/v1/sessions/{id}/events:
+    get:
+      description: 分页返回该会话的入口记录（api.md 第 8 节）：只含元数据——事件名、处理结果、HTTP 状态、延迟与请求 ID，不含载荷内容。
+      parameters:
+      - description: 会话 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 20，最大 100
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.SessionEventsPageDoc'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：不存在或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 会话事件时间线
+      tags:
+      - 会话
+  /api/v1/sessions/{id}/instructions:
+    get:
+      description: 列出属主一个会话的全部指令：id、body、status、created_via、created_at、delivered_at、delivered_via。读路径顺带把超过有效期的排队指令登记为
+        expired。非属主的会话按 404（api.md 第 1、8 节）。
+      parameters:
+      - description: 会话 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/http.InstructionItem'
+                  type: array
+              type: object
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：会话不存在，或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 指令列表
+      tags:
+      - 会话与指令
+    post:
+      consumes:
+      - application/json
+      description: |-
+        给属主的一个会话下指令：正文最多 9000 个字符，入队后在下一个可送达的时机交给 Claude。201 返回指令对象。会话不存在或不属于当前用户按 404。
+        票 11 起：会话在追问窗口内时立即送达（api.md 第 8 节）。
+      parameters:
+      - description: 会话 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 指令正文
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.CreateInstructionRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.InstructionItem'
+              type: object
+        "400":
+          description: validation_failed：正文为空或超过 9000 字符
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：会话不存在，或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 下指令
+      tags:
+      - 会话与指令
+  /api/v1/settings:
+    get:
+      description: 返回当前用户的设置：通知渠道开关（notify_email、notify_push）与等待参数（grace_seconds、wait_seconds、presence_seconds、followup_seconds、instruction_ttl_hours）、超时拒绝、语言（api.md
+        第 10 节）。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.SettingsPayload'
+              type: object
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 用户设置
+      tags:
+      - 设置
+    patch:
+      consumes:
+      - application/json
+      description: 部分更新当前用户的设置，返回更新后的完整设置。逐项校验取值范围：grace_seconds 0-120、wait_seconds
+        10-540、presence_seconds 0-3600、followup_seconds 0-300、instruction_ttl_hours
+        1-720、deny_message 最多 500 字符、locale zh-CN 或 en-US（system-design 第 6 节）。非法值
+        400 validation_failed，details 列出字段。
+      parameters:
+      - description: 要更新的字段，至少一个
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.PatchSettingsRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.SettingsPayload'
+              type: object
+        "400":
+          description: validation_failed：取值超出范围或没有任何字段
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 更新用户设置
+      tags:
+      - 设置
+  /api/v1/tokens:
+    get:
+      description: 列出属主的全部 Token：id、名称、public_id 与时间；永远没有明文。已吊销的也在列表里，带 revoked_at（api.md
+        第 6 节）。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  items:
+                    $ref: '#/definitions/http.APITokenItem'
+                  type: array
+              type: object
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: API Token 列表
+      tags:
+      - API Token
+    post:
+      consumes:
+      - application/json
+      description: 为当前用户创建一条命名的 API Token。`token` 是明文 hermes_<public_id>_<secret>，只在这次回应里出现，服务端只存散列（api.md
+        第 6 节）。每个用户最多 20 个有效 Token，超出返回 409。
+      parameters:
+      - description: 名称，1 到 64 个字符
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.CreateTokenRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.CreateTokenResponse'
+              type: object
+        "400":
+          description: validation_failed：名称不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "409":
+          description: conflict：有效 Token 已达上限
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 创建 API Token
+      tags:
+      - API Token
+  /api/v1/tokens/{id}:
+    delete:
+      description: 吊销属主的一条 Token，204。吊销立即生效：之后用这条 Token 上报 hook 事件一律 401。目标不存在、不属于当前用户或已吊销都按
+        404（api.md 第 1 节）。
+      parameters:
+      - description: Token ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：Token 不存在，或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 吊销 API Token
+      tags:
+      - API Token
+  /api/v1/tokens/hook-config:
+    get:
+      description: 返回四组事件（UserPromptSubmit、PermissionRequest、Stop、SessionEnd）的 hook
+        配置模板与说明。模板里的 Authorization 是占位符 Bearer __TOKEN__，由页面用创建时拿到的明文替换；服务端不保存明文，事后无法再生成带
+        Token 的配置（api.md 第 6 节）。超时值按属主自己的等待窗口与追问窗口计算。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/model.HookConfig'
+              type: object
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: hook 配置模板
+      tags:
+      - API Token
+  /healthz:
+    get:
+      description: 进程存活。路径不带 /api/v1 前缀，回应不带包络（api.md 第 12 节）。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.HealthResponse'
+      summary: 存活探针
+      tags:
+      - 系统
+  /readyz:
+    get:
+      description: 数据库可达且迁移是最新时 200，否则 503。路径不带 /api/v1 前缀，回应不带包络（api.md 第 12 节）。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.HealthResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/http.HealthResponse'
+      summary: 就绪探针
+      tags:
+      - 系统
+securityDefinitions:
+  BearerAuth:
+    description: Swagger 2.0 用 apiKey 表达 Bearer 头；客户端按 api.md 第 3 节传凭证。
+    in: header
+    name: Authorization
+    type: apiKey
+swagger: "2.0"

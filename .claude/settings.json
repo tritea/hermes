@@ -1,0 +1,12 @@
+{
+    "permissions": {
+        "allow": [
+            "Bash(*)",
+            "Read(*)",
+            "Edit(./**)",
+            "Write(./**)",
+            "Edit(//c/Users/mylum/AppData/Local/Temp/**)",
+            "Write(//c/Users/mylum/AppData/Local/Temp/**)"
+        ]
+    }
+}
