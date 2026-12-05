@@ -46,7 +46,8 @@ func (f *fakeAudit) Record(_ context.Context, entry model.AuditEntry) error {
 
 func newService() (*Service, *fakeUsers, *fakeAudit) {
 	users := &fakeUsers{stored: &model.UserSettings{
-		UserID: "u-1", GraceSeconds: 15, WaitSeconds: 300,
+		UserID: "u-1", NotifyHourlyCap: model.NotifyHourlyCapDefault,
+		GraceSeconds: 15, WaitSeconds: 300,
 		PresenceSeconds: 300, FollowupSeconds: 60, InstructionTTLHours: 72, Locale: "zh-CN",
 	}}
 	audit := &fakeAudit{}
@@ -61,9 +62,9 @@ func boolPtr(v bool) *bool    { return &v }
 func TestUpdate_RangeValidation(t *testing.T) {
 	svc, users, _ := newService()
 	_, err := svc.Update(context.Background(), "u-1", UpdateInput{
+		NotifyHourlyCap:     intPtr(201), // 超上界
 		GraceSeconds:        intPtr(121), // 超上界
 		WaitSeconds:         intPtr(9),   // 低于下界
-		PresenceSeconds:     intPtr(-1),
 		FollowupSeconds:     intPtr(301),
 		InstructionTTLHours: intPtr(0),
 		DenyMessage:         strPtr(string(make([]rune, 501))),
@@ -75,6 +76,14 @@ func TestUpdate_RangeValidation(t *testing.T) {
 	}
 	if len(svcErr.Details) != 7 {
 		t.Fatalf("七个非法字段应一次报全: %+v", svcErr.Details)
+	}
+
+	// presence_seconds 已移除：单独传入也报字段错误。
+	_, err = svc.Update(context.Background(), "u-1", UpdateInput{PresenceSeconds: intPtr(300)})
+	svcErr, ok = err.(*services.Error)
+	if !ok || svcErr.Status != 400 || len(svcErr.Details) != 1 ||
+		svcErr.Details[0].Field != "presence_seconds" {
+		t.Fatalf("presence_seconds 应被拒绝: %v", err)
 	}
 	if users.patch != nil {
 		t.Fatalf("校验失败不应落库: %+v", users.patch)
@@ -126,9 +135,9 @@ func TestGet_UnknownUserNotFound(t *testing.T) {
 func TestUpdate_LocaleAndBoundaryAccepted(t *testing.T) {
 	svc, users, _ := newService()
 	if _, err := svc.Update(context.Background(), "u-1", UpdateInput{
+		NotifyHourlyCap:     intPtr(10),
 		GraceSeconds:        intPtr(0),
 		WaitSeconds:         intPtr(10),
-		PresenceSeconds:     intPtr(3600),
 		FollowupSeconds:     intPtr(0),
 		InstructionTTLHours: intPtr(720),
 		DenyMessage:         strPtr("超时默认拒绝"),

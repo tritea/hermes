@@ -49,3 +49,45 @@ func TestSetDialect_RejectsUnknown(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported dialect")
 }
+
+// TestUp00004_AddsPolicyColumnsToExistingRows 迁移往返：先执行版本 1 并插入
+// 已有行，再执行版本 4，验证新列存在且旧行取到默认值（ADR-0003）。
+func TestUp00004_AddsPolicyColumnsToExistingRows(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "mig4.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	require.NoError(t, SetDialect(goose.DialectSQLite3))
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00001(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	now := "2026-01-01T00:00:00Z"
+	_, err = db.Exec(`INSERT INTO api_tokens
+		(id, user_id, name, public_id, secret_hash, purpose, last_used_ip, created_at)
+		VALUES ('t1', 'u1', '旧 Token', 'pub1', X'00', 'hooks', '', ?)`, now)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO user_settings (user_id, updated_at, created_at)
+		VALUES ('u1', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00004(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	var watch bool
+	var eventPolicy string
+	var hold int
+	require.NoError(t, db.QueryRow(`SELECT watch_mode, event_policy, stop_hold_seconds
+		FROM api_tokens WHERE id = 't1'`).Scan(&watch, &eventPolicy, &hold))
+	assert.False(t, watch, "旧 Token 值守默认关闭")
+	assert.Empty(t, eventPolicy, "空策略文本等价于全部接入")
+	assert.Equal(t, 60, hold, "旧 Token 挂起默认 60 秒")
+
+	var cap int
+	require.NoError(t, db.QueryRow(`SELECT notify_hourly_cap FROM user_settings WHERE user_id = 'u1'`).Scan(&cap))
+	assert.Equal(t, 30, cap, "旧设置行节流上限默认 30")
+}

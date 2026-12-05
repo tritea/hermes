@@ -47,7 +47,7 @@ func TestUp_CreatesAllV1Tables(t *testing.T) {
 
 	results, err := migrate.Up(ctx, provider)
 	require.NoError(t, err)
-	require.Len(t, results, 3, "v1 建表、v2 补 created_ip、v3 补 decision_via 三个迁移")
+	require.Len(t, results, 4, "v1 建表、v2 补 created_ip、v3 补 decision_via、v4 补值守策略与节流上限")
 
 	// 幂等：迁移齐了之后再 Up 不动任何东西。
 	results, err = migrate.Up(ctx, provider)
@@ -56,7 +56,7 @@ func TestUp_CreatesAllV1Tables(t *testing.T) {
 
 	version, err := migrate.Version(ctx, provider)
 	require.NoError(t, err)
-	assert.Equal(t, int64(3), version, "最新版本是补 decision_via 的 v3")
+	assert.Equal(t, int64(4), version, "最新版本是补值守策略与节流上限的 v4")
 
 	rows, err := sqlDB.Query("SELECT name FROM sqlite_master WHERE type='table'")
 	require.NoError(t, err)

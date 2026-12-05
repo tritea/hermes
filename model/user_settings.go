@@ -8,9 +8,10 @@ type UserSettings struct {
 	UserID              string    `gorm:"column:user_id;primaryKey;size:36"`
 	NotifyEmail         bool      `gorm:"column:notify_email;not null"`
 	NotifyPush          bool      `gorm:"column:notify_push;not null"`
+	NotifyHourlyCap     int       `gorm:"column:notify_hourly_cap;not null;default:30"`
 	GraceSeconds        int       `gorm:"column:grace_seconds;not null"`
 	WaitSeconds         int       `gorm:"column:wait_seconds;not null"`
-	PresenceSeconds     int       `gorm:"column:presence_seconds;not null"`
+	PresenceSeconds     int       `gorm:"column:presence_seconds;not null"` // ADR-0007：已停用，列保留
 	FollowupSeconds     int       `gorm:"column:followup_seconds;not null"`
 	DenyOnTimeout       bool      `gorm:"column:deny_on_timeout;not null"`
 	DenyMessage         string    `gorm:"column:deny_message;size:500;not null"`
@@ -20,15 +21,23 @@ type UserSettings struct {
 	CreatedAt           time.Time `gorm:"column:created_at;not null"`
 }
 
+// 通知节流上限的默认值与取值范围（ADR-0007：每渠道每小时 10 到 200 条，
+// 默认 30）。model.NotificationThrottlePerHour 是同一个默认值。
+const (
+	NotifyHourlyCapMin     = 10
+	NotifyHourlyCapMax     = 200
+	NotifyHourlyCapDefault = NotificationThrottlePerHour
+)
+
 // SettingsPatch 是一次部分设置更新：非 nil 的字段会被写库（api.md 第 10
 // 节 PATCH /settings 的“部分字段”）。取值范围的校验在 services 层做；
 // 仓储只把合法的变更落到列上。
 type SettingsPatch struct {
 	NotifyEmail         *bool
 	NotifyPush          *bool
+	NotifyHourlyCap     *int
 	GraceSeconds        *int
 	WaitSeconds         *int
-	PresenceSeconds     *int
 	FollowupSeconds     *int
 	DenyOnTimeout       *bool
 	DenyMessage         *string
@@ -40,9 +49,8 @@ type SettingsPatch struct {
 // 与空 patch 的状态转换同一态度。
 func (p SettingsPatch) IsEmpty() bool {
 	return p.NotifyEmail == nil && p.NotifyPush == nil &&
-		p.GraceSeconds == nil && p.WaitSeconds == nil &&
-		p.PresenceSeconds == nil && p.FollowupSeconds == nil &&
-		p.DenyOnTimeout == nil && p.DenyMessage == nil &&
+		p.NotifyHourlyCap == nil && p.GraceSeconds == nil && p.WaitSeconds == nil &&
+		p.FollowupSeconds == nil && p.DenyOnTimeout == nil && p.DenyMessage == nil &&
 		p.InstructionTTLHours == nil && p.Locale == nil
 }
 
@@ -57,9 +65,9 @@ func (p SettingsPatch) ChangedFields() []string {
 	}
 	pair(p.NotifyEmail != nil, "notify_email")
 	pair(p.NotifyPush != nil, "notify_push")
+	pair(p.NotifyHourlyCap != nil, "notify_hourly_cap")
 	pair(p.GraceSeconds != nil, "grace_seconds")
 	pair(p.WaitSeconds != nil, "wait_seconds")
-	pair(p.PresenceSeconds != nil, "presence_seconds")
 	pair(p.FollowupSeconds != nil, "followup_seconds")
 	pair(p.DenyOnTimeout != nil, "deny_on_timeout")
 	pair(p.DenyMessage != nil, "deny_message")

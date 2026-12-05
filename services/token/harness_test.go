@@ -87,7 +87,8 @@ func (h *harness) seedUser(t *testing.T, email, role, status string, quota *int)
 	}
 	require.NoError(t, h.Users.CreateUser(context.Background(), u))
 	require.NoError(t, h.Users.CreateSettings(context.Background(), &model.UserSettings{
-		UserID: u.ID, GraceSeconds: 15, WaitSeconds: 300, PresenceSeconds: 300,
+		UserID: u.ID, NotifyHourlyCap: model.NotifyHourlyCapDefault,
+		GraceSeconds: 15, WaitSeconds: 300, PresenceSeconds: 300,
 		FollowupSeconds: 60, InstructionTTLHours: 72, Locale: "zh-CN",
 		UpdatedAt: now, CreatedAt: now,
 	}))
@@ -120,7 +121,7 @@ func ctxIP() context.Context {
 // mustCreate 走真实业务路径创建一条 Token，返回明文与记录。
 func (h *harness) mustCreate(t *testing.T, userID, name string) (string, model.APIToken) {
 	t.Helper()
-	issued, err := h.Svc.Create(ctxIP(), userID, name)
+	issued, err := h.Svc.Create(ctxIP(), userID, servicestoken.CreateInput{Name: name})
 	require.NoError(t, err)
 	return issued.Plaintext, issued.Token
 }

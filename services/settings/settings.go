@@ -65,10 +65,13 @@ func (s *Service) Get(ctx context.Context, userID string) (*model.UserSettings, 
 
 // UpdateInput 是部分更新：非 nil 字段生效（api.md 第 10 节 PATCH /settings）。
 type UpdateInput struct {
-	NotifyEmail         *bool
-	NotifyPush          *bool
-	GraceSeconds        *int
-	WaitSeconds         *int
+	NotifyEmail     *bool
+	NotifyPush      *bool
+	NotifyHourlyCap *int
+	GraceSeconds    *int
+	WaitSeconds     *int
+	// PresenceSeconds 已随 ADR-0007 移除：传入任何值都按 validation_failed
+	// 拒绝，而不是静默忽略（前端旧版本仍可能提交它）。
 	PresenceSeconds     *int
 	FollowupSeconds     *int
 	DenyOnTimeout       *bool
@@ -81,7 +84,6 @@ type UpdateInput struct {
 const (
 	graceMin, graceMax                   = 0, 120
 	waitMin, waitMax                     = 10, 540
-	presenceMin, presenceMax             = 0, 3600
 	followupMin, followupMax             = 0, 300
 	instructionTTLMin, instructionTTLMax = 1, 720
 	denyMessageMaxChars                  = 500
@@ -122,11 +124,15 @@ func buildPatch(in UpdateInput) (model.SettingsPatch, []model.FieldIssue) {
 		}
 		*dst = v
 	}
+	rangeCheck(in.NotifyHourlyCap, model.NotifyHourlyCapMin, model.NotifyHourlyCapMax, "notify_hourly_cap", &patch.NotifyHourlyCap)
 	rangeCheck(in.GraceSeconds, graceMin, graceMax, "grace_seconds", &patch.GraceSeconds)
 	rangeCheck(in.WaitSeconds, waitMin, waitMax, "wait_seconds", &patch.WaitSeconds)
-	rangeCheck(in.PresenceSeconds, presenceMin, presenceMax, "presence_seconds", &patch.PresenceSeconds)
 	rangeCheck(in.FollowupSeconds, followupMin, followupMax, "followup_seconds", &patch.FollowupSeconds)
 	rangeCheck(in.InstructionTTLHours, instructionTTLMin, instructionTTLMax, "instruction_ttl_hours", &patch.InstructionTTLHours)
+	// ADR-0007：presence_seconds 已移除，传入即报字段错误。
+	if in.PresenceSeconds != nil {
+		issues = append(issues, model.FieldIssue{Field: "presence_seconds", Rule: "removed"})
+	}
 	if in.DenyMessage != nil {
 		if len([]rune(*in.DenyMessage)) > denyMessageMaxChars {
 			issues = append(issues, model.FieldIssue{Field: "deny_message", Rule: "max"})

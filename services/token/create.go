@@ -17,12 +17,25 @@ var errNotFound = errors.New("api token not found")
 // errQuotaExceeded 表示有效 Token 数已达上限，按 409 conflict 回应。
 var errQuotaExceeded = errors.New("api token quota exceeded")
 
-// Create 为属主创建一条 API Token：名称先过入口规则，有效数量守卫与
-// 落库、审计在同一个事务里完成。明文只在返回值里出现这一次，服务端
+// CreateInput 是创建一条 Token 的输入：名称必填，值守策略可选。
+// WatchMode 缺省 false；EventPolicy 缺省全部接入；StopHoldSeconds 缺省 60。
+type CreateInput struct {
+	Name            string
+	WatchMode       *bool
+	EventPolicy     map[string]bool
+	StopHoldSeconds *int
+}
+
+// Create 为属主创建一条 API Token：名称与值守策略先过入口规则，有效数量
+// 守卫与落库、审计在同一个事务里完成。明文只在返回值里出现这一次，服务端
 // 只存 secret 的散列（api.md 第 6 节）。客户地址从 context 取
 // （pkg/contextx），进审计记录。
-func (s *Service) Create(ctx context.Context, userID, name string) (model.IssuedAPIToken, error) {
-	if issues := model.ValidateAPITokenName(name); len(issues) > 0 {
+func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (model.IssuedAPIToken, error) {
+	if issues := model.ValidateAPITokenName(in.Name); len(issues) > 0 {
+		return model.IssuedAPIToken{}, services.ValidationError(issues)
+	}
+	watchMode, policyJSON, holdSeconds, issues := resolveCreatePolicy(in)
+	if len(issues) > 0 {
 		return model.IssuedAPIToken{}, services.ValidationError(issues)
 	}
 	var issued model.IssuedAPIToken
@@ -46,18 +59,26 @@ func (s *Service) Create(ctx context.Context, userID, name string) (model.Issued
 			return err
 		}
 		tok := &model.APIToken{
-			ID:         newID(),
-			UserID:     userID,
-			Name:       name,
-			PublicID:   publicID,
-			SecretHash: secretHash,
-			Purpose:    model.APITokenPurposeHooks,
-			CreatedAt:  now,
+			ID:              newID(),
+			UserID:          userID,
+			Name:            in.Name,
+			PublicID:        publicID,
+			SecretHash:      secretHash,
+			Purpose:         model.APITokenPurposeHooks,
+			WatchMode:       watchMode,
+			EventPolicy:     policyJSON,
+			StopHoldSeconds: holdSeconds,
+			CreatedAt:       now,
 		}
 		if err := s.tokens.CreateAPIToken(ctx, tok); err != nil {
 			return err
 		}
-		meta := map[string]any{"name": name, "purpose": tok.Purpose}
+		meta := map[string]any{
+			"name":              in.Name,
+			"purpose":           tok.Purpose,
+			"watch_mode":        tok.WatchMode,
+			"stop_hold_seconds": tok.StopHoldSeconds,
+		}
 		if err := s.audit.Record(ctx, s.newAuditEntry(ctx, userID, model.AuditTokenCreated, tok.ID, meta)); err != nil {
 			return err
 		}

@@ -37,17 +37,17 @@ type noticeHandlers struct {
 // list 处理 GET /notices?page&limit（api.md 第 7 节）：新的在前，正文
 // （已解密）随条目返回。
 //
-// @Summary     提醒列表
-// @Description 分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、created_at。body 是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）。
-// @Tags        通知
-// @Produce     json
-// @Security    BearerAuth
-// @Param       page  query    int false "页码，默认 1"
-// @Param       limit query    int false "每页条数，默认 20，最大 100"
-// @Success     200   {object} http.NoticesListDoc
-// @Failure     401   {object} httpx.Envelope "unauthorized"
-// @Failure     403   {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
-// @Router      /api/v1/notices [get]
+//	@Summary		提醒列表
+//	@Description	分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、created_at。body 是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）。
+//	@Tags			通知
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			page	query		int	false	"页码，默认 1"
+//	@Param			limit	query		int	false	"每页条数，默认 20，最大 100"
+//	@Success		200		{object}	http.NoticesListDoc
+//	@Failure		401		{object}	httpx.Envelope	"unauthorized"
+//	@Failure		403		{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
+//	@Router			/api/v1/notices [get]
 func (h *noticeHandlers) list(c *gin.Context) {
 	userID := userIDOf(c)
 	page, limit, ok := pageParams(c)
@@ -71,16 +71,16 @@ func (h *noticeHandlers) list(c *gin.Context) {
 // markRead 处理 POST /notices/{id}/read（api.md 第 7 节）：204，幂等——
 // 已经读过的再标一次仍 204；未知或非属主 404。
 //
-// @Summary     标记已读
-// @Description 标记属主的一条提醒已读，204。幂等：已读过的再标一次仍 204。目标不存在或不属于当前用户按 404（api.md 第 1 节）。
-// @Tags        通知
-// @Security    BearerAuth
-// @Param       id  path     string true "提醒 ID"
-// @Success     204 {object} httpx.Envelope
-// @Failure     401 {object} httpx.Envelope "unauthorized"
-// @Failure     403 {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
-// @Failure     404 {object} httpx.Envelope "not_found：提醒不存在，或不属于当前用户"
-// @Router      /api/v1/notices/{id}/read [post]
+//	@Summary		标记已读
+//	@Description	标记属主的一条提醒已读，204。幂等：已读过的再标一次仍 204。目标不存在或不属于当前用户按 404（api.md 第 1 节）。
+//	@Tags			通知
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"提醒 ID"
+//	@Success		204	{object}	httpx.Envelope
+//	@Failure		401	{object}	httpx.Envelope	"unauthorized"
+//	@Failure		403	{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
+//	@Failure		404	{object}	httpx.Envelope	"not_found：提醒不存在，或不属于当前用户"
+//	@Router			/api/v1/notices/{id}/read [post]
 func (h *noticeHandlers) markRead(c *gin.Context) {
 	_, err := h.notices.MarkRead(c.Request.Context(), userIDOf(c), c.Param("id"))
 	if err != nil {

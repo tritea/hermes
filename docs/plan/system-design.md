@@ -23,6 +23,9 @@
 | `public_id` | 唯一。Token 明文中间那一段，用于查找 |
 | `secret_hash` | secret 的 SHA-256 |
 | `purpose` | `hooks`，为以后的其它用途预留 |
+| `watch_mode` | 值守开关，默认 `false`（ADR-0007） |
+| `event_policy` | 逐事件接入开关，JSON 文本（事件路径键到 bool），缺省键视为接入 |
+| `stop_hold_seconds` | 值守开启时一轮工作结束最多挂起的秒数，默认 60，范围 15 到 600 |
 | `last_used_at`、`last_used_ip` | 最近使用情况 |
 | `revoked_at`、`expires_at` | 吊销时间，过期时间（可空） |
 Token 明文形态是 `hermes_<public_id>_<secret>`：`public_id` 有 12 个 base64url 字符，`secret` 有 40 个。校验时按 `public_id` 查到记录，再比较 `secret` 的散列。
@@ -66,7 +69,7 @@ Token 明文形态是 `hermes_<public_id>_<secret>`：`public_id` 有 12 个 bas
 ### 1.3 通知、审计与设置
 **notification_outbox**：`user_id`、`channel`（`email`、`push`）、`kind`、`ref_type`、`ref_id`、`not_before`、`status`（`pending`、`sent`、`failed`、`cancelled`）、`attempts`、`last_error`、`sent_at`。
 **push_subscriptions**：`user_id`、`endpoint`（唯一）、`p256dh`、`auth`、`last_success_at`、`disabled_at`。
-**user_settings**（`user_id` 为主键）：`notify_email`、`notify_push`、`grace_seconds`、`wait_seconds`、`presence_seconds`、`followup_seconds`、`deny_on_timeout`、`deny_message`、`instruction_ttl_hours`、`locale`、`updated_at`。
+**user_settings**（`user_id` 为主键）：`notify_email`、`notify_push`、`notify_hourly_cap`、`grace_seconds`、`wait_seconds`、`presence_seconds`、`followup_seconds`、`deny_on_timeout`、`deny_message`、`instruction_ttl_hours`、`locale`、`updated_at`。`presence_seconds` 已停止使用（ADR-0007），列保留。
 **audit_log**：`user_id`（操作者，系统动作为空）、`ip`、`action`、`target_type`、`target_id`、`meta`（JSON）、`created_at`。
 **system_settings**：`key`（主键）、`value`（JSON）、`updated_at`、`updated_by`。v1 只有 `registration_mode` 一项。
 ### 1.4 保留期
@@ -212,7 +215,7 @@ queued ──▶ delivered   被某次事件带走
 |---|---|---|
 | 通知延迟 `grace_seconds` | 15 | 0 到 120 |
 | 等待窗口 `wait_seconds` | 300 | 10 到 540 |
-| 在电脑前 `presence_seconds` | 300 | 0 到 3600 |
+| 在电脑前 `presence_seconds` | 已移除（ADR-0007） | — |
 | 追问窗口 `followup_seconds` | 60 | 0 到 300 |
 | 指令有效期 | 72 小时 | 1 到 720 小时 |
 | 同时挂起的调用 | 每个 Token 10、每个用户 30、全局 2000 | 管理员可以下调单个用户的额度 |
@@ -226,8 +229,8 @@ queued ──▶ delivered   被某次事件带走
 | 登录失败 | 15 分钟内 5 次后开始延迟，每次翻倍，最长 15 分钟 | 按用户与地址分别计数 |
 | 长轮询 | 最长 25 秒，每个用户同时 3 个 | |
 | 每个用户的 API Token | 20 个 | |
-| 通知节流 | 每个渠道每小时 30 条 | |
-前五项用户可以在设置里调整。
+| 通知节流 `notify_hourly_cap` | 每个渠道每小时 30 条 | 10 到 200 |
+`grace_seconds`、`wait_seconds`、`followup_seconds`、`instruction_ttl_hours` 与 `notify_hourly_cap` 用户可以在设置里调整。
 ## 7. 前端设计
 **技术。** Vue 3、Vite、TypeScript、Pinia、vue-router、Vant 4、vue-i18n。样式用 SCSS tokens。`vite-plugin-pwa` 把构建产物处理成可安装的应用。
 **页面。**

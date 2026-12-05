@@ -43,14 +43,14 @@ func (s *Store) UpdateSettings(ctx context.Context, userID string, patch model.S
 	if patch.NotifyPush != nil {
 		fields["notify_push"] = *patch.NotifyPush
 	}
+	if patch.NotifyHourlyCap != nil {
+		fields["notify_hourly_cap"] = *patch.NotifyHourlyCap
+	}
 	if patch.GraceSeconds != nil {
 		fields["grace_seconds"] = *patch.GraceSeconds
 	}
 	if patch.WaitSeconds != nil {
 		fields["wait_seconds"] = *patch.WaitSeconds
-	}
-	if patch.PresenceSeconds != nil {
-		fields["presence_seconds"] = *patch.PresenceSeconds
 	}
 	if patch.FollowupSeconds != nil {
 		fields["followup_seconds"] = *patch.FollowupSeconds

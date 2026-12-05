@@ -35,12 +35,13 @@ type UserPayload struct {
 }
 
 // SettingsPayload 是 settings 的形态（api.md 第 5、10 节）。
+// presence_seconds 已随 ADR-0007 移除，不再返回。
 type SettingsPayload struct {
 	NotifyEmail         bool   `json:"notify_email"`
 	NotifyPush          bool   `json:"notify_push"`
+	NotifyHourlyCap     int    `json:"notify_hourly_cap" example:"30"`
 	GraceSeconds        int    `json:"grace_seconds" example:"15"`
 	WaitSeconds         int    `json:"wait_seconds" example:"300"`
-	PresenceSeconds     int    `json:"presence_seconds" example:"300"`
 	FollowupSeconds     int    `json:"followup_seconds" example:"60"`
 	DenyOnTimeout       bool   `json:"deny_on_timeout"`
 	DenyMessage         string `json:"deny_message"`
@@ -67,14 +68,18 @@ type CreateTokenResponse struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// APITokenItem 是 Token 列表里的一条：永远没有明文（api.md 第 6 节）。
+// APITokenItem 是 Token 列表与策略更新回应里的一条：永远没有明文
+// （api.md 第 6 节）。event_policy 总是补齐四个事件键，缺省视为接入。
 type APITokenItem struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	PublicID   string     `json:"public_id" example:"EUqV5NZ2Zy3T"`
-	CreatedAt  time.Time  `json:"created_at"`
-	LastUsedAt *time.Time `json:"last_used_at"`
-	RevokedAt  *time.Time `json:"revoked_at"`
+	ID              string          `json:"id"`
+	Name            string          `json:"name"`
+	PublicID        string          `json:"public_id" example:"EUqV5NZ2Zy3T"`
+	WatchMode       bool            `json:"watch_mode"`
+	EventPolicy     map[string]bool `json:"event_policy"`
+	StopHoldSeconds int             `json:"stop_hold_seconds" example:"60"`
+	CreatedAt       time.Time       `json:"created_at"`
+	LastUsedAt      *time.Time      `json:"last_used_at"`
+	RevokedAt       *time.Time      `json:"revoked_at"`
 }
 
 // HealthResponse 是健康探针的响应：不带包络，路径不带 /api/v1 前缀
@@ -127,9 +132,21 @@ type ChangePasswordRequest struct {
 	NewPassword     string `json:"new_password"`
 }
 
-// CreateTokenRequest 是创建 API Token 的请求体：名称 1 到 64 个字符。
+// CreateTokenRequest 是创建 API Token 的请求体：名称 1 到 64 个字符；
+// 值守策略可选，缺省 watch_mode=false、全部事件接入、挂起 60 秒。
 type CreateTokenRequest struct {
-	Name string `json:"name"`
+	Name            string          `json:"name"`
+	WatchMode       *bool           `json:"watch_mode"`
+	EventPolicy     map[string]bool `json:"event_policy"`
+	StopHoldSeconds *int            `json:"stop_hold_seconds" example:"60"`
+}
+
+// UpdateTokenPolicyRequest 是 PATCH /tokens/{id} 的请求体：非 nil 字段生效，
+// 至少给出一个。event_policy 是整张接入映射的替换值，缺省键视为接入。
+type UpdateTokenPolicyRequest struct {
+	WatchMode       *bool           `json:"watch_mode"`
+	EventPolicy     map[string]bool `json:"event_policy"`
+	StopHoldSeconds *int            `json:"stop_hold_seconds" example:"60"`
 }
 
 // EmptyResponse 是恒定回应 {}（api.md 第 5 节：注册、重发验证码、
@@ -264,9 +281,9 @@ type NoticeSummaryDoc struct {
 type PatchSettingsRequest struct {
 	NotifyEmail         *bool   `json:"notify_email"`
 	NotifyPush          *bool   `json:"notify_push"`
+	NotifyHourlyCap     *int    `json:"notify_hourly_cap" example:"30"`
 	GraceSeconds        *int    `json:"grace_seconds" example:"15"`
 	WaitSeconds         *int    `json:"wait_seconds" example:"300"`
-	PresenceSeconds     *int    `json:"presence_seconds" example:"300"`
 	FollowupSeconds     *int    `json:"followup_seconds" example:"60"`
 	DenyOnTimeout       *bool   `json:"deny_on_timeout"`
 	DenyMessage         *string `json:"deny_message"`

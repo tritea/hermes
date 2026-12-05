@@ -50,8 +50,20 @@ func runTokenFlowSuite(t *testing.T) {
 	assert.NotEqual(t, created.Token, item["public_id"], "public_id 不是明文")
 	assert.Nil(t, item["last_used_at"], "刚创建没有使用记录")
 	assert.Nil(t, item["revoked_at"])
+	// 值守策略默认值：关闭、全部事件接入、挂起 60 秒。
+	assert.Equal(t, false, item["watch_mode"])
+	assert.Equal(t, float64(60), item["stop_hold_seconds"])
+	policy, ok := item["event_policy"].(map[string]any)
+	require.True(t, ok, "event_policy 是对象: %T", item["event_policy"])
+	assert.Equal(t, map[string]any{
+		"permission-request": true,
+		"stop":               true,
+		"user-prompt-submit": true,
+		"session-end":        true,
+	}, policy)
 	for key := range item {
-		assert.Contains(t, []string{"id", "name", "public_id", "created_at", "last_used_at", "revoked_at"}, key,
+		assert.Contains(t, []string{"id", "name", "public_id", "created_at", "last_used_at", "revoked_at",
+			"watch_mode", "event_policy", "stop_hold_seconds"}, key,
 			"列表条目只有声明的字段，永远没有明文")
 	}
 
@@ -60,6 +72,7 @@ func runTokenFlowSuite(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	var cfg struct {
 		PublicURL string `json:"public_url"`
+		Note      string `json:"note"`
 		Events    []struct {
 			Key      string `json:"key"`
 			Label    string `json:"label"`
@@ -81,6 +94,7 @@ func runTokenFlowSuite(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(env.Data, &cfg))
 	assert.Equal(t, "https://hermes.test", cfg.PublicURL)
+	assert.NotEmpty(t, cfg.Note, "未指定 token_id 时带说明")
 	require.Len(t, cfg.Events, 4)
 	var cfgKeys []string
 	for _, ev := range cfg.Events {
@@ -150,6 +164,7 @@ func TestTokens_APITokenIsForbidden(t *testing.T) {
 		{http.MethodGet, "/api/v1/tokens"},
 		{http.MethodPost, "/api/v1/tokens"},
 		{http.MethodGet, "/api/v1/tokens/hook-config"},
+		{http.MethodPatch, "/api/v1/tokens/whatever"},
 		{http.MethodDelete, "/api/v1/tokens/whatever"},
 	} {
 		status, env := k.DoJSON(tc.method, tc.path, plain, nil)
@@ -222,4 +237,138 @@ func TestTokens_QuotaGuardAtTwenty(t *testing.T) {
 	require.Equal(t, http.StatusConflict, status)
 	require.NotNil(t, env.Error)
 	assert.Equal(t, "conflict", env.Error.Code)
+}
+
+// tokenIDByName 从属主的 Token 列表里取指定名称的 ID。
+func tokenIDByName(t *testing.T, k *testkit.Kit, access, name string) string {
+	t.Helper()
+	status, env := k.DoJSON(http.MethodGet, "/api/v1/tokens", access, nil)
+	require.Equal(t, http.StatusOK, status)
+	var items []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &items))
+	for _, it := range items {
+		if it.Name == name {
+			return it.ID
+		}
+	}
+	t.Fatalf("Token %q 不在列表里", name)
+	return ""
+}
+
+// TestTokens_UpdatePolicy 部分更新值守策略并断言列表与 hook-config 的联动：
+// 未接入的事件不出现在模板里，值守开启时 Stop 超时按挂起时长计算。
+func TestTokens_UpdatePolicy(t *testing.T) {
+	k := testkit.New(t)
+	access := k.NewUser("policy-owner@example.com", "password-123")
+	k.CreateAPIToken("值守机")
+	id := tokenIDByName(t, k, access, "值守机")
+
+	status, env := k.DoJSON(http.MethodPatch, "/api/v1/tokens/"+id, access, map[string]any{
+		"watch_mode":        true,
+		"event_policy":      map[string]bool{"session-end": false},
+		"stop_hold_seconds": 120,
+	})
+	require.Equal(t, http.StatusOK, status, "%+v", env.Error)
+	var updated struct {
+		ID              string          `json:"id"`
+		WatchMode       bool            `json:"watch_mode"`
+		EventPolicy     map[string]bool `json:"event_policy"`
+		StopHoldSeconds int             `json:"stop_hold_seconds"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &updated))
+	assert.Equal(t, id, updated.ID)
+	assert.True(t, updated.WatchMode)
+	assert.Equal(t, 120, updated.StopHoldSeconds)
+	// 缺省键视为接入：四个键都在，只有显式关闭的 session-end 为 false。
+	assert.Equal(t, map[string]bool{
+		"permission-request": true,
+		"stop":               true,
+		"user-prompt-submit": true,
+		"session-end":        false,
+	}, updated.EventPolicy)
+
+	// 列表里持久化的是同一份策略。
+	status, env = k.DoJSON(http.MethodGet, "/api/v1/tokens", access, nil)
+	require.Equal(t, http.StatusOK, status)
+	var items []map[string]any
+	require.NoError(t, json.Unmarshal(env.Data, &items))
+	require.Len(t, items, 1)
+	assert.Equal(t, true, items[0]["watch_mode"])
+	assert.Equal(t, float64(120), items[0]["stop_hold_seconds"])
+
+	// hook-config 指定 token_id：只含接入的事件；Stop 超时 = 挂起 120 + 30。
+	status, env = k.DoJSON(http.MethodGet, "/api/v1/tokens/hook-config?token_id="+id, access, nil)
+	require.Equal(t, http.StatusOK, status, "%+v", env.Error)
+	var cfg struct {
+		Note   string `json:"note"`
+		Events []struct {
+			Key string `json:"key"`
+		} `json:"events"`
+		Hooks    map[string][]struct{} `json:"hooks"`
+		Timeouts map[string]int        `json:"timeouts"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &cfg))
+	assert.Empty(t, cfg.Note, "指定 token_id 时不带说明")
+	var keys []string
+	for _, ev := range cfg.Events {
+		keys = append(keys, ev.Key)
+	}
+	assert.ElementsMatch(t, []string{"permission-request", "stop", "user-prompt-submit"}, keys)
+	_, hasSessionEnd := cfg.Hooks["SessionEnd"]
+	assert.False(t, hasSessionEnd, "未接入的事件不出现在模板里")
+	assert.NotContains(t, cfg.Timeouts, "session-end")
+	assert.Equal(t, 150, cfg.Timeouts["stop"], "值守挂起 120 + 30")
+	assert.Equal(t, 330, cfg.Timeouts["permission-request"])
+}
+
+// TestTokens_UpdatePolicyValidation 是 PATCH 的校验矩阵：范围、未知事件键、
+// 空 patch、非属主 404、hermes_ 凭证 403。
+func TestTokens_UpdatePolicyValidation(t *testing.T) {
+	k := testkit.New(t)
+	owner := k.NewUser("policy-validation@example.com", "password-123")
+	plain := k.CreateAPIToken("校验机")
+	id := tokenIDByName(t, k, owner, "校验机")
+
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"duration below min", map[string]any{"stop_hold_seconds": 14}},
+		{"duration above max", map[string]any{"stop_hold_seconds": 601}},
+		{"unknown event key", map[string]any{"event_policy": map[string]bool{"pretooluse": true}}},
+		{"empty patch", map[string]any{}},
+	} {
+		status, env := k.DoJSON(http.MethodPatch, "/api/v1/tokens/"+id, owner, tc.body)
+		require.Equal(t, http.StatusBadRequest, status, tc.name)
+		require.NotNil(t, env.Error, tc.name)
+		assert.Equal(t, "validation_failed", env.Error.Code, tc.name)
+	}
+
+	// 边界值合法。
+	for _, hold := range []int{15, 600} {
+		status, env := k.DoJSON(http.MethodPatch, "/api/v1/tokens/"+id, owner,
+			map[string]any{"stop_hold_seconds": hold})
+		require.Equal(t, http.StatusOK, status, "边界 %d: %+v", hold, env.Error)
+	}
+
+	// 非属主：404，不泄露存在性。
+	intruder := k.NewUser("policy-intruder@example.com", "password-123")
+	status, env := k.DoJSON(http.MethodPatch, "/api/v1/tokens/"+id, intruder,
+		map[string]any{"watch_mode": true})
+	require.Equal(t, http.StatusNotFound, status)
+	assert.Equal(t, "not_found", env.Error.Code)
+
+	// hermes_ 凭证：403。
+	status, env = k.DoJSON(http.MethodPatch, "/api/v1/tokens/"+id, plain,
+		map[string]any{"watch_mode": true})
+	require.Equal(t, http.StatusForbidden, status)
+	assert.Equal(t, "forbidden", env.Error.Code)
+
+	// hook-config 传别人的 token_id 同样 404。
+	status, env = k.DoJSON(http.MethodGet, "/api/v1/tokens/hook-config?token_id="+id, intruder, nil)
+	require.Equal(t, http.StatusNotFound, status)
+	assert.Equal(t, "not_found", env.Error.Code)
 }

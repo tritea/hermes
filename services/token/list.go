@@ -16,13 +16,17 @@ func (s *Service) List(ctx context.Context, userID string) ([]model.APITokenSumm
 	}
 	out := make([]model.APITokenSummary, 0, len(rows))
 	for _, row := range rows {
+		policy := row.Policy()
 		out = append(out, model.APITokenSummary{
-			ID:         row.ID,
-			Name:       row.Name,
-			PublicID:   row.PublicID,
-			CreatedAt:  row.CreatedAt,
-			LastUsedAt: row.LastUsedAt,
-			RevokedAt:  row.RevokedAt,
+			ID:              row.ID,
+			Name:            row.Name,
+			PublicID:        row.PublicID,
+			WatchMode:       policy.WatchMode,
+			EventPolicy:     policy.EventPolicy,
+			StopHoldSeconds: policy.StopHoldSeconds,
+			CreatedAt:       row.CreatedAt,
+			LastUsedAt:      row.LastUsedAt,
+			RevokedAt:       row.RevokedAt,
 		})
 	}
 	return out, nil

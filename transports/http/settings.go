@@ -27,15 +27,15 @@ type settingsHandlers struct {
 
 // get 处理 GET /settings（api.md 第 10 节）。
 //
-// @Summary     用户设置
-// @Description 返回当前用户的设置：通知渠道开关（notify_email、notify_push）与等待参数（grace_seconds、wait_seconds、presence_seconds、followup_seconds、instruction_ttl_hours）、超时拒绝、语言（api.md 第 10 节）。
-// @Tags        设置
-// @Produce     json
-// @Security    BearerAuth
-// @Success     200 {object} httpx.Envelope{data=http.SettingsPayload}
-// @Failure     401 {object} httpx.Envelope "unauthorized"
-// @Failure     403 {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
-// @Router      /api/v1/settings [get]
+//	@Summary		用户设置
+//	@Description	返回当前用户的设置：通知渠道开关（notify_email、notify_push）与每渠道每小时通知上限（notify_hourly_cap）、等待参数（grace_seconds、wait_seconds、followup_seconds、instruction_ttl_hours）、超时拒绝、语言（api.md 第 10 节）。presence_seconds 已随 ADR-0007 移除，不再返回。
+//	@Tags			设置
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	httpx.Envelope{data=http.SettingsPayload}
+//	@Failure		401	{object}	httpx.Envelope	"unauthorized"
+//	@Failure		403	{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
+//	@Router			/api/v1/settings [get]
 func (h *settingsHandlers) get(c *gin.Context) {
 	row, err := h.settings.Get(c.Request.Context(), userIDOf(c))
 	if err != nil {
@@ -49,10 +49,12 @@ func (h *settingsHandlers) get(c *gin.Context) {
 // （api.md 第 10 节“设置的部分字段”）。绑定层不设 required；范围校验在
 // 服务层，把全部非法字段一次报全。
 type patchSettingsReq struct {
-	NotifyEmail         *bool   `json:"notify_email"`
-	NotifyPush          *bool   `json:"notify_push"`
-	GraceSeconds        *int    `json:"grace_seconds"`
-	WaitSeconds         *int    `json:"wait_seconds"`
+	NotifyEmail     *bool `json:"notify_email"`
+	NotifyPush      *bool `json:"notify_push"`
+	NotifyHourlyCap *int  `json:"notify_hourly_cap"`
+	GraceSeconds    *int  `json:"grace_seconds"`
+	WaitSeconds     *int  `json:"wait_seconds"`
+	// PresenceSeconds 已移除：保留字段只为识别旧客户端并回 400。
 	PresenceSeconds     *int    `json:"presence_seconds"`
 	FollowupSeconds     *int    `json:"followup_seconds"`
 	DenyOnTimeout       *bool   `json:"deny_on_timeout"`
@@ -63,18 +65,18 @@ type patchSettingsReq struct {
 
 // patch 处理 PATCH /settings：返回更新后的设置。
 //
-// @Summary     更新用户设置
-// @Description 部分更新当前用户的设置，返回更新后的完整设置。逐项校验取值范围：grace_seconds 0-120、wait_seconds 10-540、presence_seconds 0-3600、followup_seconds 0-300、instruction_ttl_hours 1-720、deny_message 最多 500 字符、locale zh-CN 或 en-US（system-design 第 6 节）。非法值 400 validation_failed，details 列出字段。
-// @Tags        设置
-// @Accept      json
-// @Produce     json
-// @Security    BearerAuth
-// @Param       body body     http.PatchSettingsRequest true "要更新的字段，至少一个"
-// @Success     200  {object} httpx.Envelope{data=http.SettingsPayload}
-// @Failure     400  {object} httpx.Envelope "validation_failed：取值超出范围或没有任何字段"
-// @Failure     401  {object} httpx.Envelope "unauthorized"
-// @Failure     403  {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
-// @Router      /api/v1/settings [patch]
+//	@Summary		更新用户设置
+//	@Description	部分更新当前用户的设置，返回更新后的完整设置。逐项校验取值范围：notify_hourly_cap 10-200、grace_seconds 0-120、wait_seconds 10-540、followup_seconds 0-300、instruction_ttl_hours 1-720、deny_message 最多 500 字符、locale zh-CN 或 en-US（system-design 第 6 节）。presence_seconds 已随 ADR-0007 移除，传入即返回 400 validation_failed。非法值 400 validation_failed，details 列出字段。
+//	@Tags			设置
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			body	body		http.PatchSettingsRequest	true	"要更新的字段，至少一个"
+//	@Success		200		{object}	httpx.Envelope{data=http.SettingsPayload}
+//	@Failure		400		{object}	httpx.Envelope	"validation_failed：取值超出范围或没有任何字段"
+//	@Failure		401		{object}	httpx.Envelope	"unauthorized"
+//	@Failure		403		{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
+//	@Router			/api/v1/settings [patch]
 func (h *settingsHandlers) patch(c *gin.Context) {
 	var req patchSettingsReq
 	if !bindJSON(c, &req) {
@@ -83,6 +85,7 @@ func (h *settingsHandlers) patch(c *gin.Context) {
 	row, err := h.settings.Update(c.Request.Context(), userIDOf(c), servicessettings.UpdateInput{
 		NotifyEmail:         req.NotifyEmail,
 		NotifyPush:          req.NotifyPush,
+		NotifyHourlyCap:     req.NotifyHourlyCap,
 		GraceSeconds:        req.GraceSeconds,
 		WaitSeconds:         req.WaitSeconds,
 		PresenceSeconds:     req.PresenceSeconds,
