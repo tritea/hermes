@@ -8,3 +8,6 @@
 # 前端构建产物嵌入二进制；保留 .gitkeep 让 embed 在未构建时也能编译
 web/dist/*
 !web/dist/.gitkeep
+
+# 本机运行时配置：含真实密钥，绝不提交（样例是 etc/*.example）
+etc/config.yaml
