@@ -28,14 +28,22 @@ export function pushSupported(): boolean {
 export type PushEnrollState = 'enabled' | 'unavailable' | 'unsupported'
 
 // enablePush 走完整登记链：SW 注册（sw.js 由 vite-plugin-pwa 产出）→
-// 取 VAPID 公钥（404 = 服务端未配置，降级）→ 订阅 → 交给服务端。
-// 已订阅过的浏览器直接复用既有订阅（pushManager.getSubscription）。
+// 等活动注册 → 取 VAPID 公钥（404 = 服务端未配置，降级）→ 订阅 →
+// 交给服务端。已订阅过的浏览器直接复用既有订阅（pushManager.getSubscription）。
 export async function enablePush(): Promise<PushEnrollState> {
   if (!pushSupported()) return 'unsupported'
-  const registration = await navigator.serviceWorker.register('/sw.js')
+  await navigator.serviceWorker.register('/sw.js')
+  // 首次安装竞态：register() 返回的注册在 sw.js 装完前没有活动 worker，
+  // 此时查询 pushManager 在 Firefox 上直接 AbortError（"Error retrieving
+  // push subscription"，实测）、其它浏览器也可能竞态失败。serviceWorker
+  // .ready 等到同作用域的活动注册再订阅。
+  const registration = await navigator.serviceWorker.ready
   const key = await getVapidKey()
   if (key === null) return 'unavailable'
-  const existing = await registration.pushManager.getSubscription()
+  // 查已有订阅在推送服务不可达时会 AbortError（实测 Firefox headless 与
+  // 弱网环境：服务端连不上就拒绝查询）。查不到已有订阅不阻塞登记：
+  // 按“没有既有订阅”直接订阅。
+  const existing = await registration.pushManager.getSubscription().catch(() => null)
   const sub =
     existing ??
     (await registration.pushManager.subscribe({
@@ -51,11 +59,13 @@ export async function enablePush(): Promise<PushEnrollState> {
 }
 
 // disablePush 撤销订阅：推送服务端退订 + 服务端删除订阅行。两边都尽力
-// 而为：订阅本来就不存在时同样算成功。
+// 而为：订阅本来就不存在时同样算成功。worker 还没活动（刚注册、安装
+// 中）时不会有可用订阅：按空操作返回，不冒 AbortError 的险。
 export async function disablePush(): Promise<void> {
   if (!pushSupported()) return
   const registration = await navigator.serviceWorker.getRegistration('/')
-  const sub = await registration?.pushManager.getSubscription()
+  if (!registration?.active) return
+  const sub = await registration.pushManager.getSubscription()
   if (sub) {
     const endpoint = sub.endpoint
     try {

@@ -62,8 +62,16 @@ type NotificationEnqueuer interface {
 	EnqueueRequestNotification(ctx context.Context, userID, requestID string, notBefore time.Time) error
 }
 
-// Config 是构造参数，全部必填（Log、Notifications 与 Users 允许为 nil：
-// Notifications 为 nil 时不写出站行；Users 为 nil 时不读每用户额度覆盖）。
+// FeedAppender 是用户事件流的写入能力，由 services/userfeed.Service 实现
+// （接口与 notices/instructions 的同名接口一致）。nil 时不写事件流：
+// 长轮询收不到请求事件，收件箱退化为挂载时全量拉取。
+type FeedAppender interface {
+	Append(ctx context.Context, userID string, typ model.UserEventType, refID string, payload map[string]any) (model.UserEvent, error)
+}
+
+// Config 是构造参数，全部必填（Log、Notifications、Feed 与 Users 允许为
+// nil：Notifications 为 nil 时不写出站行；Feed 为 nil 时不写事件流；
+// Users 为 nil 时不读每用户额度覆盖）。
 type Config struct {
 	Clock         clock.Clock
 	Store         RequestStore
@@ -72,6 +80,7 @@ type Config struct {
 	Bus           *realtime.Bus
 	Hooks         config.HooksConfig // 部署默认值与挂起上限
 	Notifications NotificationEnqueuer
+	Feed          FeedAppender
 	Log           *slog.Logger
 }
 
@@ -84,6 +93,7 @@ type Service struct {
 	bus           *realtime.Bus
 	hooks         config.HooksConfig
 	notifications NotificationEnqueuer
+	feed          FeedAppender
 	log           *slog.Logger
 	holds         *holdCeilings
 }
@@ -101,6 +111,7 @@ func New(cfg Config) *Service {
 		bus:           cfg.Bus,
 		hooks:         cfg.Hooks,
 		notifications: cfg.Notifications,
+		feed:          cfg.Feed,
 		log:           cfg.Log,
 		holds: newHoldCeilings(
 			cfg.Hooks.MaxHoldsPerToken, cfg.Hooks.MaxHoldsPerUser, cfg.Hooks.MaxHoldsGlobal),

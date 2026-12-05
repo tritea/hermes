@@ -62,6 +62,9 @@ func (s *Service) ApplyDecision(ctx context.Context, userID, requestID string, i
 		// 另一个决策（或本地先处理）抢先：先到先得（票 07 验收清单第 6 条）。
 		return nil, ErrRequestNotPending
 	}
+	// 用户事件流（api.md 第 9 节）：决策落库后写 request.updated，收件箱
+	// 把卡片收走。失败只进日志（见 events.go）。
+	s.appendRequestEvent(ctx, userID, model.UserEventRequestUpdated, requestID)
 	s.bus.Publish(userID, realtime.Event{Type: realtime.EventRequestUpdated, RefID: requestID})
 	// 回应状态由持有调用的收尾补写（finishHold 在终态上补一次）：发布
 	// 之后它先重读行再补写。这里按 read-after-patch 的次序等它落库——
@@ -116,6 +119,7 @@ func (s *Service) ExpireForLocalActivity(ctx context.Context, userID, sessionID 
 		return
 	}
 	for _, id := range ids {
+		s.appendRequestEvent(ctx, userID, model.UserEventRequestUpdated, id)
 		s.bus.Publish(userID, realtime.Event{Type: realtime.EventRequestUpdated, RefID: id})
 	}
 }
@@ -140,6 +144,7 @@ func (s *Service) ShedForDisabledUser(ctx context.Context, userID string) (int, 
 		return 0, fmt.Errorf("failed to shed holds of user: %w", err)
 	}
 	for _, id := range ids {
+		s.appendRequestEvent(ctx, userID, model.UserEventRequestUpdated, id)
 		s.bus.Publish(userID, realtime.Event{Type: realtime.EventRequestUpdated, RefID: id})
 	}
 	return len(ids), nil

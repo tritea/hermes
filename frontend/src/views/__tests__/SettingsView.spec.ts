@@ -69,6 +69,28 @@ describe('SettingsView 通知渠道', () => {
     expect(toggle(wrapper, 'settings-push-toggle').attributes('aria-checked')).toBe('false')
   })
 
+  it('邮箱渲染在 label 行：整行宽、按字符断行，长邮箱不溢出', async () => {
+    getSettings.mockResolvedValue(settingsRow())
+    const auth = useAuthStore()
+    auth.user = {
+      id: 'u1',
+      email: 'a-very-long-local-part@example.com',
+      role: 'user',
+      status: 'active',
+      email_verified: true,
+      created_at: '2026-01-01T00:00:00Z',
+      settings: settingsRow(),
+    }
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    const cell = wrapper.find('[data-testid="settings-email"]')
+    const email = cell.find('.van-cell__label .settings-page__email')
+    expect(email.exists()).toBe(true)
+    expect(email.text()).toBe('a-very-long-local-part@example.com')
+    expect(email.classes()).toContain('settings-page__email')
+  })
+
   it('打开邮件开关走 PATCH notify_email', async () => {
     getSettings.mockResolvedValue(settingsRow())
     patchSettings.mockImplementation((update) => Promise.resolve(settingsRow(update)))

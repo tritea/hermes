@@ -3,7 +3,7 @@
 // （启动时 GET /auth/me）与实时循环的启停在这里编排；收到 auth.lost
 // （续期失败）时清状态回登录页。Vant 自带文案（对话框按钮等）经
 // ConfigProvider 跟随界面语言。
-import { computed, onBeforeUnmount, onMounted, watchEffect } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import vantZhCN from 'vant/es/locale/lang/zh-CN'
@@ -35,6 +35,18 @@ const tabPaths = ['/', '/sessions', '/tokens', '/settings'] as const
 const showTabbar = computed(() => auth.isAuthed && (tabPaths as readonly string[]).includes(route.path))
 
 let offLost: (() => void) | null = null
+
+// 实时循环跟着登录态走：表单登录成功（isAuthed 翻转）立即启动循环——
+// 此前只有“启动时已有凭证”的 bootstrap 路径会启动，登录进来的会话
+// 没有长轮询，收件箱收不到 request.created/updated，只能靠手动刷新。
+// startRealtime/stopRealtime 都幂等，重复触发无副作用。
+watch(
+  () => auth.isAuthed,
+  (authed) => {
+    if (authed) startRealtime()
+    else stopRealtime()
+  },
+)
 
 onMounted(() => {
   if (hasTokens()) {

@@ -19,10 +19,13 @@ import (
 	"git.podcode.net/podcode/hermes/pkg/database"
 	"git.podcode.net/podcode/hermes/pkg/migrate"
 	"git.podcode.net/podcode/hermes/pkg/realtime"
+	repository "git.podcode.net/podcode/hermes/repository"
 	"git.podcode.net/podcode/hermes/repository/codec"
 	requestrepo "git.podcode.net/podcode/hermes/repository/request"
 	userrepo "git.podcode.net/podcode/hermes/repository/user"
+	userfeedrepo "git.podcode.net/podcode/hermes/repository/userfeed"
 	servicesrequests "git.podcode.net/podcode/hermes/services/requests"
+	servicesuserfeed "git.podcode.net/podcode/hermes/services/userfeed"
 )
 
 // harness 是请求协调用例的宿主：真实仓储 + 假时钟 + 真总线。
@@ -32,6 +35,7 @@ type harness struct {
 	Bus     *realtime.Bus
 	Svc     *servicesrequests.Service
 	Store   *requestrepo.Store
+	Feed    *servicesuserfeed.Service
 	UserID  string
 	TokenID string
 }
@@ -70,12 +74,16 @@ func start(t *testing.T, mutators ...func(*config.Config)) *harness {
 	requestStore, err := requestrepo.NewStore(db, codec.New(keys))
 	require.NoError(t, err)
 	h.Store = requestStore
+	tx := repository.NewTxRunner(db)
+	h.Feed = servicesuserfeed.New(servicesuserfeed.Config{
+		Clock: fake, Tx: tx, Events: userfeedrepo.NewStore(db), Bus: h.Bus})
 	h.Svc = servicesrequests.New(servicesrequests.Config{
 		Clock:    fake,
 		Store:    h.Store,
 		Settings: userrepo.NewStore(db),
 		Bus:      h.Bus,
 		Hooks:    cfg.Hooks,
+		Feed:     h.Feed,
 	})
 	return h
 }
