@@ -14,8 +14,11 @@ export function mountWithApp(component: Component, options: Parameters<typeof mo
     fallbackLocale: 'zh-CN',
     messages: { 'zh-CN': zhCN, 'en-US': enUS },
   })
+  // global 按 key 合并：调用方追加的 components/stubs 不会挤掉内置的
+  // i18n 与 Vant 插件（整个替换会让两者之一缺失）。
+  const { global, ...rest } = options
   return mount(component, {
-    global: { plugins: [i18n, vant] },
-    ...options,
+    ...rest,
+    global: { plugins: [i18n, vant], ...(global ?? {}) },
   })
 }

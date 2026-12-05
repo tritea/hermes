@@ -27,7 +27,10 @@ let registered: { subscription: SubRecord | null } | null = null
 
 function installFakePush(subscription: SubRecord | null): void {
   // pushManager 在真实浏览器里挂在 registration 上：假环境保持同一形态。
+  // active 模拟活动 worker（真实浏览器安装完成后才有，pushManager 查询的
+  // 前提）；ready 与真实浏览器同契约：等注册表里同作用域的活动注册。
   const registration = {
+    active: { scriptURL: '/sw.js' },
     subscription,
     pushManager: {
       getSubscription: vi.fn().mockResolvedValue(subscription),
@@ -49,6 +52,7 @@ function installFakePush(subscription: SubRecord | null): void {
   const registry = {
     register: vi.fn().mockResolvedValue(registration),
     getRegistration: vi.fn().mockResolvedValue(registration),
+    ready: Promise.resolve(registration),
   }
   Object.defineProperty(navigator, 'serviceWorker', { value: registry, configurable: true })
   Object.defineProperty(window, 'PushManager', { value: class {}, configurable: true })
@@ -127,6 +131,42 @@ describe('enablePush', () => {
       keys: { p256dh: 'p256dh-old', auth: 'auth-old' },
     })
   })
+
+  it('首次安装竞态：等 serviceWorker.ready 的活动注册再查询订阅', async () => {
+    // register() 返回的注册可能还没有活动 worker（真实浏览器的首次安装）：
+    // Firefox 上直接查询 pushManager 会 AbortError。登记必须落在 ready
+    // 给出的活动注册上。
+    installFakePush(null)
+    const registry = navigator.serviceWorker as unknown as {
+      register: ReturnType<typeof vi.fn>
+      ready: Promise<unknown>
+    }
+    const installingOnly = {} // 无 pushManager、无 active：安装中的注册
+    registry.register.mockResolvedValue(installingOnly)
+    getVapidKey.mockResolvedValue('pub-key')
+    subscribePush.mockResolvedValue(undefined)
+    expect(await enablePush()).toBe('enabled')
+    expect(subscribePush).toHaveBeenCalledWith({
+      endpoint: 'https://push.example/new',
+      keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
+    })
+  })
+
+  it('查询已有订阅失败（推送服务不可达 AbortError）不阻塞登记', async () => {
+    installFakePush(null)
+    const registry = navigator.serviceWorker as unknown as { ready: Promise<unknown> }
+    const readyReg = (await registry.ready) as {
+      pushManager: { getSubscription: ReturnType<typeof vi.fn> }
+    }
+    readyReg.pushManager.getSubscription.mockRejectedValue(new DOMException('no', 'AbortError'))
+    getVapidKey.mockResolvedValue('pub-key')
+    subscribePush.mockResolvedValue(undefined)
+    expect(await enablePush()).toBe('enabled')
+    expect(subscribePush).toHaveBeenCalledWith({
+      endpoint: 'https://push.example/new',
+      keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
+    })
+  })
 })
 
 describe('disablePush', () => {
@@ -145,6 +185,17 @@ describe('disablePush', () => {
 
   it('没有订阅时是幂等空操作', async () => {
     installFakePush(null)
+    await disablePush()
+    expect(deletePushSubscription).not.toHaveBeenCalled()
+  })
+
+  it('worker 还没活动时不查询订阅（不会 AbortError 失败）', async () => {
+    installFakePush(null)
+    const registry = navigator.serviceWorker as unknown as {
+      getRegistration: ReturnType<typeof vi.fn>
+    }
+    // 安装中的注册没有 active：撤销应当按“本就没有可用订阅”空操作。
+    registry.getRegistration.mockResolvedValue({ installing: {} })
     await disablePush()
     expect(deletePushSubscription).not.toHaveBeenCalled()
   })

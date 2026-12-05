@@ -105,6 +105,9 @@ func (s *Service) AwaitPermission(ctx context.Context, in AwaitInput) (AwaitResu
 			s.log.Warn("failed to enqueue request notification", "request_id", req.ID, "err", err)
 		}
 	}
+	// 用户事件流（api.md 第 9 节）：request.created 让长轮询即时把新卡片
+	// 推给正在看收件箱的用户。写入失败只进日志（见 events.go）。
+	s.appendRequestEvent(ctx, in.UserID, model.UserEventRequestCreated, req.ID)
 	s.bus.Publish(in.UserID, realtime.Event{Type: realtime.EventRequestCreated, RefID: req.ID})
 	return s.await(ctx, req, params, sub)
 }
@@ -230,7 +233,7 @@ func (s *Service) resolveOnWakeup(ctx context.Context, req *model.Request, param
 			return nil, false, err
 		}
 		if ok {
-			return s.reloadRow(ctx, req)
+			return s.finishTransition(ctx, req)
 		}
 	case awaitDisconnect:
 		ok, err := s.store.TransitionRequest(ctx, row.UserID, row.ID, model.RequestStatusPending, model.RequestPatch{
@@ -242,11 +245,22 @@ func (s *Service) resolveOnWakeup(ctx context.Context, req *model.Request, param
 			return nil, false, err
 		}
 		if ok {
-			return s.reloadRow(ctx, req)
+			return s.finishTransition(ctx, req)
 		}
 	}
 	// 转换没赢：决策抢先落库了。重读并按赢家状态收尾。
 	return s.reloadRow(ctx, req)
+}
+
+// finishTransition 重读转换后的请求行并写 request.updated：卡片按非
+// pending 收走（收件箱与详情页都以此为准）。
+func (s *Service) finishTransition(ctx context.Context, req *model.Request) (*model.Request, bool, error) {
+	row, _, err := s.reloadRow(ctx, req)
+	if err != nil {
+		return nil, false, err
+	}
+	s.appendRequestEvent(ctx, row.UserID, model.UserEventRequestUpdated, row.ID)
+	return row, true, nil
 }
 
 // reloadRow 重读请求行：状态转换落库后的字段以行为准（回应构造读它）。

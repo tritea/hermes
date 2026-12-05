@@ -153,6 +153,15 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 	// 进程内事件总线的唯一实例：userfeed（票 12 的写入唤醒）与
 	// requests（票 07 的挂起循环）共用。
 	bus := realtime.NewBus()
+	// 用户事件流（票 12）先建：requests 的 request.created/updated 要经
+	// 它写进事件流（收件箱实时更新），装配次序上先于 requests。
+	userFeedSvc := servicesuserfeed.New(servicesuserfeed.Config{
+		Clock:  deps.Clock,
+		Tx:     tx,
+		Events: userfeedrepo.NewStore(db),
+		Bus:    bus,
+		Log:    deps.Log,
+	})
 	// 请求协调（票 07）：挂起上限三层来自 hooks 配置；等待参数按
 	// 用户设置（§6 范围）读自 user_settings。
 	requestStore, err := requestrepo.NewStore(db, recordCodec)
@@ -190,14 +199,8 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Bus:           bus,
 		Hooks:         cfg.Hooks,
 		Notifications: notifySvc,
+		Feed:          userFeedSvc,
 		Log:           deps.Log,
-	})
-	userFeedSvc := servicesuserfeed.New(servicesuserfeed.Config{
-		Clock:  deps.Clock,
-		Tx:     tx,
-		Events: userfeedrepo.NewStore(db),
-		Bus:    bus,
-		Log:    deps.Log,
 	})
 	// 指令队列（票 10）：入队、撤销、列表与三个送达点的原子认领；本地提交
 	// 提示词的送达随 ingest 接入，其余两个送达点随票 11 复用 ClaimForDelivery。

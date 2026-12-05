@@ -1,8 +1,7 @@
 // 收件箱 store：pending 请求列表（api.md 第 7 节 GET /requests?status=pending）
 // 加实时事件的增量维护。挂载时全量拉一次；request.created/updated 事件
-// 到达时按摘要视图更新。TODO(后端)：票 07 目前只往进程内总线发布
-// request.created/updated，还没写入用户事件流，长轮询暂时收不到这两类
-// 事件——前端先行按契约实现，事件开始发布后无需改动。
+// 到达时按摘要视图更新（后端在请求创建与状态变化时写事件流，长轮询
+// 即时送达）。
 import { defineStore } from 'pinia'
 import { ApiError } from '@/api/client'
 import { listRequests, submitDecision } from '@/api/endpoints'
