@@ -124,50 +124,57 @@ function submit(): void {
 <style lang="scss" scoped>
 .question-form {
   &__item {
-    margin-bottom: 12px;
+    margin-bottom: var(--sp-3);
+    padding: var(--sp-3);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
   }
 
   &__title {
-    font-size: 14px;
+    font-size: var(--fs-14);
     font-weight: 600;
-    color: var(--van-text-color, #323233);
-    margin: 8px 0 2px;
+    color: var(--ink-1);
+    margin: 0 0 2px;
+    line-height: 1.5;
   }
 
   &__hint {
-    font-size: 12px;
-    color: var(--van-text-color-3, #c8c9cc);
-    margin: 0 0 6px;
+    font-size: var(--fs-12);
+    color: var(--ink-3);
+    margin: 0 0 var(--sp-2);
   }
 
   &__option-row {
-    padding: 6px 4px;
+    padding: 7px 4px;
     align-items: flex-start;
 
     :deep(.van-radio__label),
     :deep(.van-checkbox__label) {
       margin-left: 8px;
+      flex: 1;
     }
   }
 
   &__option {
     display: block;
-    font-size: 14px;
-    color: var(--van-text-color, #323233);
+    font-size: var(--fs-14);
+    color: var(--ink-1);
+    line-height: 1.5;
   }
 
   &__desc {
     display: block;
-    font-size: 12px;
-    color: var(--van-text-color-2, #646566);
+    font-size: var(--fs-12);
+    color: var(--ink-3);
     margin-top: 2px;
     white-space: pre-wrap;
   }
 
   &__error {
-    color: var(--van-danger-color, #ee0a24);
-    font-size: 12px;
-    margin: 6px 4px;
+    color: var(--danger);
+    font-size: var(--fs-12);
+    margin: var(--sp-2) var(--sp-1);
   }
 }
 </style>

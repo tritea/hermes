@@ -3,7 +3,7 @@
 // （启动时 GET /auth/me）与实时循环的启停在这里编排；收到 auth.lost
 // （续期失败）时清状态回登录页。Vant 自带文案（对话框按钮等）经
 // ConfigProvider 跟随界面语言。
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import vantZhCN from 'vant/es/locale/lang/zh-CN'
@@ -11,6 +11,7 @@ import vantEnUS from 'vant/es/locale/lang/en-US'
 import { onAuthLost } from '@/api/authEvents'
 import { hasTokens } from '@/api/storage'
 import { startRealtime, stopRealtime } from '@/realtime/wiring'
+import SideNav from '@/components/SideNav.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRequestsStore } from '@/stores/requests'
 import { useNoticesStore } from '@/stores/notices'
@@ -20,6 +21,11 @@ const { t, locale } = useI18n({ useScope: 'global' })
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+
+// 文档标题跟随界面语言（浏览器标签页与 PWA 标题一致）。
+watchEffect(() => {
+  document.title = t('app.title')
+})
 
 // vantLocale 把应用语言映射到 Vant 内置语言包。
 const vantLocale = computed(() => (locale.value === 'en-US' ? vantEnUS : vantZhCN))
@@ -55,7 +61,12 @@ onBeforeUnmount(() => {
 <template>
   <van-config-provider :locale="vantLocale">
     <div class="app-shell">
-      <router-view />
+      <SideNav v-if="showTabbar || auth.isAuthed" />
+      <router-view v-slot="{ Component }">
+        <transition name="page" mode="out-in">
+          <component :is="Component" />
+        </transition>
+      </router-view>
       <van-tabbar v-if="showTabbar" route placeholder>
         <van-tabbar-item to="/" icon="notes-o">{{ t('nav.inbox') }}</van-tabbar-item>
         <van-tabbar-item to="/sessions" icon="chat-o">{{ t('nav.sessions') }}</van-tabbar-item>
@@ -67,7 +78,5 @@ onBeforeUnmount(() => {
 </template>
 
 <style lang="scss">
-.app-shell {
-  min-height: 100vh;
-}
+@use '@/styles/app.scss';
 </style>

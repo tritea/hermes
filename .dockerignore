@@ -1,10 +1,13 @@
 # 构建上下文瘦身：源码仓库里不进镜像的东西。
+# 注意 docs 排除的是 markdown 文档目录；swag 生成的 docs/docs.go
+# 是编译依赖（router 以空导入注册 swagger），必须进上下文。
+# etc/*.example 是配置样例，供部署者复制；运行时配置由挂载提供，不进镜像。
 .git
 .claude
 .scratch
-docs
 data
 *.exe
 frontend/node_modules
 web/dist
+etc
 # web/dist 在多阶段构建里由前端阶段生成，仓库占位不进上下文。

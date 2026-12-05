@@ -11,6 +11,7 @@ import { getHookConfig } from '@/api/endpoints'
 import { renderHookConfig } from '@/api/hookConfig'
 import type { HookConfig } from '@/api/schema'
 import { copyText } from '@/utils/format'
+import AppHeader from '@/components/AppHeader.vue'
 import CollapsibleBlock from '@/components/CollapsibleBlock.vue'
 import { useTokenDraftStore } from '@/stores/tokenDraft'
 
@@ -59,85 +60,174 @@ function goBack(): void {
 
 <template>
   <div class="token-done">
-    <van-nav-bar :title="t('tokens.doneTitle')" left-arrow @click-left="goBack" />
+    <AppHeader :title="t('tokens.doneTitle')" back @back="goBack" />
 
     <template v-if="plaintext !== ''">
-      <div class="token-done__section">
-        <div class="token-done__label" data-testid="token-plaintext-label">
-          {{ t('tokens.plaintextLabel') }}
-          <span v-if="tokenName !== ''">（{{ tokenName }}）</span>
+      <div class="token-done__body">
+        <!-- 成功头图：CSS 画的完成勾 -->
+        <div class="token-done__hero">
+          <span class="token-done__check" aria-hidden="true">
+            <svg viewBox="0 0 48 48" fill="none">
+              <path d="M13 25.5l7.5 7.5L35 17.5" class="token-done__check-path" />
+            </svg>
+          </span>
+          <h1 class="token-done__title">{{ t('tokens.doneTitle') }}</h1>
+          <p v-if="tokenName !== ''" class="token-done__sub">{{ tokenName }}</p>
         </div>
-        <div class="token-done__plaintext">
-          <code class="mono-text" data-testid="token-plaintext">{{ plaintext }}</code>
-          <van-button size="small" plain type="primary" data-testid="copy-token" @click="copyToken">
-            {{ t('common.copy') }}
+
+        <div class="token-done__section">
+          <div class="token-done__label" data-testid="token-plaintext-label">{{ t('tokens.plaintextLabel') }}</div>
+          <div class="code-card">
+            <div class="code-card__head">
+              <span class="code-card__label" v-if="tokenName !== ''">{{ tokenName }}</span>
+              <span class="code-card__label" v-else>token</span>
+              <button type="button" class="code-card__copy" data-testid="copy-token" @click="copyToken">
+                {{ t('common.copy') }}
+              </button>
+            </div>
+            <code class="mono-text token-done__plaintext" data-testid="token-plaintext">{{ plaintext }}</code>
+          </div>
+          <div class="token-done__callout" data-testid="token-once-warning">
+            <van-icon name="warning-o" class="token-done__callout-icon" />
+            <span>{{ t('tokens.plaintextOnce') }}</span>
+          </div>
+        </div>
+
+        <div class="token-done__section">
+          <div class="token-done__label">{{ t('tokens.instrUserTitle') }}</div>
+          <p class="token-done__instr">{{ config?.instructions.user ?? '—' }}</p>
+          <div class="token-done__label">{{ t('tokens.instrProjectTitle') }}</div>
+          <p class="token-done__instr">{{ config?.instructions.project ?? '—' }}</p>
+        </div>
+
+        <div v-if="configText !== ''" class="token-done__section">
+          <CollapsibleBlock :title="t('tokens.configLabel')" :default-open="true">
+            <pre class="mono-text" data-testid="hook-config">{{ configText }}</pre>
+          </CollapsibleBlock>
+          <van-button block plain type="primary" data-testid="copy-config" @click="copyConfig">
+            {{ t('common.copy') }} · {{ t('tokens.configLabel') }}
           </van-button>
         </div>
-        <p class="token-done__warning">{{ t('tokens.plaintextOnce') }}</p>
-      </div>
-
-      <div class="token-done__section">
-        <div class="token-done__label">{{ t('tokens.instrUserTitle') }}</div>
-        <p class="token-done__instr">{{ config?.instructions.user ?? '—' }}</p>
-        <div class="token-done__label">{{ t('tokens.instrProjectTitle') }}</div>
-        <p class="token-done__instr">{{ config?.instructions.project ?? '—' }}</p>
-      </div>
-
-      <div v-if="configText !== ''" class="token-done__section">
-        <CollapsibleBlock :title="t('tokens.configLabel')" :default-open="true">
-          <pre class="mono-text" data-testid="hook-config">{{ configText }}</pre>
-        </CollapsibleBlock>
-        <van-button block plain type="primary" data-testid="copy-config" @click="copyConfig">
-          {{ t('common.copy') }} · {{ t('tokens.configLabel') }}
-        </van-button>
       </div>
     </template>
 
     <van-empty v-else data-testid="token-draft-missing" :description="t('tokens.draftMissing')">
-      <van-button size="small" plain to="/tokens">{{ t('tokens.backToList') }}</van-button>
+      <van-button size="small" plain type="primary" to="/tokens">{{ t('tokens.backToList') }}</van-button>
     </van-empty>
   </div>
 </template>
 
 <style lang="scss" scoped>
 .token-done {
-  padding-bottom: 32px;
+  padding-bottom: var(--sp-6);
 
-  &__section {
-    padding: 8px 12px;
+  &__body {
+    padding: var(--sp-4) var(--sp-4) 0;
+    max-width: var(--col-max);
+    margin: 0 auto;
+    width: 100%;
   }
 
-  &__label {
-    font-size: 13px;
-    font-weight: 600;
-    margin: 8px 0 4px;
+  &__hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: var(--sp-4) 0 var(--sp-5);
+    text-align: center;
   }
 
-  &__plaintext {
+  // CSS/SVG 完成勾：外圈成功色圆底，描边勾有划入动画。
+  &__check {
     display: flex;
     align-items: center;
-    gap: 8px;
+    justify-content: center;
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    background: var(--success-tint);
 
-    code {
-      flex: 1;
-      word-break: break-all;
-      background: var(--van-background, #f7f8fa);
-      padding: 8px;
-      border-radius: 6px;
+    svg {
+      width: 34px;
+      height: 34px;
     }
   }
 
-  &__warning {
-    font-size: 12px;
-    color: var(--van-danger-color, #ee0a24);
-    margin: 6px 0;
+  &__check-path {
+    stroke: var(--success);
+    stroke-width: 5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 40;
+    stroke-dashoffset: 0;
+    animation: token-check 0.45s var(--ease) both;
+  }
+
+  &__title {
+    font-size: var(--fs-20);
+    font-weight: 700;
+    color: var(--ink-1);
+    margin: var(--sp-3) 0 0;
+  }
+
+  &__sub {
+    margin: 4px 0 0;
+    font-size: var(--fs-13);
+    color: var(--ink-3);
+  }
+
+  &__section {
+    margin-bottom: var(--sp-4);
+  }
+
+  &__label {
+    font-size: var(--fs-13);
+    font-weight: 600;
+    color: var(--ink-2);
+    margin: 0 0 var(--sp-2);
+  }
+
+  &__plaintext {
+    display: block;
+    word-break: break-all;
+  }
+
+  // “只显示一次”警示：暖黄 callout。
+  &__callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: var(--sp-2);
+    padding: 10px var(--sp-3);
+    border-radius: var(--radius-sm);
+    background: var(--warning-tint);
+    color: #8a5a00;
+    font-size: var(--fs-12);
+    line-height: 1.55;
+  }
+
+  &__callout-icon {
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: var(--warning);
+    font-size: 14px;
   }
 
   &__instr {
-    font-size: 13px;
-    color: var(--van-text-color-2, #646566);
-    margin: 0 0 8px;
+    font-size: var(--fs-13);
+    line-height: 1.6;
+    color: var(--ink-2);
+    margin: 0 0 var(--sp-4);
     white-space: pre-wrap;
+  }
+}
+
+@keyframes token-check {
+  from {
+    stroke-dashoffset: 40;
+  }
+
+  to {
+    stroke-dashoffset: 0;
   }
 }
 </style>

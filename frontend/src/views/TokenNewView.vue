@@ -8,6 +8,7 @@ import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { createToken } from '@/api/endpoints'
 import { useTokenDraftStore } from '@/stores/tokenDraft'
+import AppHeader from '@/components/AppHeader.vue'
 
 const NAME_MAX = 64
 
@@ -48,39 +49,77 @@ function goBack(): void {
 
 <template>
   <div class="token-new">
-    <van-nav-bar :title="t('tokens.create')" left-arrow @click-left="goBack" />
-    <van-form @submit="submit">
-      <van-cell-group inset>
-        <van-field
-          v-model="name"
-          name="name"
-          :label="t('tokens.nameLabel')"
-          maxlength="64"
-          required
-          clearable
-          data-testid="token-name"
-        />
-      </van-cell-group>
-      <p class="token-new__hint">{{ t('tokens.nameRule') }}</p>
-      <div class="token-new__actions">
-        <van-button round block type="primary" native-type="submit" :loading="submitting" data-testid="token-create">
-          {{ t('tokens.createBtn') }}
-        </van-button>
+    <AppHeader :title="t('tokens.create')" back @back="goBack" />
+
+    <div class="token-new__body">
+      <div class="token-new__lead">
+        <div class="token-new__glyph" aria-hidden="true">{{ name.trim().charAt(0).toUpperCase() }}</div>
+        <p class="token-new__hint">{{ t('tokens.nameRule') }}</p>
       </div>
-    </van-form>
+      <van-form @submit="submit">
+        <van-cell-group inset>
+          <van-field
+            v-model="name"
+            name="name"
+            :label="t('tokens.nameLabel')"
+            maxlength="64"
+            required
+            clearable
+            data-testid="token-name"
+          />
+        </van-cell-group>
+        <div class="token-new__actions">
+          <van-button round block type="primary" size="large" native-type="submit" :loading="submitting" data-testid="token-create">
+            {{ t('tokens.createBtn') }}
+          </van-button>
+        </div>
+      </van-form>
+    </div>
   </div>
 </template>
 
 <style lang="scss" scoped>
 .token-new {
+  padding-bottom: var(--sp-6);
+
+  &__body {
+    padding: var(--sp-4) var(--sp-4) 0;
+    max-width: var(--col-max);
+    margin: 0 auto;
+    width: 100%;
+  }
+
+  &__lead {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    margin-bottom: var(--sp-4);
+  }
+
+  &__glyph {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--radius-md);
+    background: var(--accent-tint);
+    color: var(--accent-strong);
+    font-size: var(--fs-20);
+    font-weight: 600;
+  }
+
   &__hint {
-    font-size: 12px;
-    color: var(--van-text-color-3, #c8c9cc);
-    margin: 8px 16px;
+    flex: 1;
+    font-size: var(--fs-13);
+    line-height: 1.5;
+    color: var(--ink-3);
+    margin: 0;
   }
 
   &__actions {
-    margin: 20px 16px 0;
+    margin-top: var(--sp-5);
   }
 }
 </style>

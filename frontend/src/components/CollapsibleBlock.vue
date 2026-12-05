@@ -24,7 +24,10 @@ function toggle(): void {
   <section class="collapse-block">
     <button type="button" class="collapse-block__head" :aria-expanded="open" @click="toggle">
       <span class="collapse-block__title">{{ props.title }}</span>
-      <span class="collapse-block__action">{{ open ? t('request.collapse') : t('request.expand') }}</span>
+      <span class="collapse-block__action">
+        {{ open ? t('request.collapse') : t('request.expand') }}
+        <van-icon :name="open ? 'arrow-up' : 'arrow-down'" />
+      </span>
     </button>
     <div v-show="open" class="collapse-block__body">
       <slot />
@@ -34,36 +37,46 @@ function toggle(): void {
 
 <style lang="scss" scoped>
 .collapse-block {
-  border: 1px solid var(--van-border-color, #ebedf0);
-  border-radius: 8px;
-  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  margin: var(--sp-2) 0;
   overflow: hidden;
+  background: var(--surface);
 
   &__head {
     display: flex;
     justify-content: space-between;
     align-items: center;
     width: 100%;
-    padding: 8px 12px;
-    background: var(--van-background-2, #fff);
+    padding: 10px 12px;
+    background: var(--surface);
     border: none;
-    font-size: 13px;
+    font-size: var(--fs-13);
     cursor: pointer;
+    transition: background var(--dur) var(--ease);
+
+    &:active {
+      background: var(--surface-2);
+    }
   }
 
   &__title {
-    color: var(--van-text-color, #323233);
+    color: var(--ink-1);
     font-weight: 600;
   }
 
   &__action {
-    color: var(--van-primary-color, #1989fa);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--accent);
+    font-size: var(--fs-12);
   }
 
   &__body {
-    padding: 8px 12px;
-    border-top: 1px solid var(--van-border-color, #ebedf0);
-    background: var(--van-background, #f7f8fa);
+    padding: var(--sp-2) var(--sp-3);
+    border-top: 1px solid var(--border);
+    background: var(--surface-2);
   }
 }
 </style>

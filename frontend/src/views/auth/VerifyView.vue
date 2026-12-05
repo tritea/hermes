@@ -80,33 +80,47 @@ async function resend(): Promise<void> {
 
 <template>
   <div class="auth-page">
-    <h1 class="auth-page__title">{{ t('auth.verifyTitle') }}</h1>
-    <van-form @submit="submit">
-      <van-cell-group inset>
-        <van-field v-model="email" name="email" :label="t('auth.email')" type="email" inputmode="email" required />
-        <van-field
-          v-model="code"
-          name="code"
-          :label="t('auth.codeLabel')"
-          inputmode="numeric"
-          maxlength="6"
-          required
-          data-testid="verify-code"
-        />
-      </van-cell-group>
-      <p class="auth-page__hint">{{ t('auth.verifyHint', { email: email || '—' }) }}</p>
-      <div class="auth-page__actions">
-        <van-button round block type="primary" native-type="submit" :loading="submitting" data-testid="verify-submit">
-          {{ t('auth.verifyBtn') }}
-        </van-button>
-        <van-button block plain size="small" class="auth-page__secondary" :disabled="resendDisabled" data-testid="verify-resend" @click="resend">
-          {{ resendText }}
-        </van-button>
-        <div class="auth-page__links">
-          <router-link to="/login">{{ t('auth.toLogin') }}</router-link>
+    <div class="auth-brand">
+      <span class="auth-brand__mark" aria-hidden="true">H</span>
+      <span class="auth-brand__name">Hermes</span>
+    </div>
+    <div class="auth-card">
+      <h1 class="auth-page__title">{{ t('auth.verifyTitle') }}</h1>
+      <van-form @submit="submit">
+        <div class="auth-fields">
+          <van-field
+            v-model="email"
+            name="email"
+            left-icon="manager-o"
+            :placeholder="t('auth.email')"
+            type="email"
+            inputmode="email"
+          />
+          <van-field
+            v-model="code"
+            name="code"
+            left-icon="shield-o"
+            :placeholder="t('auth.codeLabel')"
+            inputmode="numeric"
+            maxlength="6"
+            class="tabular"
+            data-testid="verify-code"
+          />
         </div>
-      </div>
-    </van-form>
+        <p class="auth-page__hint">{{ t('auth.verifyHint', { email: email || '—' }) }}</p>
+        <div class="auth-page__actions">
+          <van-button round block type="primary" size="large" native-type="submit" :loading="submitting" data-testid="verify-submit">
+            {{ t('auth.verifyBtn') }}
+          </van-button>
+          <van-button block plain round size="small" class="auth-page__secondary" :disabled="resendDisabled" data-testid="verify-resend" @click="resend">
+            {{ resendText }}
+          </van-button>
+          <div class="auth-page__links">
+            <router-link to="/login">{{ t('auth.toLogin') }}</router-link>
+          </div>
+        </div>
+      </van-form>
+    </div>
   </div>
 </template>
 

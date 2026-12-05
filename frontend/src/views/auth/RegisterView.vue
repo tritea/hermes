@@ -50,23 +50,52 @@ async function submit(): Promise<void> {
 
 <template>
   <div class="auth-page">
-    <h1 class="auth-page__title">{{ t('auth.registerTitle') }}</h1>
-    <van-form @submit="submit">
-      <van-cell-group inset>
-        <van-field v-model="email" name="email" :label="t('auth.email')" type="email" inputmode="email" autocomplete="email" required />
-        <van-field v-model="password" name="password" :label="t('auth.password')" type="password" autocomplete="new-password" required />
-        <van-field v-model="confirm" name="confirm" :label="t('auth.confirmPassword')" type="password" autocomplete="new-password" required :error-message="mismatch ? t('auth.passwordMismatch') : ''" />
-      </van-cell-group>
-      <p class="auth-page__hint">{{ t('auth.passwordRule') }}</p>
-      <div class="auth-page__actions">
-        <van-button round block type="primary" native-type="submit" :loading="submitting" data-testid="register-submit">
-          {{ t('auth.registerBtn') }}
-        </van-button>
-        <div class="auth-page__links">
-          <router-link to="/login">{{ t('auth.toLogin') }}</router-link>
+    <div class="auth-brand">
+      <span class="auth-brand__mark" aria-hidden="true">H</span>
+      <span class="auth-brand__name">Hermes</span>
+    </div>
+    <div class="auth-card">
+      <h1 class="auth-page__title">{{ t('auth.registerTitle') }}</h1>
+      <van-form @submit="submit">
+        <div class="auth-fields">
+          <van-field
+            v-model="email"
+            name="email"
+            left-icon="manager-o"
+            :placeholder="t('auth.email')"
+            type="email"
+            inputmode="email"
+            autocomplete="email"
+          />
+          <van-field
+            v-model="password"
+            name="password"
+            left-icon="lock"
+            :placeholder="t('auth.password')"
+            type="password"
+            autocomplete="new-password"
+          />
+          <van-field
+            v-model="confirm"
+            name="confirm"
+            left-icon="replay"
+            :placeholder="t('auth.confirmPassword')"
+            type="password"
+            autocomplete="new-password"
+            :error-message="mismatch ? t('auth.passwordMismatch') : ''"
+          />
         </div>
-      </div>
-    </van-form>
+        <p class="auth-page__hint">{{ t('auth.passwordRule') }}</p>
+        <div class="auth-page__actions">
+          <van-button round block type="primary" size="large" native-type="submit" :loading="submitting" data-testid="register-submit">
+            {{ t('auth.registerBtn') }}
+          </van-button>
+          <div class="auth-page__links">
+            <router-link to="/login">{{ t('auth.toLogin') }}</router-link>
+          </div>
+        </div>
+      </van-form>
+    </div>
   </div>
 </template>
 

@@ -1,7 +1,8 @@
 # Hermes 生产配置样例（k3s ConfigMap 用）。
 # 创建：kubectl create configmap hermes-config --from-file=config.yaml=<本文件改名后的副本>
-# 敏感项（JWT 密钥、主加密密钥、SMTP 口令）不写在这里——hermes.yaml 已用
-# Secret 环境变量注入，会覆盖文件里的同名键。
+# 全部配置都在这一个文件里（密钥也直接写；个人自部署可接受）。
+# 想把密钥挪进 Secret：hermes.yaml 里取消 env 注入的注释，文件里的同名键
+# 会被环境变量覆盖（优先级：环境变量 > 文件）。
 server:
   public_url: "https://hermes.podcode.net"   # 对外地址，邮件/推送里的链接用它
   trusted_proxies:
@@ -13,14 +14,21 @@ database:
   dsn: "/data/hermes.db"     # hostPath 卷里；换 PostgreSQL 改 postgres:// 连接串
 
 auth:
+  jwt_secret: "change-me-32-bytes-minimum-random"   # ≥32 字节随机；泄漏可伪造任意登录
   access_ttl: 2h
   refresh_ttl: 720h          # 30 天滑动
 
+crypto:
+  master_keys:
+    k1: "change-me-base64-32-bytes"   # 32 字节随机 base64；泄漏可解密全部正文
+  active_key: k1
+
 mail:
   smtp:
-    host: "smtp.example.com"     # 口令走 Secret（HERMES_MAIL_SMTP_PASSWORD）
+    host: "smtp.example.com"
     port: 587
     username: "hermes@example.com"
+    password: "change-me"
     from: "hermes@example.com"
     encryption: starttls
 

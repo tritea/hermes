@@ -3,11 +3,12 @@
 # 镜像先构建推送：docker build -t tritea/hermes:latest . && docker push tritea/hermes:latest
 # 迁移在滚动发布前作为短任务执行（deploy.md 第 3 节：先迁移、后换版本）。
 #
-# 配置分两层：
-#   - ConfigMap（hermes-config）：config.yaml，非敏感项（域名、DSN、注册方式等）
-#   - Secret（hermes-secret）：密钥（JWT、主加密密钥、SMTP），以环境变量注入，优先于文件
-# 创建：kubectl apply -f hermes.yaml 之前先执行下面两行（DEPLOY.md 有完整命令）：
+# 配置全部在一个文件里：ConfigMap（hermes-config）挂载 config.yaml，
+# 非敏感项直接写；密钥也可以写在里面（个人自部署可接受），
+# 想更稳就把密钥留在 Secret 并用 HERMES_ 环境变量覆盖文件（优先级：环境变量 > 文件）。
+# 创建：kubectl apply -f hermes.yaml 之前先执行（DEPLOY.md 有完整说明）：
 #   kubectl create configmap hermes-config --from-file=config.yaml=<你的 config.yaml>
+#   # 可选，密钥走 Secret 时：
 #   kubectl create secret generic hermes-secret --from-literal=...
 apiVersion: apps/v1
 kind: Deployment
@@ -37,7 +38,7 @@ spec:
       - name: hermes-migrate
         image: tritea/hermes:latest
         imagePullPolicy: Always
-        command: ["hermes", "migrate", "--config", "/config/config.yaml"]
+        command: ["hermes", "migrate"]
         volumeMounts:
         - name: config-volume
           mountPath: /config
@@ -48,46 +49,43 @@ spec:
       - name: hermes
         image: tritea/hermes:latest
         imagePullPolicy: Always
-        command: ["hermes", "serve", "--config", "/config/config.yaml"]
+        command: ["hermes", "serve"]
+        # 以镜像内的非 root 用户（uid 10001）运行。hostPath 数据目录需要
+        # 部署前在节点上授权一次（kubelet 建目录时归 root）：
+        #   mkdir -p /home/atomic/k8s-data/hermes && chown 10001:10001 /home/atomic/k8s-data/hermes
         resources:
           requests:
-            cpu: 256m
-            memory: 128Mi
+            cpu: 100m
+            memory: 64Mi
           limits:
-            cpu: 512m
-            memory: 512Mi
+            cpu: 500m
+            memory: 256Mi
         ports:
         - containerPort: 8080
           name: http-port
-        # 密钥从 Secret 以环境变量注入（deploy.md 第 2 节密钥清单），
-        # 覆盖 ConfigMap 文件里的同名键——密钥不落 ConfigMap/文件。
-        env:
-        - name: HERMES_AUTH_JWT_SECRET
-          valueFrom:
-            secretKeyRef:
-              name: hermes-secret
-              key: jwt-secret
-        - name: HERMES_CRYPTO_MASTER_KEYS_K1
-          valueFrom:
-            secretKeyRef:
-              name: hermes-secret
-              key: master-key-k1
-        - name: HERMES_CRYPTO_ACTIVE_KEY
-          valueFrom:
-            secretKeyRef:
-              name: hermes-secret
-              key: active-key
-        - name: HERMES_MAIL_SMTP_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: hermes-secret
-              key: smtp-password
-        # 浏览器推送（海外服务器可用；不配则推送自动降级）
-        # - name: HERMES_WEBPUSH_VAPID_PRIVATE_KEY
+        # 默认全部配置在 ConfigMap 的 config.yaml 里，不需要环境变量。
+        # 想把密钥挪进 Secret 时再取消注释这段（HERMES_ 环境变量优先于文件）：
+        # env:
+        # - name: HERMES_AUTH_JWT_SECRET
         #   valueFrom:
         #     secretKeyRef:
         #       name: hermes-secret
-        #       key: vapid-private
+        #       key: jwt-secret
+        # - name: HERMES_CRYPTO_MASTER_KEYS_K1
+        #   valueFrom:
+        #     secretKeyRef:
+        #       name: hermes-secret
+        #       key: master-key-k1
+        # - name: HERMES_CRYPTO_ACTIVE_KEY
+        #   valueFrom:
+        #     secretKeyRef:
+        #       name: hermes-secret
+        #       key: active-key
+        # - name: HERMES_MAIL_SMTP_PASSWORD
+        #   valueFrom:
+        #     secretKeyRef:
+        #       name: hermes-secret
+        #       key: smtp-password
         livenessProbe:
           httpGet:
             path: /healthz

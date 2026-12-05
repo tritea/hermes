@@ -1,6 +1,9 @@
 // English copy. Terms follow GLOSSARY.md: Request, Decision, Notice,
 // Instruction, Hand Back ("交给本机处理" in Chinese UI), Inbox.
 export default {
+  app: {
+    title: 'Hermes · Remote approvals',
+  },
   common: {
     confirm: 'Confirm',
     cancel: 'Cancel',
@@ -52,9 +55,14 @@ export default {
   inbox: {
     title: 'Inbox',
     pending: 'Pending requests',
-    empty: 'No pending requests',
+    pendingCount: '{count} pending',
+    empty: 'No pending requests. All quiet.',
     notices: 'Recent notices',
     noticesEmpty: 'No notices yet',
+    onboardTitle: 'Connect Claude Code',
+    onboardBody: 'Create a token, then paste the hook config into your Claude Code settings. Every request that needs your call will land here.',
+    onboardCta: 'Create a token',
+    onboardHint: 'Takes about two minutes',
   },
   request: {
     kindPermission: 'Permission',
@@ -197,11 +205,12 @@ export default {
     pushUnsupported: 'This browser does not support push',
     channelFailed: 'Failed to save notification settings',
     timing: 'Notifications & waiting',
-    graceSeconds: 'Notification delay (s)',
-    waitSeconds: 'Max wait (s)',
-    presenceSeconds: 'Presence window (s)',
-    followupSeconds: 'Follow-up window (s)',
+    graceSeconds: 'Notification delay',
+    waitSeconds: 'Max wait',
+    presenceSeconds: 'Presence window',
+    followupSeconds: 'Follow-up window',
     seconds: 'seconds',
+    unitSeconds: 's',
     rangeInvalid: 'Enter an integer between {min} and {max}',
     saved: 'Saved',
     timingHint:

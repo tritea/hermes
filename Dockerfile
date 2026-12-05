@@ -5,8 +5,9 @@
 # ---------- 阶段 1：前端 ----------
 FROM node:26-alpine AS frontend
 WORKDIR /src/frontend
-# 先拷清单装依赖，源码变更不击穿 npm 缓存层。
-COPY frontend/package.json frontend/package-lock.json ./
+# npm 源随仓库的 .npmrc 走（国内腾讯镜像，tech-doc 记录过 npm 12 的
+# allow-remote 坑：必须 https:// 写法，见 tech-doc 关键发现 3）。
+COPY frontend/.npmrc frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
 # 产物写到 /src/web/dist（vite.config 里 outDir 指向 ../web/dist）。
@@ -17,7 +18,10 @@ FROM golang:1.24-alpine AS backend
 WORKDIR /src
 # GOTOOLCHAIN=local：依赖版本都钉在 Go 1.24 可用的范围（tech-doc 第 0 节），
 # 不允许构建期悄悄下载新工具链改写 go.mod。
-ENV GOTOOLCHAIN=local CGO_ENABLED=0
+# GOPROXY 默认走国内七牛镜像（proxy.golang.org 国内直连不稳定）；
+# 不在国内或想用官方源时，构建时覆盖：--build-arg GOPROXY=direct
+ARG GOPROXY=https://goproxy.cn,direct
+ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOPROXY=${GOPROXY}
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .

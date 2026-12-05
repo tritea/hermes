@@ -1,12 +1,16 @@
 <script setup lang="ts">
 // 收件箱（system-design 第 7 节“/ 收件箱”）：待处理的请求 + 最近的提醒。
-// 挂载时全量拉一次 pending 列表与提醒列表；后续由长轮询事件增量维护
+// 挂载时全量拉一次 pending 列表、提醒列表与 Token 列表（后者只为判断
+// 是否从未建过 Token，用于空态引导）；后续由长轮询事件增量维护
 //（realtime wiring → requests/notices store）。点开提醒即标记已读。
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
+import { listTokens } from '@/api/endpoints'
+import type { TokenItem } from '@/api/schema'
 import RequestCard from '@/components/RequestCard.vue'
+import EmptyState from '@/components/EmptyState.vue'
 import { useRequestsStore } from '@/stores/requests'
 import { useNoticesStore } from '@/stores/notices'
 
@@ -15,10 +19,19 @@ const requests = useRequestsStore()
 const notices = useNoticesStore()
 
 const loadFailed = ref(false)
+// hasTokenEver：账号是否至少建过一条 Token（吊销过的也算）。
+const tokenCount = ref<number | null>(null)
 
 onMounted(() => {
   refresh().catch(() => undefined)
   notices.load().catch(() => undefined)
+  listTokens()
+    .then((items: TokenItem[]) => {
+      tokenCount.value = items.length
+    })
+    .catch(() => {
+      tokenCount.value = null // 拉不到就不引导，不报错
+    })
 })
 
 async function refresh(): Promise<void> {
@@ -33,6 +46,9 @@ async function refresh(): Promise<void> {
 
 const pendingItems = computed(() => requests.items)
 const noticeItems = computed(() => notices.items)
+const unreadCount = computed(() => noticeItems.value.filter((n) => n.readAt === null).length)
+// showOnboarding：空收件箱 + 从未建过 Token（列表拉取成功且为空）。
+const showOnboarding = computed(() => pendingItems.value.length === 0 && !loadFailed.value && tokenCount.value === 0)
 
 function noticeTitle(title: string): string {
   return title !== '' ? title : t('inbox.notices')
@@ -46,40 +62,75 @@ function readNotice(id: string): void {
 
 <template>
   <div class="inbox-page">
-    <van-nav-bar :title="t('inbox.title')" />
-    <div>
-      <div class="inbox-page__section">
-        <div class="inbox-page__section-head">
-          <h2>{{ t('inbox.pending') }}</h2>
-          <van-button size="small" plain :loading="requests.loading" data-testid="inbox-refresh" @click="refresh">
-            {{ t('common.refresh') }}
-          </van-button>
-        </div>
+    <header class="inbox-hero">
+      <div class="inbox-hero__row">
+        <h1 class="inbox-hero__title">{{ t('inbox.title') }}</h1>
+        <button type="button" class="inbox-hero__refresh" :disabled="requests.loading" data-testid="inbox-refresh" :aria-label="t('common.refresh')" @click="refresh">
+          <van-icon name="replay" :class="{ 'inbox-hero__spin': requests.loading }" />
+        </button>
+      </div>
+      <p v-if="pendingItems.length > 0" class="inbox-hero__sub tabular" data-testid="inbox-count">
+        <span class="inbox-hero__badge">{{ pendingItems.length }}</span>
+        {{ t('inbox.pendingCount', { count: pendingItems.length }) }}
+      </p>
+    </header>
 
-        <van-loading v-if="requests.loading && !requests.loadedOnce" class="inbox-page__loading" />
-        <van-empty v-else-if="loadFailed" :description="t('common.loadFailed')">
-          <van-button size="small" plain @click="refresh">{{ t('common.retry') }}</van-button>
-        </van-empty>
-        <van-empty v-else-if="pendingItems.length === 0" data-testid="inbox-empty" :description="t('inbox.empty')" />
-        <div v-else class="inbox-page__list" data-testid="inbox-list">
-          <RequestCard v-for="item in pendingItems" :key="item.id" :item="item" />
+    <div class="inbox-page__section">
+      <h2 class="section-title">{{ t('inbox.pending') }}</h2>
+
+      <div v-if="requests.loading && !requests.loadedOnce" class="inbox-page__skeleton">
+        <div v-for="i in 3" :key="i" class="inbox-page__sk card">
+          <van-skeleton title :row="2" :loading="true" />
         </div>
       </div>
+      <van-empty v-else-if="loadFailed" image="error" :description="t('common.loadFailed')">
+        <van-button size="small" plain type="primary" @click="refresh">{{ t('common.retry') }}</van-button>
+      </van-empty>
+      <div v-else-if="pendingItems.length === 0" data-testid="inbox-empty">
+        <EmptyState :text="t('inbox.empty')" />
+      </div>
+      <div v-else class="inbox-page__list" data-testid="inbox-list">
+        <RequestCard v-for="item in pendingItems" :key="item.id" :item="item" />
+      </div>
 
-      <div class="inbox-page__section">
-        <h2>{{ t('inbox.notices') }}</h2>
-        <van-empty v-if="noticeItems.length === 0" :description="t('inbox.noticesEmpty')" />
-        <div v-else class="inbox-page__notices" data-testid="inbox-notices">
-          <van-cell
-            v-for="item in noticeItems"
-            :key="item.id"
-            :title="noticeTitle(item.title)"
-            :label="item.body"
-            :class="{ 'inbox-page__notice--unread': item.readAt === null }"
-            data-testid="inbox-notice"
-            @click="readNotice(item.id)"
-          />
-        </div>
+      <!-- 从未建过 Token 的空态引导：创建 Token → 接入 Claude Code -->
+      <div v-if="showOnboarding" class="inbox-onboard card" data-testid="inbox-onboarding">
+        <div class="inbox-onboard__title">{{ t('inbox.onboardTitle') }}</div>
+        <p class="inbox-onboard__body">{{ t('inbox.onboardBody') }}</p>
+        <router-link to="/tokens/new" class="inbox-onboard__cta-link">
+          <van-button round block type="primary" size="small" data-testid="inbox-onboard-cta">
+            {{ t('inbox.onboardCta') }}
+          </van-button>
+        </router-link>
+        <p class="inbox-onboard__hint">{{ t('inbox.onboardHint') }}</p>
+      </div>
+    </div>
+
+    <div class="inbox-page__section">
+      <h2 class="section-title">
+        {{ t('inbox.notices') }}
+        <span v-if="unreadCount > 0" class="inbox-page__unread tabular">{{ unreadCount }}</span>
+      </h2>
+      <div v-if="noticeItems.length === 0" class="inbox-page__quiet" data-testid="inbox-notices-empty">
+        {{ t('inbox.noticesEmpty') }}
+      </div>
+      <div v-else class="inbox-page__notices card" data-testid="inbox-notices">
+        <button
+          v-for="item in noticeItems"
+          :key="item.id"
+          type="button"
+          class="inbox-notice"
+          :class="{ 'inbox-notice--unread': item.readAt === null }"
+          data-testid="inbox-notice"
+          @click="readNotice(item.id)"
+        >
+          <span class="inbox-notice__dot" />
+          <span class="inbox-notice__main">
+            <span class="inbox-notice__title">{{ noticeTitle(item.title) }}</span>
+            <span class="inbox-notice__body">{{ item.body }}</span>
+          </span>
+          <van-icon name="arrow" class="inbox-notice__chev" />
+        </button>
       </div>
     </div>
   </div>
@@ -87,36 +138,241 @@ function readNotice(id: string): void {
 
 <style lang="scss" scoped>
 .inbox-page {
-  padding-bottom: 60px; // 给底部 tabbar 留位
+  padding-bottom: calc(60px + var(--sp-4));
 
   &__section {
-    padding: 8px 12px;
-
-    h2 {
-      font-size: 15px;
-      margin: 8px 0;
-    }
+    padding: var(--sp-2) var(--sp-4) 0;
+    max-width: var(--col-max);
+    margin: 0 auto;
+    width: 100%;
   }
 
-  &__section-head {
+  &__skeleton {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-
-    h2 {
-      margin: 8px 0;
-    }
+    flex-direction: column;
+    gap: var(--sp-3);
   }
 
-  &__loading {
-    padding: 24px;
+  &__sk {
+    padding: var(--sp-3) var(--sp-4);
+  }
+
+  &__unread {
+    display: inline-block;
+    min-width: 18px;
+    text-align: center;
+    margin-left: 6px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--accent-tint);
+    color: var(--accent-strong);
+    font-size: var(--fs-11);
+    font-weight: 600;
+    line-height: 18px;
+    vertical-align: 1px;
+  }
+
+  &__quiet {
+    padding: var(--sp-4);
+    font-size: var(--fs-13);
+    color: var(--ink-4);
+    background: transparent;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-md);
     text-align: center;
   }
 
-  &__notice--unread {
-    :deep(.van-cell__title) {
-      font-weight: 600;
+  &__notices {
+    overflow: hidden;
+  }
+}
+
+.inbox-hero {
+  padding: var(--sp-4) var(--sp-4) var(--sp-2);
+  max-width: var(--col-max);
+  margin: 0 auto;
+  width: 100%;
+
+  &__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  &__title {
+    font-size: var(--fs-24);
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: var(--ink-1);
+    margin: 0;
+
+    @media (min-width: 1024px) {
+      font-size: 28px;
     }
+  }
+
+  &__refresh {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    background: var(--surface);
+    color: var(--ink-2);
+    font-size: 15px;
+    cursor: pointer;
+    transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+
+    &:active {
+      transform: scale(0.94);
+      color: var(--accent);
+      border-color: var(--accent-tint-strong);
+    }
+
+    &:disabled {
+      opacity: 0.6;
+    }
+  }
+
+  &__spin {
+    animation: inbox-spin 0.9s linear infinite;
+  }
+
+  &__sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 0 0;
+    font-size: var(--fs-13);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__badge {
+    display: inline-block;
+    min-width: 20px;
+    text-align: center;
+    padding: 0 6px;
+    border-radius: 10px;
+    background: var(--accent);
+    color: #fff;
+    font-size: var(--fs-12);
+    font-weight: 600;
+    line-height: 20px;
+  }
+}
+
+@keyframes inbox-spin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.inbox-onboard {
+  margin-top: var(--sp-4);
+  padding: var(--sp-4);
+  border-style: dashed;
+  box-shadow: none;
+
+  &__title {
+    font-size: var(--fs-15);
+    font-weight: 600;
+    color: var(--ink-1);
+  }
+
+  &__body {
+    font-size: var(--fs-13);
+    line-height: 1.6;
+    color: var(--ink-2);
+    margin: 6px 0 var(--sp-4);
+  }
+
+  &__cta-link {
+    display: block;
+    text-decoration: none;
+  }
+
+  &__hint {
+    margin: var(--sp-2) 0 0;
+    text-align: center;
+    font-size: var(--fs-12);
+    color: var(--ink-4);
+  }
+}
+
+.inbox-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: 11px var(--sp-4);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur) var(--ease);
+
+  &:last-child {
+    border-bottom: none;
+  }
+
+  &:active {
+    background: var(--surface-2);
+  }
+
+  &__dot {
+    flex-shrink: 0;
+    width: 6px;
+    height: 6px;
+    margin-top: 7px;
+    border-radius: 50%;
+    background: var(--border-strong);
+  }
+
+  &--unread &__dot {
+    background: var(--accent);
+  }
+
+  &__main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__title {
+    display: block;
+    font-size: var(--fs-14);
+    font-weight: 500;
+    color: var(--ink-1);
+    line-height: 1.45;
+  }
+
+  &--unread &__title {
+    font-weight: 600;
+  }
+
+  &__body {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: var(--fs-12);
+    color: var(--ink-3);
+    margin-top: 2px;
+    line-height: 1.5;
+  }
+
+  &__chev {
+    flex-shrink: 0;
+    color: var(--ink-4);
+    font-size: 14px;
+    margin-top: 3px;
   }
 }
 </style>

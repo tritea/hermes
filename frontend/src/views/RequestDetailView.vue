@@ -18,6 +18,7 @@ import RequestContent from '@/components/RequestContent.vue'
 import RiskFlagList from '@/components/RiskFlagList.vue'
 import WaitTimer from '@/components/WaitTimer.vue'
 import { formatDate } from '@/utils/format'
+import AppHeader from '@/components/AppHeader.vue'
 import { useRealtimeStore } from '@/stores/realtime'
 import { useRequestsStore } from '@/stores/requests'
 import { StreamEventType, questionContentSchema } from '@/api/schema'
@@ -155,64 +156,77 @@ function goBack(): void {
 
 <template>
   <div class="request-detail">
-    <van-nav-bar :title="t('request.decisionTitle')" left-arrow @click-left="goBack" />
+    <AppHeader :title="t('request.decisionTitle')" back @back="goBack" />
 
-    <van-loading v-if="detail === null && !loadFailed" class="request-detail__loading" />
+    <van-loading v-if="detail === null && !loadFailed" class="request-detail__loading" vertical />
     <van-empty v-else-if="detail === null" :description="t('common.loadFailed')">
-      <van-button size="small" plain @click="load">{{ t('common.retry') }}</van-button>
+      <van-button size="small" plain type="primary" @click="load">{{ t('common.retry') }}</van-button>
     </van-empty>
 
     <template v-else>
       <div class="request-detail__body" data-testid="request-detail">
         <div class="request-detail__head">
           <span class="request-detail__tool">{{ detail.tool_name }}</span>
-          <van-tag plain type="primary">{{ statusLabel }}</van-tag>
+          <van-tag :type="isPending ? 'primary' : 'default'">{{ statusLabel }}</van-tag>
         </div>
         <p class="request-detail__summary">{{ detail.summary }}</p>
 
         <RiskFlagList :flags="detail.risk_flags" />
 
-        <van-cell-group inset class="request-detail__meta">
-          <van-cell :title="t('request.sourceToken')" :value="detail.token.name" />
-          <van-cell :title="t('request.workingDir')" :label="detail.session.cwd" />
-          <van-cell v-if="detail.session.project_name !== ''" :title="t('request.project')" :value="detail.session.project_name" />
-          <van-cell :title="t('inbox.pending')">
-            <template #label>
-              <WaitTimer
-                :created-at="detail.created_at"
-                :wait-until="detail.wait_until ?? null"
-                :seconds-left="detail.seconds_left"
+        <!-- 桌面端两栏：左列命令与元信息，右列吸顶决策面板；窄宽度自动堆叠 -->
+        <div class="request-detail__cols">
+          <div class="request-detail__main">
+            <van-cell-group inset class="request-detail__meta">
+              <van-cell :title="t('request.sourceToken')" :value="detail.token.name" />
+              <van-cell :title="t('request.workingDir')" :label="detail.session.cwd" />
+              <van-cell v-if="detail.session.project_name !== ''" :title="t('request.project')" :value="detail.session.project_name" />
+              <van-cell title-class="request-detail__wait-title">
+                <template #title>
+                  <span class="request-detail__wait-label">{{ t('request.waitedFor') }}</span>
+                </template>
+                <template #label>
+                  <WaitTimer
+                    compact
+                    :created-at="detail.created_at"
+                    :wait-until="detail.wait_until ?? null"
+                    :seconds-left="detail.seconds_left"
+                  />
+                </template>
+              </van-cell>
+              <van-cell :title="t('tokens.createdAt')" :value="formatDate(detail.created_at)" />
+            </van-cell-group>
+
+            <RequestContent :detail="detail" />
+          </div>
+
+          <aside class="request-detail__side">
+            <template v-if="isPending">
+              <QuestionForm
+                v-if="kind === 'question' && questions.length > 0"
+                :questions="questions"
+                :disabled="submitting"
+                @submit="answerFromForm"
               />
+              <div class="request-detail__decide card">
+                <DecisionPanel :kind="kind" :submitting="submitting" @decide="decide" />
+              </div>
             </template>
-          </van-cell>
-          <van-cell :title="t('tokens.createdAt')" :value="formatDate(detail.created_at)" />
-        </van-cell-group>
 
-        <RequestContent :detail="detail" />
-
-        <template v-if="isPending">
-          <QuestionForm
-            v-if="kind === 'question' && questions.length > 0"
-            :questions="questions"
-            :disabled="submitting"
-            @submit="answerFromForm"
-          />
-          <DecisionPanel :kind="kind" :submitting="submitting" @decide="decide" />
-        </template>
-
-        <div v-else class="request-detail__resolved" data-testid="request-resolved">
-          <van-cell-group inset>
-            <van-cell :title="t('request.decidedAs')" :value="answered ?? statusLabel" />
-            <van-cell v-if="decision !== null && decision.message !== undefined" :title="t('request.decisionMessage')" :label="decision.message" />
-            <van-cell v-if="decision !== null && decision.answers !== undefined" :title="t('request.decisionAnswers')">
-              <template #label>
-                <span v-for="(value, key) in decision.answers" :key="key" class="request-detail__answer">
-                  {{ key }}: {{ value }}
-                </span>
-              </template>
-            </van-cell>
-            <van-cell v-if="responseLabel !== ''" :title="t('request.responseStatus')" :value="responseLabel" />
-          </van-cell-group>
+            <div v-else class="request-detail__resolved" data-testid="request-resolved">
+              <van-cell-group inset>
+                <van-cell :title="t('request.decidedAs')" :value="answered ?? statusLabel" />
+                <van-cell v-if="decision !== null && decision.message !== undefined" :title="t('request.decisionMessage')" :label="decision.message" />
+                <van-cell v-if="decision !== null && decision.answers !== undefined" :title="t('request.decisionAnswers')">
+                  <template #label>
+                    <span v-for="(value, key) in decision.answers" :key="key" class="request-detail__answer">
+                      {{ key }}: {{ value }}
+                    </span>
+                  </template>
+                </van-cell>
+                <van-cell v-if="responseLabel !== ''" :title="t('request.responseStatus')" :value="responseLabel" />
+              </van-cell-group>
+            </div>
+          </aside>
         </div>
       </div>
     </template>
@@ -221,41 +235,96 @@ function goBack(): void {
 
 <style lang="scss" scoped>
 .request-detail {
-  padding-bottom: 32px;
+  padding-bottom: var(--sp-6);
 
   &__loading {
-    padding: 32px;
+    padding: var(--sp-6);
     text-align: center;
   }
 
   &__body {
-    padding: 8px 12px;
+    padding: var(--sp-3) var(--sp-4) 0;
+    max-width: var(--col-max);
+    margin: 0 auto;
+    width: 100%;
   }
 
   &__head {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
   }
 
   &__tool {
-    font-size: 16px;
+    font-size: var(--fs-17);
     font-weight: 600;
+    color: var(--ink-1);
+    font-family: var(--font-mono);
   }
 
   &__summary {
-    font-size: 13px;
-    color: var(--van-text-color-2, #646566);
-    margin: 6px 0;
+    font-size: var(--fs-13);
+    line-height: 1.6;
+    color: var(--ink-2);
+    margin: 6px 0 var(--sp-2);
     white-space: pre-wrap;
+    word-break: break-all;
   }
 
   &__meta {
-    margin: 8px 0;
+    margin: var(--sp-3) 0;
+  }
+
+  &__wait-label {
+    font-size: var(--fs-14);
+    color: var(--ink-1);
+  }
+
+  // 决策区：白卡+投影，视觉上“钉住”，与上方信息区分层。
+  // 桌面端右列吸顶，像一个常驻的审批托盘；窄宽度堆叠回正文之后。
+  &__cols {
+    display: block;
+  }
+
+  &__main {
+    min-width: 0;
+  }
+
+  &__side {
+    min-width: 0;
+  }
+
+  @media (min-width: 1024px) {
+    &__cols {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: var(--sp-5);
+      align-items: start;
+    }
+
+    &__side {
+      position: sticky;
+      top: 76px;
+    }
+  }
+
+  &__decide {
+    padding: var(--sp-4);
+    box-shadow: var(--shadow-md);
+    border-radius: var(--radius-md);
+
+    // 面板自身的外距并进卡片内边距，两栏/堆叠两种布局里间距一致。
+    :deep(.decision-panel) {
+      margin-top: 0;
+    }
   }
 
   &__resolved {
-    margin-top: 16px;
+    margin-top: var(--sp-4);
+
+    @media (min-width: 1024px) {
+      margin-top: 0;
+    }
   }
 
   &__answer {

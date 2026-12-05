@@ -1,6 +1,9 @@
 // 简体中文文案（默认语言）。用词以 GLOSSARY.md 为准：请求、决策、
 // 提醒、指令、交回本地（界面文案“交给本机处理”）、收件箱。
 export default {
+  app: {
+    title: 'Hermes · 远程审批',
+  },
   common: {
     confirm: '确认',
     cancel: '取消',
@@ -52,9 +55,14 @@ export default {
   inbox: {
     title: '收件箱',
     pending: '待处理的请求',
-    empty: '没有待处理的请求',
+    pendingCount: '{count} 条待处理',
+    empty: '没有待处理的请求，一切都在掌控中',
     notices: '最近的提醒',
     noticesEmpty: '还没有提醒',
+    onboardTitle: '接入 Claude Code',
+    onboardBody: '先创建一条 Token，再把 hook 配置粘进 Claude Code 的设置里。之后，每一次需要你确认的请求都会出现在这里。',
+    onboardCta: '去创建 Token',
+    onboardHint: '约需两分钟',
   },
   request: {
     kindPermission: '权限确认',
@@ -197,11 +205,12 @@ export default {
     pushUnsupported: '当前浏览器不支持推送',
     channelFailed: '通知渠道设置保存失败',
     timing: '提醒与等待',
-    graceSeconds: '通知延迟（秒）',
-    waitSeconds: '最长等待（秒）',
-    presenceSeconds: '在电脑前判定（秒）',
-    followupSeconds: '追问窗口（秒）',
+    graceSeconds: '通知延迟',
+    waitSeconds: '最长等待',
+    presenceSeconds: '在电脑前判定',
+    followupSeconds: '追问窗口',
     seconds: '秒',
+    unitSeconds: '秒',
     rangeInvalid: '请输入 {min} 到 {max} 之间的整数',
     saved: '已保存',
     timingHint:

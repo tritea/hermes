@@ -35,21 +35,34 @@ async function submit(): Promise<void> {
 
 <template>
   <div class="auth-page">
-    <h1 class="auth-page__title">{{ t('auth.forgotTitle') }}</h1>
-    <van-form v-if="!sent" @submit="submit">
-      <van-cell-group inset>
-        <van-field v-model="email" name="email" :label="t('auth.email')" type="email" inputmode="email" required />
-      </van-cell-group>
-      <div class="auth-page__actions">
-        <van-button round block type="primary" native-type="submit" :loading="submitting" data-testid="forgot-submit">
-          {{ t('auth.forgotBtn') }}
-        </van-button>
-        <div class="auth-page__links">
-          <router-link to="/login">{{ t('auth.toLogin') }}</router-link>
+    <div class="auth-brand">
+      <span class="auth-brand__mark" aria-hidden="true">H</span>
+      <span class="auth-brand__name">Hermes</span>
+    </div>
+    <div class="auth-card">
+      <h1 class="auth-page__title">{{ t('auth.forgotTitle') }}</h1>
+      <van-form v-if="!sent" @submit="submit">
+        <div class="auth-fields">
+          <van-field
+            v-model="email"
+            name="email"
+            left-icon="manager-o"
+            :placeholder="t('auth.email')"
+            type="email"
+            inputmode="email"
+          />
         </div>
-      </div>
-    </van-form>
-    <p v-else class="auth-page__hint" data-testid="forgot-sent">{{ t('auth.forgotHint') }}</p>
+        <div class="auth-page__actions">
+          <van-button round block type="primary" size="large" native-type="submit" :loading="submitting" data-testid="forgot-submit">
+            {{ t('auth.forgotBtn') }}
+          </van-button>
+          <div class="auth-page__links">
+            <router-link to="/login">{{ t('auth.toLogin') }}</router-link>
+          </div>
+        </div>
+      </van-form>
+      <p v-else class="auth-page__sent" data-testid="forgot-sent">{{ t('auth.forgotHint') }}</p>
+    </div>
   </div>
 </template>
 

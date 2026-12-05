@@ -8,6 +8,7 @@ import { ApiError } from '@/api/client'
 import { listClaudeSessions } from '@/api/endpoints'
 import type { SessionSummary } from '@/api/schema'
 import { formatDate } from '@/utils/format'
+import AppHeader from '@/components/AppHeader.vue'
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -46,48 +47,99 @@ function stateLabel(session: SessionSummary): string {
 
 <template>
   <div class="sessions-page">
-    <van-nav-bar :title="t('sessions.title')" />
-    <van-loading v-if="state === 'loading'" class="sessions-page__loading" />
+    <AppHeader :title="t('sessions.title')" />
+    <van-skeleton v-if="state === 'loading'" class="sessions-page__skeleton" title :row="2" :loading="true" />
+    <van-skeleton v-if="state === 'loading'" class="sessions-page__skeleton" title :row="2" :loading="true" />
     <van-empty v-else-if="state === 'error'" :description="t('common.loadFailed')">
-      <van-button size="small" plain @click="refresh">{{ t('common.retry') }}</van-button>
+      <van-button size="small" plain type="primary" @click="refresh">{{ t('common.retry') }}</van-button>
     </van-empty>
     <van-empty v-else-if="sessions.length === 0" data-testid="sessions-empty" :description="t('sessions.empty')" />
-    <van-cell-group v-else inset data-testid="sessions-list">
+    <div v-else class="sessions-page__list" data-testid="sessions-list">
       <van-cell
         v-for="session in sessions"
         :key="session.id"
-        :title="session.project_name === undefined || session.project_name === '' ? session.id : session.project_name"
-        :label="`${session.token_name ?? ''}${session.cwd === undefined ? '' : (session.token_name === undefined ? '' : ' · ') + session.cwd}`"
+        class="sessions-page__row"
         is-link
         :to="`/sessions/${session.id}`"
       >
+        <template #title>
+          <span class="sessions-page__name">{{ session.project_name === undefined || session.project_name === '' ? session.id : session.project_name }}</span>
+          <span class="sessions-page__state" :class="`sessions-page__state--${session.state ?? 'idle'}`">{{ stateLabel(session) }}</span>
+        </template>
+        <template #label>
+          {{ `${session.token_name ?? ''}${session.cwd === undefined ? '' : (session.token_name === undefined ? '' : ' · ') + session.cwd}` }}
+        </template>
         <template #value>
-          <span class="sessions-page__state">{{ stateLabel(session) }}</span>
-          <span v-if="session.last_event_at !== undefined && session.last_event_at !== null" class="sessions-page__time">{{ formatDate(session.last_event_at) }}</span>
+          <span v-if="session.last_event_at !== undefined && session.last_event_at !== null" class="sessions-page__time tabular">{{ formatDate(session.last_event_at) }}</span>
         </template>
       </van-cell>
-    </van-cell-group>
+    </div>
   </div>
 </template>
 
 <style lang="scss" scoped>
 .sessions-page {
-  padding-bottom: 60px;
+  padding-bottom: calc(60px + var(--sp-4));
 
-  &__loading {
-    padding: 32px;
-    text-align: center;
+  &__skeleton {
+    margin: var(--sp-4);
+    padding: var(--sp-3);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+  }
+
+  &__list {
+    padding: var(--sp-3) var(--sp-4) 0;
+    max-width: var(--col-max);
+    margin: 0 auto;
+    width: 100%;
+
+    :deep(.van-cell-group--inset),
+    .van-cell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      margin-bottom: var(--sp-2);
+      box-shadow: var(--shadow-xs);
+    }
+  }
+
+  &__name {
+    font-weight: 600;
+    margin-right: var(--sp-2);
   }
 
   &__state {
-    font-size: 12px;
-    color: var(--van-primary-color, #1989fa);
+    display: inline-block;
+    font-size: var(--fs-11);
+    font-weight: 600;
+    border-radius: 6px;
+    padding: 1px 7px;
+    background: var(--surface-2);
+    color: var(--ink-3);
+    vertical-align: 1px;
+
+    &--running {
+      background: var(--accent-tint);
+      color: var(--accent-strong);
+    }
+
+    &--waiting {
+      background: var(--warning-tint);
+      color: var(--warning);
+    }
+
+    &--ended {
+      background: transparent;
+      color: var(--ink-4);
+    }
   }
 
   &__time {
     display: block;
-    font-size: 12px;
-    color: var(--van-text-color-3, #c8c9cc);
+    font-size: var(--fs-12);
+    color: var(--ink-4);
   }
 }
 </style>

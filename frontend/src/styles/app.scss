@@ -1,30 +1,235 @@
-// 全局基础样式与设计 tokens（system-design 第 7 节“样式用 SCSS tokens”）。
+// 全局基础样式与共享类（system-design 第 7 节“样式用 SCSS tokens”）。
+// 设计 tokens 见 tokens.scss；本文件只放跨页面的公共类：页面壳、代码卡、
+// 分区标题、空态插画、微交互。
 // 安全约束：全站不渲染 HTML/Markdown，等宽内容一律纯文本展示。
-:root {
-  // 字体 tokens
-  --hermes-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
-
-  // 颜色沿用 Vant CSS 变量，另加少量自有 token。
-  --hermes-risk-color: #ee0a24;
-}
+@use './tokens' as *;
 
 html,
 body {
   margin: 0;
   padding: 0;
-  background: var(--van-background, #f7f8fa);
+  background: var(--bg);
+  color: var(--ink-1);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
 
-// 纯文本等宽块：命令、完整工具输入、计划全文、hook 配置。pre-wrap 保证
-// 换行与空白原样，long words 换行保证移动端不横向溢出；内容永不截断。
+// 边框盒模型全局统一：自建布局元素（header/section/article 等）的
+// width:100% + padding 不再把 padding 挤出视口。
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+// 页面壳：手机/平板居中窄壳；桌面（≥1024px）让位给左侧固定侧栏，
+// 主区占余下宽度，内部由各页面的 --col-max 列控制。
+.app-shell {
+  min-height: 100vh;
+  max-width: 768px;
+  margin: 0 auto;
+}
+
+@media (min-width: 1024px) {
+  .app-shell {
+    max-width: none;
+    padding-left: 220px; // 与侧栏同宽
+  }
+
+  // 认证页整页居中不受侧栏让位影响：未登录时没有侧栏，壳的让位内边距
+  // 会把居中卡推到视口中线偏右。让认证页自己占满视口居中。
+  .app-shell:has(> .auth-page) {
+    padding-left: 0;
+  }
+}
+
+.van-tabbar {
+  max-width: 768px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-top: 1px solid var(--border);
+
+  .van-tabbar-item {
+    transition: color var(--dur) var(--ease);
+
+    .van-tabbar-item__icon {
+      transition: transform var(--dur) var(--ease);
+    }
+
+    &.van-tabbar-item--active {
+      font-weight: 600;
+
+      .van-tabbar-item__icon {
+        transform: translateY(-1px);
+      }
+    }
+  }
+
+  // 平板（768–1023px）：底部导航变成悬浮的圆角胶囊，与内容列同宽居中；
+  // 手机端保持贴底全宽；桌面端整个让位给左侧侧栏。
+  @media (min-width: 768px) and (max-width: 1023.98px) {
+    max-width: 640px;
+    bottom: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-md);
+    overflow: hidden;
+  }
+
+  @media (min-width: 1024px) {
+    display: none !important;
+  }
+}
+
+// 导航栏：细线底边、标题加重；页面内自建头部（AppHeader）也走同一口径。
+.van-nav-bar {
+  border-bottom: 1px solid var(--border);
+
+  .van-nav-bar__title {
+    font-weight: 600;
+    letter-spacing: 0.01em;
+  }
+}
+
+// 按钮按压微缩（150ms ease-out 的体系动效）。
+.van-button {
+  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
+    background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+
+  &:active {
+    transform: scale(0.97);
+  }
+}
+
+// 主按钮的克制投影：只有实心主色按钮才有。
+.van-button--primary:not(.van-button--plain):not(.van-button--disabled) {
+  box-shadow: 0 4px 12px var(--accent-ring);
+}
+
+// —— 页面公共结构 ——
+.page-pad {
+  padding: var(--sp-3) var(--sp-4) var(--sp-6);
+}
+
+// 分区标题：13px 加重、小号灰字、带字距，Linear 式的安静分节。
+.section-title {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--ink-3);
+  letter-spacing: 0.05em;
+  margin: 0 0 var(--sp-2);
+  padding: 0 var(--sp-1);
+}
+
+// —— 代码卡：暗面等宽（命令、完整输入、hook 配置、Token 明文）——
+// pre-wrap 保证换行与空白原样，long words 换行保证移动端不横向溢出；
+// 内容永不截断。纯文本节点，无任何 HTML 渲染。
 .mono-text {
-  font-family: var(--hermes-font-mono);
+  font-family: var(--font-mono);
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
   overflow-wrap: anywhere;
   margin: 0;
-  color: var(--van-text-color, #323233);
+  background: var(--code-bg);
+  color: var(--code-text);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+// 代码卡头部：左侧小标签，右侧可选动作（复制）。
+.code-card {
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--code-bg);
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 8px 12px;
+    background: rgba(255, 255, 255, 0.04);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  &__label {
+    font-family: var(--font-mono);
+    font-size: var(--fs-12);
+    font-weight: 600;
+    color: var(--code-muted);
+    letter-spacing: 0.02em;
+  }
+
+  &__copy {
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: transparent;
+    color: var(--code-text);
+    font-size: var(--fs-12);
+    padding: 2px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+
+    &:active {
+      background: rgba(255, 255, 255, 0.1);
+    }
+  }
+
+  .mono-text {
+    border-radius: 0;
+    padding: 10px 12px;
+  }
+}
+
+// —— 计时与数字：等宽数字，跳动不抖版 ——
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+// —— 卡片通用：白底、圆角 12、细线 + 极软投影；指针设备上轻微抬起 ——
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+}
+
+@media (hover: hover) {
+  .card--hover {
+    transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
+      border-color var(--dur) var(--ease);
+
+    &:hover {
+      transform: translateY(-1px);
+      box-shadow: var(--shadow-sm);
+      border-color: var(--border-strong);
+    }
+  }
+}
+
+// —— 路由切换：轻微上浮淡入（120–150ms）——
+.page-enter-active {
+  transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+
+.page-leave-active {
+  transition: opacity 100ms var(--ease);
+}
+
+.page-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.page-leave-to {
+  opacity: 0;
+}
+
+// 单元格组的投影收一收：Vant inset 组加一层极软投影与描边。
+.van-cell-group--inset {
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
 }

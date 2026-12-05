@@ -14,6 +14,7 @@ import { disablePush, enablePush } from '@/push/enroll'
 import type { PushEnrollState } from '@/push/enroll'
 import { locales, persistLocale } from '@/i18n'
 import type { Locale } from '@/i18n'
+import AppHeader from '@/components/AppHeader.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRequestsStore } from '@/stores/requests'
 import { useNoticesStore } from '@/stores/notices'
@@ -193,129 +194,143 @@ async function signOut(): Promise<void> {
 
 <template>
   <div class="settings-page">
-    <van-nav-bar :title="t('settings.title')" />
+    <AppHeader :title="t('settings.title')" />
 
-    <div class="settings-page__section">
-      <h2>{{ t('settings.account') }}</h2>
-      <van-cell-group inset>
-        <van-cell :title="t('auth.email')" :value="auth.user?.email ?? '—'" data-testid="settings-email" />
-        <van-cell :title="t('admin.title')" :value="auth.user?.role ?? '—'" :to="auth.user?.role === 'admin' ? '/admin' : undefined" is-link />
-      </van-cell-group>
-    </div>
-
-    <div class="settings-page__section">
-      <h2>{{ t('settings.changePassword') }}</h2>
-      <van-form @submit="changePassword">
+    <div class="settings-page__body">
+      <div class="settings-page__section">
+        <h2 class="section-title">{{ t('settings.account') }}</h2>
         <van-cell-group inset>
-          <van-field v-model="currentPassword" type="password" :label="t('settings.currentPassword')" autocomplete="current-password" required />
-          <van-field v-model="newPassword" type="password" :label="t('settings.newPassword')" autocomplete="new-password" required />
-          <van-field v-model="confirmNew" type="password" :label="t('settings.confirmNewPassword')" autocomplete="new-password" required />
+          <van-cell :title="t('auth.email')" :value="auth.user?.email ?? '—'" data-testid="settings-email" />
+          <van-cell :title="t('admin.title')" :value="auth.user?.role ?? '—'" :to="auth.user?.role === 'admin' ? '/admin' : undefined" is-link />
         </van-cell-group>
-        <div class="settings-page__actions">
-          <van-button round type="primary" size="small" native-type="submit" :loading="changing" data-testid="change-password">
-            {{ t('settings.changeBtn') }}
-          </van-button>
-        </div>
-      </van-form>
-    </div>
+      </div>
 
-    <div class="settings-page__section">
-      <h2>{{ t('settings.language') }}</h2>
-      <van-cell-group inset>
-        <van-cell :title="t('settings.language')">
-          <template #value>
-            <van-radio-group :model-value="localeValue" direction="horizontal" @update:model-value="onLocaleChange">
-              <van-radio v-for="item in locales" :key="item" :name="item" data-testid="locale-option">
-                {{ item === 'zh-CN' ? t('settings.langZh') : t('settings.langEn') }}
-              </van-radio>
-            </van-radio-group>
-          </template>
-        </van-cell>
-      </van-cell-group>
-    </div>
+      <div class="settings-page__section">
+        <h2 class="section-title">{{ t('settings.changePassword') }}</h2>
+        <van-form @submit="changePassword">
+          <van-cell-group inset>
+            <van-field v-model="currentPassword" type="password" :label="t('settings.currentPassword')" autocomplete="current-password" required />
+            <van-field v-model="newPassword" type="password" :label="t('settings.newPassword')" autocomplete="new-password" required />
+            <van-field v-model="confirmNew" type="password" :label="t('settings.confirmNewPassword')" autocomplete="new-password" required />
+          </van-cell-group>
+          <div class="settings-page__actions">
+            <van-button round type="primary" size="small" native-type="submit" :loading="changing" data-testid="change-password">
+              {{ t('settings.changeBtn') }}
+            </van-button>
+          </div>
+        </van-form>
+      </div>
 
-    <div class="settings-page__section">
-      <h2>{{ t('settings.channels') }}</h2>
-      <van-cell-group inset>
-        <van-cell :title="t('settings.emailChannel')" :label="t('settings.emailChannelHint')">
-          <template #right-icon>
-            <van-switch
-              size="20"
-              :model-value="emailOn"
-              :disabled="channelBusy"
-              data-testid="settings-email-toggle"
-              @update:model-value="onEmailChange"
-            />
-          </template>
-        </van-cell>
-        <van-cell :title="t('settings.pushChannel')" :label="t('settings.pushChannelHint')">
-          <template #right-icon>
-            <van-switch
-              size="20"
-              :model-value="pushOn"
-              :disabled="channelBusy"
-              data-testid="settings-push-toggle"
-              @update:model-value="onPushChange"
-            />
-          </template>
-        </van-cell>
-      </van-cell-group>
-    </div>
+      <div class="settings-page__section">
+        <h2 class="section-title">{{ t('settings.language') }}</h2>
+        <van-cell-group inset>
+          <van-cell :title="t('settings.language')">
+            <template #value>
+              <van-radio-group :model-value="localeValue" direction="horizontal" @update:model-value="onLocaleChange">
+                <van-radio v-for="item in locales" :key="item" :name="item" data-testid="locale-option">
+                  {{ item === 'zh-CN' ? t('settings.langZh') : t('settings.langEn') }}
+                </van-radio>
+              </van-radio-group>
+            </template>
+          </van-cell>
+        </van-cell-group>
+      </div>
 
-    <div class="settings-page__section">
-      <h2>{{ t('settings.timing') }}</h2>
-      <van-cell-group inset>
-        <van-field
-          v-for="f in numberFields"
-          :key="f.key"
-          :label="t(f.labelKey)"
-          type="digit"
-          inputmode="numeric"
-          :model-value="numberValues[f.key]"
-          :placeholder="t('settings.seconds')"
-          :data-testid="`settings-${f.key}`"
-          @update:model-value="(v: string) => (numberValues[f.key] = v)"
-          @blur="saveNumberField(f.key, f.min, f.max)"
-        />
-      </van-cell-group>
-      <div class="settings-page__hint">{{ t('settings.timingHint') }}</div>
-    </div>
+      <div class="settings-page__section">
+        <h2 class="section-title">{{ t('settings.channels') }}</h2>
+        <van-cell-group inset>
+          <van-cell :title="t('settings.emailChannel')" :label="t('settings.emailChannelHint')">
+            <template #right-icon>
+              <van-switch
+                size="20"
+                :model-value="emailOn"
+                :disabled="channelBusy"
+                data-testid="settings-email-toggle"
+                @update:model-value="onEmailChange"
+              />
+            </template>
+          </van-cell>
+          <van-cell :title="t('settings.pushChannel')" :label="t('settings.pushChannelHint')">
+            <template #right-icon>
+              <van-switch
+                size="20"
+                :model-value="pushOn"
+                :disabled="channelBusy"
+                data-testid="settings-push-toggle"
+                @update:model-value="onPushChange"
+              />
+            </template>
+          </van-cell>
+        </van-cell-group>
+      </div>
 
-    <div class="settings-page__section">
-      <van-button block plain type="danger" :loading="signingOut" data-testid="logout" @click="signOut">
-        {{ t('settings.logout') }}
-      </van-button>
+      <div class="settings-page__section">
+        <h2 class="section-title">{{ t('settings.timing') }}</h2>
+        <van-cell-group inset>
+          <van-field
+            v-for="f in numberFields"
+            :key="f.key"
+            :label="t(f.labelKey)"
+            type="digit"
+            inputmode="numeric"
+            :model-value="numberValues[f.key]"
+            :placeholder="t('settings.seconds')"
+            :data-testid="`settings-${f.key}`"
+            @update:model-value="(v: string) => (numberValues[f.key] = v)"
+            @blur="saveNumberField(f.key, f.min, f.max)"
+          >
+            <template #extra>
+              <span class="settings-page__unit">{{ t('settings.unitSeconds') }}</span>
+            </template>
+          </van-field>
+        </van-cell-group>
+        <div class="settings-page__hint">{{ t('settings.timingHint') }}</div>
+      </div>
+
+      <div class="settings-page__section">
+        <van-button block plain type="danger" :loading="signingOut" data-testid="logout" @click="signOut">
+          {{ t('settings.logout') }}
+        </van-button>
+      </div>
     </div>
   </div>
 </template>
 
 <style lang="scss" scoped>
 .settings-page {
-  padding-bottom: 60px;
+  padding-bottom: calc(60px + var(--sp-4));
 
-  &__hint {
-    padding: 8px 16px;
-    font-size: 12px;
-    color: var(--van-text-color-2, #969799);
-  }
+  &__body {
+    padding: var(--sp-3) var(--sp-4) 0;
+    max-width: var(--col-max);
+    margin: 0 auto;
+    width: 100%;
 
-  &__section {
-    padding: 8px 12px;
-
-    h2 {
-      font-size: 15px;
-      margin: 8px 0;
+    :deep(.van-cell-group--inset) {
+      margin: 0;
     }
   }
 
-  &__actions {
-    margin: 10px 16px;
-    text-align: right;
+  &__section {
+    margin-bottom: var(--sp-5);
   }
 
-  &__cell-label {
-    font-size: 12px;
-    color: var(--van-text-color-3, #c8c9cc);
+  &__unit {
+    font-size: var(--fs-13);
+    color: var(--ink-3);
+    padding-left: var(--sp-1);
+  }
+
+  &__hint {
+    padding: var(--sp-2) var(--sp-1) 0;
+    font-size: var(--fs-12);
+    line-height: 1.6;
+    color: var(--ink-3);
+  }
+
+  &__actions {
+    margin: var(--sp-3) 0 0;
+    text-align: right;
   }
 }
 </style>

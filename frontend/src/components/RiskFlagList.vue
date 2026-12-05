@@ -15,10 +15,10 @@ function labelOf(flag: string): string {
 
 <template>
   <div v-if="props.flags.length > 0" class="risk-flags" data-testid="risk-flags">
-    <span class="risk-flags__title">{{ t('request.riskTitle') }}</span>
-    <van-tag v-for="flag in props.flags" :key="flag" type="danger" size="large" class="risk-flags__tag">
+    <span class="risk-flags__title"><van-icon name="warning-o" />{{ t('request.riskTitle') }}</span>
+    <span v-for="flag in props.flags" :key="flag" class="risk-flags__chip">
       {{ labelOf(flag) }}
-    </van-tag>
+    </span>
   </div>
 </template>
 
@@ -28,17 +28,29 @@ function labelOf(flag: string): string {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 8px 0;
+  margin: var(--sp-2) 0;
+  padding: 8px 10px;
+  background: var(--danger-tint);
+  border: 1px solid rgba(229, 72, 77, 0.18);
+  border-radius: var(--radius-sm);
 
   &__title {
-    color: var(--van-danger-color, #ee0a24);
-    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--danger);
+    font-size: var(--fs-12);
     font-weight: 600;
     margin-right: 2px;
   }
 
-  &__tag {
+  &__chip {
+    font-size: var(--fs-12);
     font-weight: 600;
+    color: var(--danger-strong);
+    background: var(--surface);
+    border-radius: 6px;
+    padding: 2px 8px;
   }
 }
 </style>

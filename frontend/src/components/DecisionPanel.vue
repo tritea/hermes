@@ -1,11 +1,13 @@
 <script setup lang="ts">
 // 决策操作面板（api.md 第 7 节决策表、system-design 第 7 节“决策操作”）：
 // - 同意分两步：第一次点击变“确认同意”，再点才提交；约 3 秒不操作复位；
-//   同意不是默认焦点，也不与拒绝相邻（中间隔着交给本机处理）。
+//   同意不是默认焦点，也不与拒绝相邻（中间隔着交给本机处理的说明）。
 // - 拒绝一键；拒绝并附言展开文本框（≤2000 字）；拒绝并停止是独立按钮
 //   （仅权限类）；交给本机处理一键，文案说明它只是 Hermes 停止等待。
 // - 按请求类型裁剪：question 不给同意（由 QuestionForm 提交答案），
 //   question/plan 不给拒绝并停止（契约表未列）。
+// 视觉：拒绝是安静的描边按钮；同意单独成区、主色实心大按钮；布防后
+// 变“确认同意”并转实心警示红。
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DecisionBody } from '@/api/endpoints'
@@ -123,7 +125,7 @@ onBeforeUnmount(disarm)
     </div>
 
     <div class="decision-panel__row">
-      <van-button v-if="interruptVisible" plain type="danger" :disabled="props.submitting" data-testid="deny-interrupt" @click="onDenyInterruptClick">
+      <van-button v-if="interruptVisible" plain :disabled="props.submitting" data-testid="deny-interrupt" @click="onDenyInterruptClick">
         {{ t('decision.denyAndStop') }}
       </van-button>
       <van-button plain :disabled="props.submitting" data-testid="handback" @click="onHandbackClick">
@@ -137,6 +139,7 @@ onBeforeUnmount(disarm)
         :type="armed ? 'danger' : 'primary'"
         round
         block
+        size="large"
         :disabled="props.submitting"
         :data-testid="armed ? 'allow-confirm' : 'allow'"
         @click="onAllowClick"
@@ -152,44 +155,61 @@ onBeforeUnmount(disarm)
 
 <style lang="scss" scoped>
 .decision-panel {
-  margin-top: 16px;
+  margin-top: var(--sp-4);
 
   &__row {
     display: flex;
-    gap: 10px;
-    margin-bottom: 10px;
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-2);
 
     .van-button {
       flex: 1;
+      font-weight: 500;
+    }
+
+    // 拒绝一排用暖红描边；“拒绝并停止/交给本机处理”一排用中性描边。
+    &:first-of-type .van-button--danger {
+      --van-button-plain-danger-background: var(--danger-tint);
+    }
+
+    &:last-of-type {
+      margin-bottom: var(--sp-1);
+
+      .van-button {
+        color: var(--ink-2);
+        border-color: var(--border-strong);
+      }
     }
   }
 
   &__message {
-    margin-bottom: 10px;
+    margin-bottom: var(--sp-2);
 
     .van-button {
-      margin-top: 8px;
+      margin-top: var(--sp-2);
     }
   }
 
   &__handback-hint {
-    font-size: 12px;
-    color: var(--van-text-color-3, #c8c9cc);
-    margin: 0 0 4px;
+    font-size: var(--fs-12);
+    line-height: 1.5;
+    color: var(--ink-3);
+    margin: 0 0 var(--sp-2);
   }
 
   // 同意单独成区，与拒绝隔开（不和拒绝相邻，也不是默认焦点）。
   &__allow-zone {
-    margin-top: 20px;
-    padding-top: 12px;
-    border-top: 1px dashed var(--van-border-color, #ebedf0);
+    margin-top: var(--sp-5);
+    padding-top: var(--sp-4);
+    border-top: 1px dashed var(--border-strong);
   }
 
   &__two-step-hint {
     text-align: center;
-    font-size: 12px;
-    color: var(--van-danger-color, #ee0a24);
-    margin: 8px 0 0;
+    font-size: var(--fs-12);
+    color: var(--danger);
+    font-weight: 500;
+    margin: var(--sp-2) 0 0;
   }
 }
 </style>

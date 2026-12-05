@@ -1,0 +1,87 @@
+<script setup lang="ts">
+// 页面头部：标题居左、动作居右、细线底边；back 为 true 时渲染返回箭头
+//（点击只发事件，去向由页面决定）。所有二级页统一用这一种头部，替代
+// Vant 居中标题的 nav-bar。
+import { useI18n } from 'vue-i18n'
+
+withDefaults(defineProps<{ title: string; back?: boolean }>(), { back: false })
+
+const emit = defineEmits<{ back: [] }>()
+
+const { t } = useI18n({ useScope: 'global' })
+</script>
+
+<template>
+  <header class="app-header">
+    <div class="app-header__inner">
+      <button v-if="back" type="button" class="app-header__back" :aria-label="t('common.back')" data-testid="header-back" @click="emit('back')">
+        <van-icon name="arrow-left" />
+      </button>
+      <h1 class="app-header__title">{{ title }}</h1>
+      <div class="app-header__actions">
+        <slot name="actions" />
+      </div>
+    </div>
+  </header>
+</template>
+
+<style lang="scss" scoped>
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: rgba(245, 246, 249, 0.92);
+  backdrop-filter: blur(6px);
+  border-bottom: 1px solid var(--border);
+
+  // 内容列对齐：桌面端头部内容与 640px 页面列同宽居中，手机端自然满宽。
+  &__inner {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: 52px;
+    max-width: var(--col-max);
+    margin: 0 auto;
+    padding: 0 var(--sp-2);
+  }
+
+  &__back {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 18px;
+    cursor: pointer;
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+
+    &:active {
+      background: var(--accent-tint);
+      color: var(--accent);
+    }
+  }
+
+  &__title {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-17);
+    font-weight: 600;
+    color: var(--ink-1);
+    letter-spacing: 0.01em;
+    margin: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+}
+</style>

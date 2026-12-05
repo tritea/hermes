@@ -1,38 +1,124 @@
-// 认证页共用布局：窄栏、居中标题、链接行。
+// 认证页共用布局：极浅灰底 + 顶部一抹主色光晕，品牌字标在上，居中白卡。
+// 五个认证页（登录/注册/验证码/找回/重置）共享这一种气质。
 .auth-page {
-  max-width: 26rem;
-  margin: 0 auto;
-  padding: 2.5rem 1rem 2rem;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-6) var(--sp-4);
+  box-sizing: border-box;
+  background:
+    radial-gradient(560px 280px at 50% -120px, var(--accent-ring), transparent 70%),
+    var(--bg);
+}
 
-  &__title {
-    font-size: 20px;
-    text-align: center;
-    margin: 0 0 20px;
-  }
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-5);
 
-  &__actions {
-    margin: 20px 16px 0;
-  }
-
-  &__links {
+  &__mark {
     display: flex;
-    justify-content: space-between;
-    margin-top: 14px;
-    font-size: 13px;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--radius-sm);
+    background: linear-gradient(135deg, var(--accent), var(--accent-strong));
+    color: #fff;
+    font-size: var(--fs-20);
+    font-weight: 700;
+    box-shadow: 0 4px 12px var(--accent-ring);
+  }
 
-    a {
-      color: var(--van-primary-color, #1989fa);
-      text-decoration: none;
+  &__name {
+    font-size: var(--fs-20);
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--ink-1);
+  }
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 24rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  padding: var(--sp-5) var(--sp-4) var(--sp-4);
+  box-sizing: border-box;
+}
+
+.auth-page__title {
+  font-size: var(--fs-17);
+  font-weight: 600;
+  color: var(--ink-1);
+  text-align: center;
+  margin: 0 0 var(--sp-4);
+}
+
+// 字段组：自成圆角块，行间细线；图标 + 占位文案的输入。
+.auth-fields {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface);
+
+  .van-field {
+    padding: 12px var(--sp-3);
+
+    .van-field__left-icon {
+      margin-right: var(--sp-2);
+      color: var(--ink-3);
+      font-size: 17px;
+    }
+
+    & + .van-field {
+      border-top: 1px solid var(--border);
     }
   }
+}
 
-  &__hint {
-    font-size: 12px;
-    color: var(--van-text-color-2, #646566);
-    margin: 14px 16px 0;
-  }
+.auth-page__actions {
+  margin-top: var(--sp-4);
+}
 
-  &__secondary {
-    margin-top: 10px;
+.auth-page__links {
+  display: flex;
+  justify-content: center;
+  gap: var(--sp-4);
+  margin-top: var(--sp-3);
+  font-size: var(--fs-13);
+
+  a {
+    color: var(--accent);
+    text-decoration: none;
+    font-weight: 500;
   }
+}
+
+.auth-page__hint {
+  font-size: var(--fs-12);
+  line-height: 1.6;
+  color: var(--ink-3);
+  margin: var(--sp-3) 0 0;
+  text-align: center;
+}
+
+.auth-page__secondary {
+  margin-top: var(--sp-2);
+}
+
+.auth-page__sent {
+  font-size: var(--fs-14);
+  line-height: 1.7;
+  color: var(--ink-2);
+  background: var(--success-tint);
+  border: 1px solid rgba(46, 165, 109, 0.2);
+  border-radius: var(--radius-sm);
+  padding: var(--sp-3) var(--sp-4);
+  text-align: left;
 }

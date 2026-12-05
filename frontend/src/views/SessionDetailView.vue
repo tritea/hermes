@@ -10,6 +10,7 @@ import { ApiError } from '@/api/client'
 import { cancelInstruction, createInstruction, getClaudeSession, listInstructions, listSessionEvents } from '@/api/endpoints'
 import type { Instruction, SessionDetail, SessionEvent } from '@/api/schema'
 import { formatDate } from '@/utils/format'
+import AppHeader from '@/components/AppHeader.vue'
 
 const BODY_MAX = 9000
 
@@ -154,143 +155,201 @@ function goBack(): void {
 
 <template>
   <div class="session-detail">
-    <van-nav-bar :title="t('sessions.detailTitle')" left-arrow @click-left="goBack" />
+    <AppHeader :title="t('sessions.detailTitle')" back @back="goBack" />
 
-    <van-loading v-if="loadFailed && !sessionMissing && session === null" class="session-detail__loading" />
+    <van-loading v-if="loadFailed && !sessionMissing && session === null" class="session-detail__loading" vertical />
 
     <van-empty v-if="sessionMissing" :description="t('sessions.sessionMissing')" data-testid="session-missing" />
     <template v-else-if="session !== null && !sessionMissing">
-      <van-cell-group inset class="session-detail__meta">
-        <van-cell :title="t('sessions.detailTitle')" :value="stateLabel(session)" data-testid="session-state" />
-        <van-cell v-if="session.project_name !== undefined" :title="t('request.project')" :value="session.project_name" />
-        <van-cell v-if="session.cwd !== undefined" :title="t('request.workingDir')" :label="session.cwd" />
-        <van-cell :title="t('sessions.tokenLabel')" :value="session.token_name ?? '—'" />
-        <van-cell :title="t('sessions.queuedLabel')" :value="String(session.queued_instructions)" data-testid="session-queued" />
-        <van-cell v-if="session.last_event_at !== undefined && session.last_event_at !== null" :title="t('sessions.lastEvent')" :value="formatDate(session.last_event_at)" />
-      </van-cell-group>
-
-      <van-tabs class="session-detail__tabs" @change="switchTab">
-        <!-- 指令队列 -->
-        <van-tab :title="t('sessions.instructions')">
-          <van-form @submit="send">
-            <van-cell-group inset>
-              <van-field
-                v-model="body"
-                type="textarea"
-                rows="2"
-                autosize
-                maxlength="9000"
-                show-word-limit
-                :placeholder="t('sessions.instructionPlaceholder')"
-                data-testid="instruction-body"
-              />
+      <div class="session-detail__content">
+        <!-- 桌面端两栏：左列会话摘要（吸顶），右列指令队列/时间线；窄宽度堆叠 -->
+        <div class="session-detail__panes">
+          <aside class="session-detail__aside">
+            <van-cell-group inset class="session-detail__meta">
+              <van-cell :title="t('sessions.detailTitle')" :value="stateLabel(session)" data-testid="session-state" />
+              <van-cell v-if="session.project_name !== undefined" :title="t('request.project')" :value="session.project_name" />
+              <van-cell v-if="session.cwd !== undefined" :title="t('request.workingDir')" :label="session.cwd" />
+              <van-cell :title="t('sessions.tokenLabel')" :value="session.token_name ?? '—'" />
+              <van-cell :title="t('sessions.queuedLabel')" :value="String(session.queued_instructions)" data-testid="session-queued" />
+              <van-cell v-if="session.last_event_at !== undefined && session.last_event_at !== null" :title="t('sessions.lastEvent')" :value="formatDate(session.last_event_at)" />
             </van-cell-group>
-            <p v-if="bodyTooLong" class="session-detail__error">{{ t('sessions.instructionRule') }}</p>
-            <div class="session-detail__send">
-              <van-button round type="primary" size="small" native-type="submit" :loading="sending" data-testid="instruction-send">
-                {{ t('sessions.sendInstruction') }}
-              </van-button>
-            </div>
-          </van-form>
+          </aside>
 
-          <van-empty v-if="instructions.length === 0" :description="t('sessions.instructionsEmpty')" data-testid="instructions-empty" />
-          <van-cell-group v-else inset data-testid="instructions-list">
-            <van-cell v-for="item in instructions" :key="item.id">
-              <template #title>
-                <span class="session-detail__body">{{ item.body }}</span>
-              </template>
-              <template #label>
-                {{ formatDate(item.created_at) }} ·
-                <van-tag :type="item.status === 'queued' ? 'primary' : 'default'">
-                  {{ instructionStatusLabel(item.status) }}
-                </van-tag>
-                <span v-if="item.delivered_at !== null"> · {{ formatDate(item.delivered_at) }}</span>
-              </template>
-              <template #right-icon>
-                <van-button
-                  v-if="item.status === 'queued'"
-                  size="mini"
-                  plain
-                  type="danger"
-                  :data-testid="`cancel-${item.id}`"
-                  @click="cancel(item)"
-                >
-                  {{ t('sessions.cancelInstruction') }}
+          <div class="session-detail__main">
+            <van-tabs class="session-detail__tabs" @change="switchTab">
+            <!-- 指令队列 -->
+            <van-tab :title="t('sessions.instructions')">
+              <van-form @submit="send">
+                <van-cell-group inset>
+                  <van-field
+                    v-model="body"
+                    type="textarea"
+                    rows="2"
+                    autosize
+                    maxlength="9000"
+                    show-word-limit
+                    :placeholder="t('sessions.instructionPlaceholder')"
+                    data-testid="instruction-body"
+                  />
+                </van-cell-group>
+                <p v-if="bodyTooLong" class="session-detail__error">{{ t('sessions.instructionRule') }}</p>
+                <div class="session-detail__send">
+                  <van-button round type="primary" size="small" native-type="submit" :loading="sending" data-testid="instruction-send">
+                    {{ t('sessions.sendInstruction') }}
+                  </van-button>
+                </div>
+              </van-form>
+
+              <van-empty v-if="instructions.length === 0" :description="t('sessions.instructionsEmpty')" data-testid="instructions-empty" />
+              <van-cell-group v-else inset data-testid="instructions-list">
+                <van-cell v-for="item in instructions" :key="item.id">
+                  <template #title>
+                    <span class="session-detail__body">{{ item.body }}</span>
+                  </template>
+                  <template #label>
+                    {{ formatDate(item.created_at) }} ·
+                    <van-tag :type="item.status === 'queued' ? 'primary' : 'default'">
+                      {{ instructionStatusLabel(item.status) }}
+                    </van-tag>
+                    <span v-if="item.delivered_at !== null"> · {{ formatDate(item.delivered_at) }}</span>
+                  </template>
+                  <template #right-icon>
+                    <van-button
+                      v-if="item.status === 'queued'"
+                      size="mini"
+                      plain
+                      round
+                      type="danger"
+                      :data-testid="`cancel-${item.id}`"
+                      @click="cancel(item)"
+                    >
+                      {{ t('sessions.cancelInstruction') }}
+                    </van-button>
+                  </template>
+                </van-cell>
+              </van-cell-group>
+            </van-tab>
+
+            <!-- 时间线：只含元数据 -->
+            <van-tab :title="t('sessions.timelineTab')" name="timeline">
+              <div class="session-detail__timeline-head">
+                <van-button size="mini" plain round data-testid="timeline-refresh" @click="loadEvents">
+                  {{ t('common.refresh') }}
                 </van-button>
-              </template>
-            </van-cell>
-          </van-cell-group>
-        </van-tab>
-
-        <!-- 时间线：只含元数据 -->
-        <van-tab :title="t('sessions.timelineTab')" name="timeline">
-          <div class="session-detail__timeline-head">
-            <van-button size="mini" plain data-testid="timeline-refresh" @click="loadEvents">
-              {{ t('common.refresh') }}
-            </van-button>
+              </div>
+              <van-empty v-if="eventsLoaded && events.length === 0" :description="t('sessions.timelineEmpty')" data-testid="timeline-empty" />
+              <van-cell-group v-else-if="events.length > 0" inset data-testid="timeline-list">
+                <van-cell v-for="ev in events" :key="ev.id">
+                  <template #title>
+                    <span class="session-detail__event">{{ ev.event }}</span>
+                    <van-tag type="primary">{{ outcomeLabel(ev.outcome) }}</van-tag>
+                  </template>
+                  <template #label>
+                    {{ formatDate(ev.created_at) }} · HTTP {{ ev.http_status }} · {{ ev.latency_ms }}ms
+                    <span v-if="ev.request_id !== ''"> · {{ ev.request_id }}</span>
+                  </template>
+                </van-cell>
+              </van-cell-group>
+              <van-loading v-else-if="!eventsLoaded" class="session-detail__loading" />
+            </van-tab>
+            </van-tabs>
           </div>
-          <van-empty v-if="eventsLoaded && events.length === 0" :description="t('sessions.timelineEmpty')" data-testid="timeline-empty" />
-          <van-cell-group v-else-if="events.length > 0" inset data-testid="timeline-list">
-            <van-cell v-for="ev in events" :key="ev.id">
-              <template #title>
-                <span class="session-detail__event">{{ ev.event }}</span>
-                <van-tag type="primary">{{ outcomeLabel(ev.outcome) }}</van-tag>
-              </template>
-              <template #label>
-                {{ formatDate(ev.created_at) }} · HTTP {{ ev.http_status }} · {{ ev.latency_ms }}ms
-                <span v-if="ev.request_id !== ''"> · {{ ev.request_id }}</span>
-              </template>
-            </van-cell>
-          </van-cell-group>
-          <van-loading v-else-if="!eventsLoaded" class="session-detail__loading" />
-        </van-tab>
-      </van-tabs>
+        </div>
+      </div>
     </template>
   </div>
 </template>
 
 <style lang="scss" scoped>
 .session-detail {
-  padding-bottom: 60px;
+  padding-bottom: calc(60px + var(--sp-4));
 
   &__loading {
-    padding: 32px;
+    padding: var(--sp-6);
     text-align: center;
   }
 
+  &__content {
+    padding: var(--sp-3) var(--sp-4) 0;
+    max-width: var(--col-max);
+    margin: 0 auto;
+    width: 100%;
+  }
+
+  // 桌面端两栏：摘要吸顶在左，指令/时间线占主区；窄宽度纵向堆叠。
+  &__panes {
+    display: block;
+  }
+
+  &__aside {
+    min-width: 0;
+  }
+
+  &__main {
+    min-width: 0;
+  }
+
+  @media (min-width: 1024px) {
+    &__panes {
+      display: grid;
+      grid-template-columns: 300px minmax(0, 1fr);
+      gap: var(--sp-5);
+      align-items: start;
+    }
+
+    &__aside {
+      position: sticky;
+      top: 76px;
+    }
+  }
+
   &__meta {
-    margin-top: 8px;
+    margin-top: 0;
   }
 
   &__tabs {
-    margin-top: 12px;
+    margin-top: var(--sp-4);
+
+    // 面板顶部留白：指令输入卡与标签栏脱开，时间线列表同样受益。
+    :deep(.van-tabs__content),
+    :deep(.van-tab__panel) {
+      padding-top: var(--sp-3);
+    }
+
+    // 指令输入自成一张卡：与下方队列列表隔开。
+    :deep(.van-form .van-cell-group--inset) {
+      margin-bottom: var(--sp-2);
+    }
   }
 
   &__timeline-head {
-    margin: 8px 16px;
+    margin: var(--sp-2) 0;
     text-align: right;
   }
 
   &__send {
-    margin: 10px 16px;
+    margin: var(--sp-2) 0 var(--sp-3);
     text-align: right;
   }
 
   &__error {
-    color: var(--van-danger-color, #ee0a24);
-    font-size: 12px;
-    margin: 6px 16px;
+    color: var(--danger);
+    font-size: var(--fs-12);
+    margin: var(--sp-1) 0 0;
   }
 
   &__body {
     white-space: pre-wrap;
     word-break: break-all;
+    font-weight: 500;
+    color: var(--ink-1);
   }
 
   &__event {
-    font-family: monospace;
-    font-size: 12px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-12);
     margin-right: 6px;
+    font-weight: 600;
   }
 }
 </style>

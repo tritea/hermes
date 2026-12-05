@@ -8,19 +8,28 @@ import type { User } from '@/api/schema'
 
 interface AuthState {
   user: User | null
+  signedIn: boolean
 }
 
 export const useAuthStore = defineStore('auth', {
-  state: (): AuthState => ({ user: null }),
+  state: (): AuthState => ({
+    user: null,
+    // signedIn 是响应式的登录标记：signIn/signOut/凭证清空都会改它。
+    // 不能只依赖 hasTokens()（localStorage 非 Vue 响应式源，登录后 getter
+    // 不会重算，依赖它的侧栏等 UI 在刷新前不更新——正是"登录后侧栏不显示"
+    // 这个 bug 的根源）。
+    signedIn: hasTokens(),
+  }),
   getters: {
-    // isAuthed 看本地凭证：路由守卫用，同步、无网络依赖。
-    isAuthed: (): boolean => hasTokens(),
+    // isAuthed：响应式标记优先；回退看本地凭证（覆盖刷新启动的路径）。
+    isAuthed: (state): boolean => state.signedIn || hasTokens(),
   },
   actions: {
-    // applyIssued 把一次发行回应入账：存令牌、记用户。
+    // applyIssued 把一次发行回应入账：存令牌、记用户、置响应式登录标记。
     applyIssued(issued: { access_token: string; refresh_token: string; user: User }): void {
       setTokens(issued.access_token, issued.refresh_token)
       this.user = issued.user
+      this.signedIn = true
     },
     // bootstrap 启动时恢复登录态：有凭证但还没有用户视图时拉一次。
     // 失败不阻塞进入页面——凭证失效时第一个请求会走 401 续期流程。
@@ -58,6 +67,7 @@ export const useAuthStore = defineStore('auth', {
     async signOut(): Promise<void> {
       const refreshToken = getRefreshToken()
       this.user = null
+      this.signedIn = false
       clearTokens()
       if (refreshToken !== null) {
         try {

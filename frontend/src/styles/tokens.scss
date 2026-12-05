@@ -1,0 +1,202 @@
+// 设计 tokens（“精准的暗字浅底操控台”：Linear/Stripe 一派的克制与秩序）。
+// 一切颜色、圆角、阴影、字号都从这里取；视图里不再出现裸色值。
+// Vant 的主题变量一并在这里覆盖（ConfigProvider 未接 theme-vars，用
+// CSS 自定义属性同样生效）。
+:root {
+  // —— 主色：深靛蓝（行动与状态专用，克制使用）——
+  --accent: #4f5be7;
+  --accent-strong: #4351cf;
+  --accent-press: #3a47bb;
+  --accent-tint: #eef0fd;
+  --accent-tint-strong: #e2e5fb;
+  --accent-ring: rgba(79, 91, 231, 0.28);
+
+  // —— 墨阶：冷灰，暗字浅底的主文本体系 ——
+  --ink-1: #1b1e2b;
+  --ink-2: #565b6f;
+  --ink-3: #8b90a3;
+  --ink-4: #b6bac8;
+
+  // —— 表面与描边 ——
+  --bg: #f5f6f9;
+  --surface: #ffffff;
+  --surface-2: #f7f8fb;
+  --border: #e6e8f0;
+  --border-strong: #d8dbe6;
+
+  // —— 语义色（警示用更暖的红）——
+  --danger: #e5484d;
+  --danger-strong: #d43d42;
+  --danger-tint: #fdecec;
+  --success: #2ea56d;
+  --success-tint: #e6f6ee;
+  --warning: #e28800;
+  --warning-tint: #fcf3e0;
+
+  // —— 代码卡（暗面）——
+  --code-bg: #1d2130;
+  --code-text: #dfe3f0;
+  --code-muted: #8a91ad;
+
+  // —— 间距（4/8/12/16/24/32）——
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+
+  // —— 内容列宽：手机/平板 640 居中；桌面（≥1024）随侧栏布局放宽到 960 ——
+  --col-max: 640px;
+
+  // —— 圆角 ——
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+
+  // —— 阴影（1px 描边 + 极软投影，不用重模糊）——
+  --shadow-xs: 0 1px 2px rgba(23, 26, 43, 0.05);
+  --shadow-sm: 0 1px 2px rgba(23, 26, 43, 0.05), 0 2px 8px rgba(23, 26, 43, 0.05);
+  --shadow-md: 0 2px 4px rgba(23, 26, 43, 0.05), 0 8px 24px rgba(23, 26, 43, 0.08);
+  --shadow-lg: 0 12px 32px rgba(23, 26, 43, 0.14);
+
+  // —— 字体 ——
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'HarmonyOS Sans SC',
+    'Noto Sans SC', 'Microsoft YaHei', 'Source Han Sans SC', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-15: 15px;
+  --fs-17: 17px;
+  --fs-20: 20px;
+  --fs-24: 24px;
+
+  // —— 动效 ——
+  --ease: cubic-bezier(0.25, 0.6, 0.3, 1);
+  --dur: 150ms;
+
+  // —— 风险红（沿用旧 token 名，内部指向新色）——
+  --hermes-risk-color: var(--danger);
+  --hermes-font-mono: var(--font-mono);
+
+  // ===================== Vant 主题变量 =====================
+  // 主色 / 语义色
+  --van-primary-color: var(--accent);
+  --van-primary-active-color: var(--accent-press);
+  --van-danger-color: var(--danger);
+  --van-danger-active-color: var(--danger-strong);
+  --van-success-color: var(--success);
+  --van-warning-color: var(--warning);
+  --van-blue: var(--accent);
+  --van-loading-spinner-color: var(--accent);
+
+  // 文本
+  --van-text-color: var(--ink-1);
+  --van-text-color-2: var(--ink-2);
+  --van-text-color-3: var(--ink-3);
+  --van-text-color-4: var(--ink-4);
+  --van-field-label-color: var(--ink-2);
+  --van-field-input-text-color: var(--ink-1);
+  --van-field-placeholder-text-color: var(--ink-4);
+
+  // 背景与描边
+  --van-background: var(--bg);
+  --van-background-2: var(--surface);
+  --van-border-color: var(--border);
+  --van-cell-group-inset-border-radius: var(--radius-md);
+  --van-cell-group-inset-padding: 0 var(--sp-4);
+  --van-cell-group-background: var(--surface);
+  --van-popup-round-radius: var(--radius-lg);
+
+  // 单元格
+  --van-cell-font-size: var(--fs-14);
+  --van-cell-text-color: var(--ink-1);
+  --van-cell-label-color: var(--ink-3);
+  --van-cell-value-color: var(--ink-1);
+  --van-cell-vertical-padding: 12px;
+  --van-cell-horizontal-padding: var(--sp-4);
+  --van-cell-background: var(--surface);
+
+  // 按钮
+  --van-button-primary-background: var(--accent);
+  --van-button-primary-border-color: var(--accent);
+  --van-button-primary-active-background: var(--accent-press);
+  --van-button-primary-active-border-color: var(--accent-press);
+  --van-button-danger-background: var(--danger);
+  --van-button-danger-border-color: var(--danger);
+  --van-button-danger-active-background: var(--danger-strong);
+  --van-button-danger-active-border-color: var(--danger-strong);
+  --van-button-round-border-radius: var(--radius-sm);
+  --van-button-large-height: 46px;
+  --van-button-normal-height: 40px;
+  --van-button-font-weight: 500;
+
+  // 导航栏
+  --van-nav-bar-background: var(--bg);
+  --van-nav-bar-title-text-color: var(--ink-1);
+  --van-nav-bar-title-font-size: var(--fs-17);
+  --van-nav-bar-height: 52px;
+  --van-nav-bar-arrow-size: 18px;
+  --van-nav-bar-icon-color: var(--ink-2);
+  --van-nav-bar-text-color: var(--accent);
+
+  // 标签栏
+  --van-tabbar-background: var(--surface);
+  --van-tabbar-height: 54px;
+  --van-tabbar-item-text-color: var(--ink-3);
+  --van-tabbar-item-active-color: var(--accent);
+  --van-tabbar-item-active-background: transparent;
+  --van-tabbar-item-font-size: var(--fs-11);
+  --van-tabbar-item-icon-size: 21px;
+
+  // 标签 / 徽标
+  --van-tag-primary-color: var(--accent-tint);
+  --van-tag-text-color: var(--accent-strong);
+  --van-tag-border-radius: 6px;
+  --van-tag-danger-color: var(--danger-tint);
+  --van-tag-success-color: var(--success-tint);
+  --van-tag-warning-color: var(--warning-tint);
+  --van-tag-font-weight: 500;
+
+  // 开关 / 选择
+  --van-switch-on-color: var(--accent);
+  --van-checkbox-checked-icon-color: var(--accent);
+  --van-radio-checked-icon-color: var(--accent);
+
+  // 搜索 / 标签页 / 分页
+  --van-search-background: transparent;
+  --van-search-input-background: var(--surface);
+  --van-tabs-bottom-bar-color: var(--accent);
+  --van-tabs-default-color: var(--ink-2);
+  --van-tabs-nav-background-color: var(--bg);
+  --van-pagination-item-default-color: var(--ink-2);
+  --van-pagination-item-active-color: var(--accent);
+
+  // 空态 / 骨架
+  --van-empty-description-color: var(--ink-3);
+  --van-empty-description-font-size: var(--fs-13);
+  --van-skeleton-color: #eceef4;
+  --van-skeleton-duration: 1.2s;
+
+  // 对话框 / 提示
+  --van-dialog-border-radius: var(--radius-lg);
+  --van-dialog-confirm-button-text-color: var(--accent);
+  --van-toast-text-font-size: var(--fs-13);
+  --van-dialog-font-size: var(--fs-14);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur: 0ms;
+  }
+}
+
+// 桌面断点（≥1024px）：内容列放宽，布局交给侧栏 + 主区。
+@media (min-width: 1024px) {
+  :root {
+    --col-max: 960px;
+  }
+}

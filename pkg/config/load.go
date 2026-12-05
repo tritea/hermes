@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"strings"
@@ -13,9 +14,13 @@ import (
 // HERMES_CRYPTO_MASTER_KEYS_<编号大写> 对应 crypto.master_keys.<编号>。
 const masterKeyEnvPrefix = "HERMES_CRYPTO_MASTER_KEYS_"
 
+// utf8BOM 是 Windows 编辑器保存 UTF-8 文件时写在文件头的字节顺序标记。
+// 不剥掉的话，部分 YAML 解析路径认不出第一个键，所有必填项会一起报缺。
+const utf8BOM = "\xEF\xBB\xBF"
+
 // Load 从 path 读取 YAML 配置并校验。path 为空串时不读文件，
 // 只用默认值与环境变量（容器里只用环境变量部署时这样调用）。
-// path 非空但文件不存在或无法解析时返回错误。
+// path 非空但文件不存在或无法解析时返回错误；文件开头带 UTF-8 BOM 时先剥掉再解析。
 func Load(path string) (*Config, error) {
 	v := viper.New()
 	v.SetEnvPrefix("HERMES")
@@ -23,8 +28,15 @@ func Load(path string) (*Config, error) {
 	v.AutomaticEnv()
 	v.SetConfigType("yaml")
 	if path != "" {
-		v.SetConfigFile(path)
-		if err := v.ReadInConfig(); err != nil {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, fmt.Errorf(
+					"config file not found: %s（ConfigMap 挂载是否就绪？路径是否正确？）", path)
+			}
+			return nil, fmt.Errorf("failed to read config %s: %w", path, err)
+		}
+		if err := v.ReadConfig(bytes.NewReader(bytes.TrimPrefix(raw, []byte(utf8BOM)))); err != nil {
 			return nil, fmt.Errorf("failed to read config %s: %w", path, err)
 		}
 	}

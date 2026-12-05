@@ -10,7 +10,8 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"   # 只绑本机回环，公网流量走 Traefik
-    # command: ["hermes", "serve", "--config", "/data/config.yaml"]   # 挂了 config.yaml 时才需要
+    # 配置自动发现：etc/config.yaml → /config/config.yaml → /data/config.yaml，
+    # 把 config.yaml 放进挂载卷根目录即生效，无需 --config。
     volumes:
       - hermes-data:/data       # SQLite 文件放这里
     environment:
