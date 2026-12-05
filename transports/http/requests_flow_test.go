@@ -18,6 +18,32 @@ import (
 	"git.podcode.net/podcode/hermes/model"
 )
 
+// advanceUntilHeld 分小步推进假时钟，直到挂起的调用返回。
+//
+// 单次 Advance(等待窗口) 存在竞态：挂起 goroutine 在创建请求之后、注册
+// 等待计时器之前还要写通知出站行与用户事件流（带视图查询），测试看到
+// 请求行就立即推进时钟时，计时器可能尚未注册；之后注册的计时器按"推进
+// 后"的时间起算，永远等不到触发。分步推进消除了这个窗口：每步都会
+// 触发已注册的计时器，注册晚的计时器在后续步数里被追上。总推进时长由
+// 实际推进量控制（墙钟上限兜底防死循环）。
+func advanceUntilHeld(t *testing.T, k *testkit.Kit, held chan testkit.HookResult) []byte {
+	t.Helper()
+	const step = 500 * time.Millisecond
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case res := <-held:
+			require.Equal(t, http.StatusOK, res.Status)
+			return res.Body
+		default:
+		}
+		k.Clock.Advance(step)
+		time.Sleep(2 * time.Millisecond) // 让挂起 goroutine 跑到下一次 select
+	}
+	t.Fatal("假时钟推进后挂起的调用仍未返回")
+	return nil
+}
+
 // decisionUser 建用户与 API Token，返回 Token 明文与属主 ID。
 func decisionUser(t *testing.T, k *testkit.Kit, email string) (string, string) {
 	t.Helper()
@@ -159,8 +185,7 @@ func TestRequestsFlow_Expiry(t *testing.T) {
 	held := startHold(k, token, bashHookBody("npm run build"))
 	req := requestRowOf(t, k, uid)
 
-	k.Clock.Advance(10 * time.Second)
-	assert.Equal(t, `{}`, string(readHeld(t, held)))
+	assert.Equal(t, `{}`, string(advanceUntilHeld(t, k, held)))
 	var row model.Request
 	require.NoError(t, k.DB.Where("id = ?", req.ID).First(&row).Error)
 	assert.Equal(t, model.RequestStatusExpired, row.Status)
@@ -179,8 +204,7 @@ func TestRequestsFlow_DenyOnTimeout(t *testing.T) {
 
 	held := startHold(k, token, bashHookBody("npm start"))
 	req := requestRowOf(t, k, uid)
-	k.Clock.Advance(10 * time.Second)
-	body := string(readHeld(t, held))
+	body := string(advanceUntilHeld(t, k, held))
 	assert.Contains(t, body, `"behavior":"deny"`)
 	assert.Contains(t, body, `"message":"不在电脑前，先拒绝"`)
 	var row model.Request
