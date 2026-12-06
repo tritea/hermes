@@ -53,6 +53,9 @@ const NotificationTypePermissionPrompt = "permission_prompt"
 // 本票只写 passed、unhandled、failed；held/shed/rejected 随票 07、
 // 票 10、票 11 的流程接入。
 const (
+	// HookOutcomeReceived 入口记录已落库、处理尚未结束（ADR-0009）：值守
+	// 挂起期间时间线立刻能看到这条 Stop，结束时由 finalize 改成 held/passed。
+	HookOutcomeReceived = "received"
 	// HookOutcomeHeld 回应被挂起等待远程决策（票 07）。
 	HookOutcomeHeld = "held"
 	// HookOutcomePassed 立即放行：记录本地活动或登记会话后回空回应。

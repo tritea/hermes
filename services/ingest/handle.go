@@ -110,9 +110,10 @@ func sessionIDOf(sess *model.ClaudeSession) string {
 	return sess.ID
 }
 
-// handleStop 处理一轮工作结束（ADR-0007）：把登记后的会话行、载荷与
-// Token 值守策略交给 turns 编排，入口记录按分派结果记 held（值守挂起）或
-// passed（立即放行）。编排返回错误按降级收尾：回空回应（失败即退回）。
+// handleStop 处理一轮工作结束（ADR-0007、ADR-0009）：把登记后的会话行、
+// 载荷与 Token 值守策略交给 turns 编排。入口记录在挂起前先落库
+// （outcome=received），挂起中的 Stop 立刻出现在时间线；调用结束后补上
+// 最终 outcome 与延迟。编排返回错误按降级收尾：回空回应（失败即退回）。
 // eventID 先生成：turn_end 与 followup 送达的 delivered_event_id 记它。
 func (s *Service) handleStop(ctx context.Context, in Input, sess *model.ClaudeSession, start time.Time, policy model.APITokenPolicy) (model.HookResponse, model.HookEvent, error) {
 	payload, err := model.DecodeStop(in.Body)
@@ -122,6 +123,7 @@ func (s *Service) handleStop(ctx context.Context, in Input, sess *model.ClaudeSe
 	// eventID 先生成一次，入口记录与指令送达共用：delivered_event_id 记
 	// 这次入口记录的 ID（api.md 第 8 节），与 prompt_submit 送达同款。
 	eventID := newID()
+	prewritten := s.prewriteHookEvent(ctx, in, eventID, model.HookEventStop, sess.ID, start)
 	res, err := s.turns.HandleStop(ctx, turns.StopInput{
 		UserID:      in.Token.UserID,
 		Session:     *sess,
@@ -129,15 +131,79 @@ func (s *Service) handleStop(ctx context.Context, in Input, sess *model.ClaudeSe
 		HookEventID: eventID,
 		Policy:      policy,
 	})
+	outcome := res.Outcome
+	resp := res.Response
 	if err != nil {
 		s.log.Error("turn coordination failed", "session_id", sess.ID, "err", err)
-		return s.finishWithEventID(ctx, in, model.HookEventStop, model.HookOutcomePassed, sess.ID, start, model.EmptyHookResponse(), eventID)
+		outcome = model.HookOutcomePassed
+		resp = model.EmptyHookResponse()
 	}
-	outcome := res.Outcome
 	if outcome == "" {
 		outcome = model.HookOutcomePassed
 	}
-	return s.finishWithEventID(ctx, in, model.HookEventStop, outcome, sess.ID, start, res.Response, eventID)
+	// 对端可能在挂起途中断开（hook 超时/退出）：最终结果仍要落库，否则
+	// 时间线会永远停在 received。收尾用不受取消影响的 context。
+	return s.finalizeHookEvent(context.WithoutCancel(ctx), in, eventID, model.HookEventStop, outcome, sess.ID, start, resp, prewritten)
+}
+
+// prewriteHookEvent 在可能长时间挂起的处理开始前先落入口记录：时间线在
+// 等待期间就能看到这次事件（ADR-0009）。预写失败只进日志，结束后退回
+// 一次性写入（finalizeHookEvent 的 prewritten=false 分支）。
+func (s *Service) prewriteHookEvent(ctx context.Context, in Input, eventID, eventName, sessionID string, start time.Time) bool {
+	rec := model.HookEvent{
+		ID:              eventID,
+		UserID:          in.Token.UserID,
+		APITokenID:      in.Token.ID,
+		ClaudeSessionID: sessionID,
+		Event:           eventName,
+		Outcome:         model.HookOutcomeReceived,
+		HTTPStatus:      200,
+		LatencyMs:       0,
+		RequestID:       in.RequestID,
+		CreatedAt:       start,
+	}
+	if err := s.events.CreateHookEvent(ctx, &rec); err != nil {
+		s.log.Warn("failed to prewrite hook event",
+			"event", eventName, "outcome", model.HookOutcomeReceived, "token_id", in.Token.ID, "err", err)
+		return false
+	}
+	return true
+}
+
+// finalizeHookEvent 补上最终处理结果与延迟。预写成功时更新原行（行不在
+// 就退回插入）；预写失败时一次性插入（与 finish 同形态，但时间保持
+// 请求到达时刻）。
+func (s *Service) finalizeHookEvent(ctx context.Context, in Input, eventID, eventName, outcome, sessionID string, start time.Time, resp model.HookResponse, prewritten bool) (model.HookResponse, model.HookEvent, error) {
+	now := s.clock.Now()
+	rec := model.HookEvent{
+		ID:              eventID,
+		UserID:          in.Token.UserID,
+		APITokenID:      in.Token.ID,
+		ClaudeSessionID: sessionID,
+		Event:           eventName,
+		Outcome:         outcome,
+		HTTPStatus:      200, // hook 回应的处理成功一律 200（api.md 第 4 节）
+		LatencyMs:       int(now.Sub(start).Milliseconds()),
+		RequestID:       in.RequestID,
+		CreatedAt:       start,
+	}
+	if prewritten {
+		ok, err := s.events.FinalizeHookEvent(ctx, &rec)
+		if err != nil {
+			s.log.Warn("failed to finalize hook event",
+				"event", eventName, "outcome", outcome, "token_id", in.Token.ID, "err", err)
+			return resp, rec, nil
+		}
+		if ok {
+			return resp, rec, nil
+		}
+		// 预写的行不在了（清理或并发异常）：退回插入，别让这次事件消失。
+	}
+	if err := s.events.CreateHookEvent(ctx, &rec); err != nil {
+		s.log.Warn("failed to record hook event",
+			"event", eventName, "outcome", outcome, "token_id", in.Token.ID, "err", err)
+	}
+	return resp, rec, nil
 }
 
 // handleStopFailure 处理一轮异常结束（票 P2-02）：建 turn_failed 提醒并

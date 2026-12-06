@@ -34,6 +34,8 @@ type SessionStore interface {
 // HookEventStore 是入口记录的仓储能力，由 repository/hookevent.Store 实现。
 type HookEventStore interface {
 	CreateHookEvent(ctx context.Context, rec *model.HookEvent) error
+	// FinalizeHookEvent 补上最终 outcome 与延迟（ADR-0009：Stop 先落库再挂起）。
+	FinalizeHookEvent(ctx context.Context, rec *model.HookEvent) (bool, error)
 }
 
 // RequestCoordinator 是请求协调能力，由 services/requests.Service 实现

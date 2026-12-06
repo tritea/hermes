@@ -2,7 +2,7 @@
 // 会话详情（api.md 第 8 节，票 14）：会话摘要、指令队列（列表、提交、
 // 撤销排队中的指令）与事件时间线（只含元数据：事件名、处理结果、
 // HTTP 状态、延迟与请求 ID，不含载荷内容）。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast, showConfirmDialog, showSuccessToast } from 'vant'
@@ -11,6 +11,7 @@ import { cancelInstruction, createInstruction, getClaudeSession, getSettings, li
 import type { Instruction, SessionDetail, SessionEvent } from '@/api/schema'
 import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
+import { useRealtimeStore } from '@/stores/realtime'
 
 const BODY_MAX = 9000
 
@@ -26,6 +27,8 @@ const eventsLoaded = ref(false)
 const loadFailed = ref(false)
 // sessionMissing 404：未知或不属于当前用户（api.md 第 2 节）。
 const sessionMissing = ref(false)
+
+const realtime = useRealtimeStore()
 
 const body = ref('')
 // 送达时机（ADR-0008）：默认下一轮结束；可同时选择下次提交提示词。
@@ -67,6 +70,7 @@ function outcomeLabel(outcome: string): string {
     unhandled: 'sessions.outcomeUnhandled',
     shed: 'sessions.outcomeShed',
     failed: 'sessions.outcomeFailed',
+    received: 'sessions.outcomeReceived',
   }
   const key = keys[outcome]
   return key === undefined ? outcome : t(key)
@@ -84,6 +88,7 @@ function stateLabel(detail: SessionDetail): string {
 }
 
 onMounted(() => {
+  seenSeq = realtime.lastSeq
   refresh().catch(() => undefined)
   getSettings()
     .then((row) => {
@@ -112,10 +117,36 @@ async function refresh(): Promise<void> {
   }
 }
 
-// switchTab 首次进入时间线 tab 时拉取；之后用刷新按钮更新。
+// switchTab 每次进入时间线 tab 都重新拉取：挂起中的 Stop 在入口记录落库
+// 后才会出现，回来切 tab 时不能拿旧列表。
 async function switchTab(name: string | number): Promise<void> {
-  if (name === 'timeline' && !eventsLoaded.value) await loadEvents()
+  if (name === 'timeline') await loadEvents()
 }
+
+// eventTouchesSession 判断实时事件是否属于当前会话：提醒载荷带
+// session_id，请求载荷带 session.id，其余（指令）不在这里处理。
+function eventTouchesSession(ev: { payload: unknown }): boolean {
+  if (ev.payload === null || typeof ev.payload !== 'object') return false
+  const payload = ev.payload as Record<string, unknown>
+  if (payload.session_id === sessionID.value) return true
+  const session = payload.session as { id?: unknown } | undefined
+  return session?.id === sessionID.value
+}
+
+// 会话相关的实时事件到达时重拉时间线：Stop 的入口记录在请求开始时
+// 就先落库，但收件箱的提醒事件是另一个来源，这里以它为准触发刷新。
+// 一次长轮询可能带回多条事件，按 seq 检查新增的那一批而不是只看最后一条。
+let seenSeq = 0
+watch(
+  () => realtime.lastSeq,
+  () => {
+    const fresh = realtime.events.filter((ev) => ev.seq > seenSeq)
+    seenSeq = realtime.lastSeq
+    if (fresh.some(eventTouchesSession)) {
+      loadEvents().catch(() => undefined)
+    }
+  },
+)
 
 // loadEvents 拉取事件时间线（只含元数据）。
 async function loadEvents(): Promise<void> {

@@ -30,6 +30,11 @@ func (f *failingEvents) CreateHookEvent(_ context.Context, _ *model.HookEvent) e
 	return fmt.Errorf("db down")
 }
 
+func (f *failingEvents) FinalizeHookEvent(_ context.Context, _ *model.HookEvent) (bool, error) {
+	f.calls++
+	return false, fmt.Errorf("db down")
+}
+
 // TestIngestUserPromptSubmit 提交提示词：登记会话（运行中）、更新最近本地
 // 活动、入口记录 passed、回应是空对象（api.md 第 4 节）。
 func TestIngestUserPromptSubmit(t *testing.T) {

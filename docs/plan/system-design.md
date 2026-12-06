@@ -64,7 +64,7 @@ Token 明文形态是 `hermes_<public_id>_<secret>`：`public_id` 有 12 个 bas
 | `status`、`created_via` | `queued`、`delivered`、`expired`、`cancelled`；`web` 或 `api` |
 | `expires_at` | 有效期 |
 | `delivered_at`、`delivered_via`、`delivered_event_id` | 送达时间，由追问窗口、工作结束还是提交提示词带走，以及是哪次入口记录 |
-**hook_events**（入口记录，只存元数据）：`user_id`、`api_token_id`、`claude_session_id`、`event`、`outcome`（`held`、`passed`、`rejected`、`unhandled`、`shed`、`failed`）、`http_status`、`latency_ms`、`request_id`。
+**hook_events**（入口记录，只存元数据）：`user_id`、`api_token_id`、`claude_session_id`、`event`、`outcome`（`received`（到达时先落库，结束时 finalize 为最终值）、`held`、`passed`、`rejected`、`unhandled`、`shed`、`failed`）、`http_status`、`latency_ms`、`request_id`。
 **user_events**（每个用户的事件流，供长轮询）：`user_id`、`seq`（每个用户各自递增）、`type`、`ref_id`、`payload`（JSON，不含敏感内容）、`created_at`。主键是 (`user_id`, `seq`)。
 ### 1.3 通知、审计与设置
 **notification_outbox**：`user_id`、`channel`（`email`、`push`）、`kind`、`ref_type`、`ref_id`、`not_before`、`status`（`pending`、`sent`、`failed`、`cancelled`）、`attempts`、`last_error`、`sent_at`。

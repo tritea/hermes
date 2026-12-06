@@ -179,9 +179,11 @@ func TestStopFlow_FollowupWindowInstruction(t *testing.T) {
 	require.NoError(t, k.DB.Where("user_id = ?", uid).First(&notice).Error)
 	assert.Nil(t, notice.HoldEndedAt, "指令续做时不标等待已结束")
 
-	// 续做后的结束：直接放行，不再开窗口、不发第二条提醒。
+	// 续做后的结束（ADR-0009）：仍要开窗口并产生第二条提醒——续做后的
+	// 那一轮工作真正完成了，用户需要知道。
 	k.Clock.Advance(time.Minute)
-	pass := k.PostHookRaw(token, "stop", stopBody("sess-f1", true))
+	done = postStopAsync(k, token, stopBody("sess-f1", true))
+	pass := drainStop(t, k, done)
 	assert.Equal(t, http.StatusOK, pass.Status)
 	assert.Equal(t, "{}", string(pass.Body))
 	sess, _ = sessionRowOf(t, k, uid, true)
@@ -189,7 +191,7 @@ func TestStopFlow_FollowupWindowInstruction(t *testing.T) {
 	assert.Nil(t, sess.FollowupUntil)
 	var notices int64
 	require.NoError(t, k.DB.Model(&model.Notice{}).Where("user_id = ?", uid).Count(&notices).Error)
-	assert.Equal(t, int64(1), notices)
+	assert.Equal(t, int64(2), notices, "续做后的结束再发一条提醒")
 }
 
 // TestStopFlow_WindowExpiry 值守挂起耗完回空回应；提醒可从接口读到并

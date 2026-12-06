@@ -35,18 +35,17 @@ const (
 	cancelReasonDisconnect  = "client disconnected during stop hold"
 )
 
-// HandleStop 处理一轮工作结束（ADR-0007）：
+// HandleStop 处理一轮工作结束（ADR-0007、ADR-0009）：
 //  1. 值守关闭（默认）：立即回空回应，不建提醒、不发通知、不认领队列；
 //     会话置 idle，排队指令留到下一次 UserPromptSubmit 送达。
 //  2. 值守开启且队列里有指令：认领（via=turn_end）并带指令续做，
 //     不开挂起窗口；会话回到 running。
-//  3. stop_hook_active 为真且队列空：回空回应，不挂起、不发提醒
-//     （这次结束紧接在带指令续做之后，spike FINDINGS S5）。
-//  4. 值守开启且队列空：创建 turn_finished 提醒（带最后一条回复），通知
+//  3. 值守开启且队列空：创建 turn_finished 提醒（带最后一条回复），通知
 //     按宽限入队（挂起时长小于宽限时取挂起结束时刻），然后把这次调用挂起
 //     最多 stop_hold_seconds 秒。期间到达的指令认领（via=followup）、取消
 //     待发通知并带指令续做；到点回空回应并把提醒标为“等待已结束”；
-//     对端断开则取消待发通知后回空回应。
+//     对端断开则取消待发通知后回空回应。stop_hook_active 不再特殊放行：
+//     续做后的那次结束同样提醒（ADR-0009，“只要触发就提醒”）。
 //
 // 任何环节失败都不改变“回 200 空回应”的承诺：失败即退回（architecture.md
 // 第 1 节），并尽量把会话停在 idle。
@@ -66,11 +65,8 @@ func (s *Service) HandleStop(ctx context.Context, in StopInput) (StopResult, err
 		s.patchSession(ctx, &in.Session, idlePatch())
 		return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomePassed}, nil
 	}
-	if in.Payload.StopHookActive {
-		// 续做后的结束：不再挂起、不发提醒（票 11 验收清单第 3 条）。
-		s.patchSession(ctx, &in.Session, idlePatch())
-		return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomePassed}, nil
-	}
+	// ADR-0009：stop_hook_active 不再特殊放行——续做后的那次结束也是
+	// 一轮工作的结束，队列空就照样提醒并挂起（只要触发就提醒）。
 	return s.holdStop(ctx, in)
 }
 

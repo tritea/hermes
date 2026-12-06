@@ -37,10 +37,12 @@ func TestHandleStopDecisionTree(t *testing.T) {
 		promptOnly     []string // 只在下次提交提示词送达的指令
 	}{
 		{
-			name:           "续做后的结束_队列空_值守开_不挂起不发提醒",
+			// ADR-0009：续做后的那次结束也是“触发”，队列空就照常挂起并提醒。
+			name:           "续做后的结束_队列空_值守开_仍挂起并提醒",
 			stopHookActive: true, watch: true, promptAge: &away,
-			wantKind: model.HookResponseEmpty, wantOutcome: model.HookOutcomePassed,
-			wantState: model.ClaudeSessionStateIdle,
+			wantHold: true,
+			wantKind: model.HookResponseEmpty, wantOutcome: model.HookOutcomeHeld,
+			wantState: model.ClaudeSessionStateIdle, wantFollowup: true, wantNotice: true, wantOutbox: true,
 		},
 		{
 			name:           "续做后的结束_队列空_值守关_直接放行",

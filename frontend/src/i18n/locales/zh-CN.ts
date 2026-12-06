@@ -297,6 +297,7 @@ export default {
     outcomeUnhandled: '未处理事件',
     outcomeShed: '超出挂起上限',
     outcomeFailed: '载荷无法处理',
+    outcomeReceived: '处理中',
   },
   settings: {
     title: '设置',

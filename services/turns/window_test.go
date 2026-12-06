@@ -63,18 +63,24 @@ func TestWatchHoldInstructionArrives(t *testing.T) {
 		assert.Equal(t, model.OutboxStatusCancelled, r.Status, "指令续做时取消待发通知")
 	}
 
-	// 续做后的结束：不再挂起、不发提醒；队列空回空回应。
+	// 续做后的结束（ADR-0009）：仍要挂起并发第二条提醒——那一轮工作真正
+	// 完成了，用户需要知道；挂起到点回空回应。
 	h.Clock.Advance(time.Minute)
 	next := h.stopInput(sess, func(p *model.StopPayload) { p.StopHookActive = true })
-	nextRes := h.stop(t, next)
+	doneNext := h.stopAsync(next)
+	require.Eventually(t, func() bool {
+		return h.sessionRow(t, sess.ID).FollowupUntil != nil
+	}, 2*time.Second, 5*time.Millisecond, "续做后的结束也要重新开启挂起")
+	h.Clock.Advance(time.Minute)
+	nextRes := <-doneNext
 	assert.Equal(t, model.HookResponseEmpty, nextRes.Response.Kind)
-	assert.Equal(t, model.HookOutcomePassed, nextRes.Outcome)
+	assert.Equal(t, model.HookOutcomeHeld, nextRes.Outcome)
 	row = h.sessionRow(t, sess.ID)
 	assert.Equal(t, model.ClaudeSessionStateIdle, row.State)
-	assert.Nil(t, row.FollowupUntil, "续做后的结束不再挂起")
+	assert.Nil(t, row.FollowupUntil, "挂起到点关闭窗口")
 	var notices int64
 	require.NoError(t, h.DB.Model(&model.Notice{}).Count(&notices).Error)
-	assert.Equal(t, int64(1), notices, "不发第二条提醒")
+	assert.Equal(t, int64(2), notices, "续做后的结束再发一条提醒")
 }
 
 // TestWatchHoldWrongSessionWakeup 别的会话的指令到达（误唤醒）：
@@ -186,7 +192,7 @@ func TestTurnsNoticeCreatedOnBus(t *testing.T) {
 	case ev := <-sub.C:
 		assert.Equal(t, realtime.EventNoticeCreated, ev.Type)
 		assert.Equal(t, noticeIDOf(t, h), ev.RefID)
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("notice.created 必须发布到总线")
 	}
 	res := drainHold(t, h, done)

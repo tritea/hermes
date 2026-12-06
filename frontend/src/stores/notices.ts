@@ -82,6 +82,9 @@ export const useNoticesStore = defineStore('notices', {
       }
       this.items = [entry, ...this.items.filter((it) => it.id !== ev.ref_id)].slice(0, noticeCap)
       syncAppBadge(this.items)
+      // 事件载荷只有摘要（不含加密正文）：补拉一次列表拿正文，收件箱
+      // 卡片才不会是空壳。失败保留摘要，不影响“提醒已出现”。
+      void this.load(true).catch(() => undefined)
     },
 
     // markRead 标记一条提醒已读：先改本地（界面立即反馈），接口失败

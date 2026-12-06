@@ -297,6 +297,7 @@ export default {
     outcomeUnhandled: 'Unhandled event',
     outcomeShed: 'Hold limit exceeded',
     outcomeFailed: 'Payload could not be processed',
+    outcomeReceived: 'In progress',
   },
   settings: {
     title: 'Settings',

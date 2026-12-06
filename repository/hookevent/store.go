@@ -1,5 +1,6 @@
 // Package hookevent 是 hook 入口记录的数据访问（GORM，system-design 1.2）。
-// 只追加：入口记录是审计口径，不提供更新与删除（7 天保留期由到期清理执行）。
+// 入口记录是审计口径：到达时先落一行（outcome=received），处理结束后
+// finalize 更新 outcome/latency；不提供删除（7 天保留期由到期清理执行）。
 package hookevent
 
 import (
@@ -29,6 +30,22 @@ func (s *Store) CreateHookEvent(ctx context.Context, rec *model.HookEvent) error
 		return fmt.Errorf("failed to create hook event: %w", err)
 	}
 	return nil
+}
+
+// FinalizeHookEvent 把一条已落库的入口记录补上最终处理结果与延迟
+// （ADR-0009：Stop 在挂起前先落库，结束时更新；行不存在返回 false）。
+func (s *Store) FinalizeHookEvent(ctx context.Context, rec *model.HookEvent) (bool, error) {
+	result := dbtx.From(ctx, s.db).Model(&model.HookEvent{}).
+		Where("id = ?", rec.ID).
+		Updates(map[string]any{
+			"outcome":     rec.Outcome,
+			"http_status": rec.HTTPStatus,
+			"latency_ms":  rec.LatencyMs,
+		})
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to finalize hook event: %w", result.Error)
+	}
+	return result.RowsAffected > 0, nil
 }
 
 // ListBySession 分页取属主一个会话的入口记录，新到旧（api.md 第 8 节

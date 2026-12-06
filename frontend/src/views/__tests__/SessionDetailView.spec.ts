@@ -7,6 +7,7 @@ import { mountWithApp } from '@/test-utils/mount'
 import type { SessionDetail, SessionEvent, UserSettings } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
 import { ApiError } from '@/api/client'
+import { useRealtimeStore } from '@/stores/realtime'
 
 vi.mock('@/api/endpoints', () => ({
   getClaudeSession: vi.fn(),
@@ -127,6 +128,26 @@ describe('SessionDetailView', () => {
     // 时间线的任何形态里都没有 payload/正文。
     expect(list.text()).not.toContain('tool_input')
     expect(list.text()).not.toContain('content')
+  })
+
+  it('会话相关的实时事件到达时重拉时间线', async () => {
+    listSessionEvents.mockResolvedValue([eventRow()])
+    const wrapper = mountWithApp(SessionDetailView)
+    await flush()
+
+    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+    await flush(6)
+    expect(listSessionEvents).toHaveBeenCalledTimes(1)
+
+    useRealtimeStore().apply({
+      seq: 1,
+      type: 'notice.created',
+      ref_id: 'n-1',
+      payload: { session_id: 'sess-1' },
+      created_at: '2026-01-02T00:00:00Z',
+    })
+    await flush(6)
+    expect(listSessionEvents).toHaveBeenCalledTimes(2)
   })
 
   it('没有事件时空态', async () => {
