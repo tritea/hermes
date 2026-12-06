@@ -53,7 +53,10 @@ func (s *Store) CreateInstruction(ctx context.Context, in *model.Instruction) er
 	row := *in
 	row.Body = blob
 	row.BodyLen = len([]rune(string(in.Body)))
-	if err := dbtx.From(ctx, s.db).Create(&row).Error; err != nil {
+	// on_stop / on_prompt 带列默认值：GORM 在 Create 时会用默认值顶掉
+	// 零值（false），而"只在提交提示词送达"就是 on_stop=false。用 Select
+	// 强制写入这两列，尊重调用方给的取值（ADR-0008）。
+	if err := dbtx.From(ctx, s.db).Select("*").Create(&row).Error; err != nil {
 		return fmt.Errorf("failed to create instruction: %w", err)
 	}
 	return nil

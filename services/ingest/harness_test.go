@@ -186,11 +186,21 @@ func (h *harness) submit(t *testing.T, sessionKey string) (string, model.HookEve
 
 // enqueue 经指令服务下一条指令（先登记会话：第一次 submit 建 session_key
 // 对应的会话行）。
+// enqueuePromptOnly 下一条只在"下次提交提示词"送达的指令（ADR-0008）。
+func (h *harness) enqueuePromptOnly(t *testing.T, sessionKey, body string) *model.Instruction {
+	t.Helper()
+	var sess model.ClaudeSession
+	require.NoError(t, h.DB.Where("session_key = ?", sessionKey).First(&sess).Error)
+	row, err := h.Instructions.CreateWithDelivery(context.Background(), h.Token.UserID, sess.ID, body, model.InstructionViaWeb, false, true)
+	require.NoError(t, err)
+	return row
+}
+
 func (h *harness) enqueue(t *testing.T, sessionKey, body string) *model.Instruction {
 	t.Helper()
 	var sess model.ClaudeSession
 	require.NoError(t, h.DB.Where("session_key = ?", sessionKey).First(&sess).Error)
-	row, err := h.Instructions.Create(context.Background(), h.Token.UserID, sess.ID, body, model.InstructionViaWeb)
+	row, err := h.Instructions.CreateWithDelivery(context.Background(), h.Token.UserID, sess.ID, body, model.InstructionViaWeb, true, true)
 	require.NoError(t, err)
 	return row
 }

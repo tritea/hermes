@@ -33,7 +33,8 @@ func TestHandleStopDecisionTree(t *testing.T) {
 		wantFollowup   bool
 		wantNotice     bool
 		wantOutbox     bool
-		wantQueued     bool // 指令是否原样留在队列（值守关闭不认领）
+		wantQueued     bool     // 指令是否原样留在队列（送达时机不匹配）
+		promptOnly     []string // 只在下次提交提示词送达的指令
 	}{
 		{
 			name:           "续做后的结束_队列空_值守开_不挂起不发提醒",
@@ -62,11 +63,21 @@ func TestHandleStopDecisionTree(t *testing.T) {
 			wantState: model.ClaudeSessionStateIdle,
 		},
 		{
-			name:      "值守关_队列有指令_直接放行且指令留在队列",
+			// ADR-0008：带"下一轮结束"时机的指令在值守关闭时也续做。
+			name:      "值守关_队列有下一轮结束指令_立即续做",
 			queued:    []string{"跑一遍回归"},
 			watch:     false,
 			promptAge: &away,
-			wantKind:  model.HookResponseEmpty, wantOutcome: model.HookOutcomePassed,
+			wantKind:  model.HookResponseBlock, wantOutcome: model.HookOutcomeHeld,
+			wantState: model.ClaudeSessionStateRunning,
+		},
+		{
+			// 只接受"下次提交提示词"的指令不在一轮结束时被带走。
+			name:       "值守关_队列仅提交提示词指令_直接放行且留在队列",
+			promptOnly: []string{"回来再看"},
+			watch:      false,
+			promptAge:  &away,
+			wantKind:   model.HookResponseEmpty, wantOutcome: model.HookOutcomePassed,
 			wantState: model.ClaudeSessionStateIdle, wantQueued: true,
 		},
 		{
@@ -117,6 +128,9 @@ func TestHandleStopDecisionTree(t *testing.T) {
 			enqueued := map[string]string{} // 正文 → 指令 ID
 			for _, body := range tc.queued {
 				enqueued[body] = h.enqueue(t, sess.ID, body).ID
+			}
+			for _, body := range tc.promptOnly {
+				enqueued[body] = h.enqueuePromptOnly(t, sess.ID, body).ID
 			}
 			in := h.stopInput(sess, func(p *model.StopPayload) {
 				p.StopHookActive = tc.stopHookActive

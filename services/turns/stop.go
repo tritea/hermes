@@ -51,19 +51,20 @@ const (
 // 任何环节失败都不改变“回 200 空回应”的承诺：失败即退回（architecture.md
 // 第 1 节），并尽量把会话停在 idle。
 func (s *Service) HandleStop(ctx context.Context, in StopInput) (StopResult, error) {
-	// ADR-0007：值守关闭时 Stop 立即放行，不建提醒、不发通知，也不认领
-	// 队列——排队指令留到下一次 UserPromptSubmit。presence 启发式已废除。
-	if !in.Policy.WatchMode {
-		s.patchSession(ctx, &in.Session, idlePatch())
-		return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomePassed}, nil
-	}
-	// 值守开启时，认领覆盖 stop_hook_active 与普通 Stop 两种情形：决策树
-	// 的前两支合并为“认领到指令就续做”。认领失败按空队列继续（失败即
-	// 退回：降级为放行，绝不让 Claude Code 卡在结束上）。
+	// ADR-0008：带"一轮结束"时机的排队指令在任何值守状态下都先认领——
+	// 这是用户提前布置的续做，值守关闭也生效（认领只回 block，不挂起、
+	// 不发通知）。认领失败按空队列继续（失败即退回：降级为放行，绝不让
+	// Claude Code 卡在结束上）。
 	claimed := s.claim(ctx, in.UserID, in.Session.ID, model.InstructionDeliveredViaTurnEnd, in.HookEventID)
 	if claimed.Context != "" {
 		s.patchSession(ctx, &in.Session, runningPatch())
 		return StopResult{Response: model.BlockHookResponse(claimed.Context), Outcome: model.HookOutcomeHeld}, nil
+	}
+	// ADR-0007：值守关闭时 Stop 立即放行，不建提醒、不发通知。
+	// presence 启发式已废除。
+	if !in.Policy.WatchMode {
+		s.patchSession(ctx, &in.Session, idlePatch())
+		return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomePassed}, nil
 	}
 	if in.Payload.StopHookActive {
 		// 续做后的结束：不再挂起、不发提醒（票 11 验收清单第 3 条）。

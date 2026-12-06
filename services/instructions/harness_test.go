@@ -133,7 +133,7 @@ func (h *harness) create(t *testing.T, body string) *model.Instruction {
 
 func (h *harness) createAs(t *testing.T, userID, sessionID, body string) *model.Instruction {
 	t.Helper()
-	row, err := h.Svc.Create(context.Background(), userID, sessionID, body, model.InstructionViaWeb)
+	row, err := h.Svc.CreateWithDelivery(context.Background(), userID, sessionID, body, model.InstructionViaWeb, true, true)
 	require.NoError(t, err)
 	return row
 }

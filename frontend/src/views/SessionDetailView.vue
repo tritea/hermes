@@ -28,6 +28,9 @@ const loadFailed = ref(false)
 const sessionMissing = ref(false)
 
 const body = ref('')
+// 送达时机（ADR-0008）：默认下一轮结束；可同时选择下次提交提示词。
+const deliverOnStop = ref(true)
+const deliverOnPrompt = ref(false)
 const sending = ref(false)
 const bodyTooLong = computed(() => body.value.length > BODY_MAX)
 // 指令模板（票 P2-04）：读取失败按空列表处理，不影响手写指令。
@@ -46,6 +49,13 @@ function instructionStatusLabel(status: string): string {
   }
   const key = keys[status]
   return key === undefined ? status : t(key)
+}
+
+// deliverPlanLabel 描述排队指令的送达时机：两种都选时写"任一断点"。
+function deliverPlanLabel(item: Instruction): string {
+  if (item.on_stop && item.on_prompt) return t('sessions.deliverAny')
+  if (item.on_stop) return t('sessions.deliverStop')
+  return t('sessions.deliverPrompt')
 }
 
 // outcomeLabel 入口记录的处理结果（system-design 1.2 的封闭词汇）。
@@ -125,9 +135,13 @@ async function send(): Promise<void> {
     showToast(t('sessions.instructionRule'))
     return
   }
+  if (!deliverOnStop.value && !deliverOnPrompt.value) {
+    showToast(t('sessions.deliverRequired'))
+    return
+  }
   sending.value = true
   try {
-    await createInstruction(sessionID.value, text)
+    await createInstruction(sessionID.value, text, deliverOnStop.value, deliverOnPrompt.value)
     body.value = ''
     showSuccessToast(t('sessions.sendInstruction'))
     instructions.value = await listInstructions(sessionID.value)
@@ -217,6 +231,15 @@ function goBack(): void {
                     data-testid="instruction-body"
                   />
                 </van-cell-group>
+                <div class="session-detail__deliver" data-testid="instruction-deliver">
+                  <span class="session-detail__deliver-label">{{ t('sessions.deliverOn') }}</span>
+                  <van-checkbox v-model="deliverOnStop" shape="square" data-testid="deliver-stop">
+                    {{ t('sessions.deliverStop') }}
+                  </van-checkbox>
+                  <van-checkbox v-model="deliverOnPrompt" shape="square" data-testid="deliver-prompt">
+                    {{ t('sessions.deliverPrompt') }}
+                  </van-checkbox>
+                </div>
                 <p v-if="bodyTooLong" class="session-detail__error">{{ t('sessions.instructionRule') }}</p>
                 <div class="session-detail__send">
                   <van-button round type="primary" size="small" native-type="submit" :loading="sending" data-testid="instruction-send">
@@ -236,6 +259,9 @@ function goBack(): void {
                     <van-tag :type="item.status === 'queued' ? 'primary' : 'default'">
                       {{ instructionStatusLabel(item.status) }}
                     </van-tag>
+                    <span v-if="item.status === 'queued'" class="session-detail__deliver-plan" data-testid="deliver-plan">
+                      · {{ deliverPlanLabel(item) }}
+                    </span>
                     <span v-if="item.delivered_at !== null"> · {{ formatDate(item.delivered_at) }}</span>
                   </template>
                   <template #right-icon>
@@ -364,6 +390,27 @@ function goBack(): void {
   }
 
   // 指令模板标签（票 P2-04）：点一条填入输入框。
+  &__deliver {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-2) var(--sp-1);
+    font-size: var(--fs-13);
+    color: var(--ink-2);
+
+    :deep(.van-checkbox__label) {
+      font-size: var(--fs-13);
+    }
+  }
+
+  &__deliver-label {
+    color: var(--ink-3);
+  }
+
+  &__deliver-plan {
+    color: var(--ink-3);
+  }
+
   &__templates {
     display: flex;
     flex-wrap: wrap;

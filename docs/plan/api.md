@@ -212,8 +212,8 @@ CSV 导出：列固定为 `id, created_at, kind, tool_name, summary, status, dec
 | `GET /sessions` | `?state=&page&limit` | 会话列表（条目含 `title`：用户自定义的会话标题，空串表示没有） |
 | `GET /sessions/{id}` | | 会话详情，含排队中的指令数 |
 | `GET /sessions/{id}/events` | `?page&limit` | 事件时间线，只含元数据 |
-| `GET /sessions/{id}/instructions` | | 指令列表：`{id, body, status, created_via, created_at, delivered_at, delivered_via}` |
-| `POST /sessions/{id}/instructions` | `{body}` | 201，指令对象。会话在追问窗口内时立即送达 |
+| `GET /sessions/{id}/instructions` | | 指令列表：`{id, body, status, created_via, on_stop, on_prompt, created_at, delivered_at, delivered_via}` |
+| `POST /sessions/{id}/instructions` | `{body, on_stop?, on_prompt?}` | 201，指令对象。送达时机至少选一个：`on_stop` 下一轮结束（含追问窗口）续做，默认 true；`on_prompt` 下次提交提示词时附带，默认 false。两者都选时先到的断点带走 |
 | `DELETE /instructions/{id}` | | 204，只对排队中的指令有效 |
 
 指令正文最多 9000 个字符。

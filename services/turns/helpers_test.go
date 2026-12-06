@@ -39,7 +39,15 @@ func (h *harness) register(t *testing.T, sessionKey string, promptedAt *time.Tim
 // strPtr 构造字符串指针。
 func strPtr(s string) *string { return &s }
 
-// enqueue 经指令服务下一条指令（Create 的正常业务路径）。
+// enqueuePromptOnly 下一条只在"下次提交提示词"送达的指令（ADR-0008）。
+func (h *harness) enqueuePromptOnly(t *testing.T, sessionID, body string) *model.Instruction {
+	t.Helper()
+	row, err := h.Instructions.CreateWithDelivery(context.Background(), h.UserID, sessionID, body, model.InstructionViaWeb, false, true)
+	require.NoError(t, err)
+	return row
+}
+
+// enqueue 经指令服务下一条指令（默认"下一轮结束"送达）。
 func (h *harness) enqueue(t *testing.T, sessionID, body string) *model.Instruction {
 	t.Helper()
 	row, err := h.Instructions.Create(context.Background(), h.UserID, sessionID, body, model.InstructionViaWeb)

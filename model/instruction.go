@@ -13,11 +13,15 @@ type Instruction struct {
 	ClaudeSessionID string `gorm:"column:claude_session_id;size:36;index;not null"`
 	// Body 是指令正文（加密列）；BodyLen 是明文的字符数（rune），
 	// 入库前由服务层按 §6 上限校验，这里如实记录。
-	Body       []byte    `gorm:"column:body;not null"`
-	BodyLen    int       `gorm:"column:body_len;not null;default:0"`
-	Status     string    `gorm:"column:status;size:16;not null;default:queued;index"`
-	CreatedVia string    `gorm:"column:created_via;size:16;not null"`
-	ExpiresAt  time.Time `gorm:"column:expires_at;not null"`
+	Body       []byte `gorm:"column:body;not null"`
+	BodyLen    int    `gorm:"column:body_len;not null;default:0"`
+	Status     string `gorm:"column:status;size:16;not null;default:queued;index"`
+	CreatedVia string `gorm:"column:created_via;size:16;not null"`
+	// 送达时机（ADR-0008）：一轮结束时续做、下次本地提交提示词时附带，
+	// 至少选一个；两者都选时先到的断点带走。
+	OnStop    bool      `gorm:"column:on_stop;not null"`
+	OnPrompt  bool      `gorm:"column:on_prompt;not null"`
+	ExpiresAt time.Time `gorm:"column:expires_at;not null"`
 	// 送达记录：被哪次入口事件带走（system-design 2.2 的 delivered）。
 	DeliveredAt      *time.Time `gorm:"column:delivered_at"`
 	DeliveredVia     string     `gorm:"column:delivered_via;size:16;not null;default:''"`
@@ -120,6 +124,18 @@ func IsInstructionTerminal(status string) bool {
 	return status != InstructionStatusQueued
 }
 
+// AcceptsDelivery 报告这条指令是否接受由 via 这类事件带走：一轮结束
+// （含追问窗口）看 on_stop，本地提交提示词看 on_prompt。
+func (in Instruction) AcceptsDelivery(via string) bool {
+	switch via {
+	case InstructionDeliveredViaTurnEnd, InstructionDeliveredViaFollowup:
+		return in.OnStop
+	case InstructionDeliveredViaPromptSubmit:
+		return in.OnPrompt
+	}
+	return false
+}
+
 // InstructionView 是指令对象视图（api.md 第 8 节列表形态、第 9 节
 // instruction.updated 的载荷）：同一条业务路径拼装，REST 与事件流不漂移。
 type InstructionView struct {
@@ -127,6 +143,8 @@ type InstructionView struct {
 	Body         string  `json:"body"`
 	Status       string  `json:"status"`
 	CreatedVia   string  `json:"created_via"`
+	OnStop       bool    `json:"on_stop"`
+	OnPrompt     bool    `json:"on_prompt"`
 	CreatedAt    string  `json:"created_at"`
 	DeliveredAt  *string `json:"delivered_at"`
 	DeliveredVia string  `json:"delivered_via"`
@@ -139,6 +157,8 @@ func InstructionViewOf(in Instruction) InstructionView {
 		Body:         string(in.Body),
 		Status:       in.Status,
 		CreatedVia:   in.CreatedVia,
+		OnStop:       in.OnStop,
+		OnPrompt:     in.OnPrompt,
 		CreatedAt:    in.CreatedAt.UTC().Format(time.RFC3339),
 		DeliveredVia: in.DeliveredVia,
 	}

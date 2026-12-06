@@ -244,15 +244,20 @@ type InstructionItem struct {
 	Body         string  `json:"body"`
 	Status       string  `json:"status" example:"queued" enums:"queued,delivered,expired,cancelled"`
 	CreatedVia   string  `json:"created_via" example:"web" enums:"web,api"`
+	OnStop       bool    `json:"on_stop" example:"true"`
+	OnPrompt     bool    `json:"on_prompt" example:"false"`
 	CreatedAt    string  `json:"created_at"`
 	DeliveredAt  *string `json:"delivered_at"`
 	DeliveredVia string  `json:"delivered_via" example:"prompt_submit" enums:",followup,turn_end,prompt_submit"`
 }
 
 // CreateInstructionRequest 是下指令的请求体：正文最多 9000 个字符
-// （api.md 第 8 节）。
+// （api.md 第 8 节）。送达时机（ADR-0008）至少选一个，省略时默认下一轮
+// 结束。
 type CreateInstructionRequest struct {
-	Body string `json:"body"`
+	Body     string `json:"body"`
+	OnStop   bool   `json:"on_stop" example:"true"`
+	OnPrompt bool   `json:"on_prompt" example:"false"`
 }
 
 // NoticesListDoc 是提醒列表的回应壳（分页 meta 见包络）。

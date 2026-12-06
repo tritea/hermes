@@ -52,14 +52,33 @@ func TestIngestStopDeliversQueuedInstruction(t *testing.T) {
 	assert.Equal(t, int64(0), notices, "不发提醒")
 }
 
-// TestIngestStopWatchOffKeepsQueuedInstruction 值守关闭时队列有指令也直接
-// 放行（ADR-0007）：回 {}、会话 idle，指令留在队列等下一次 UserPromptSubmit。
-func TestIngestStopWatchOffKeepsQueuedInstruction(t *testing.T) {
+// TestIngestStopWatchOffContinuesOnStopInstruction ADR-0008：值守关闭时，
+// 带"下一轮结束"时机的指令也会让这次 Stop 立即续做（回 block，不挂起、
+// 不发通知）。
+func TestIngestStopWatchOffContinuesOnStopInstruction(t *testing.T) {
+	h := startFull(t)
+	out, _ := h.submit(t, "sess-off-continue")
+	require.Equal(t, "{}", out)
+
+	row := h.enqueue(t, "sess-off-continue", "接着跑回归")
+	out, rec := h.submitStop(t, "sess-off-continue", `{"session_id":"sess-off-continue","cwd":"/home/x/demo","stop_hook_active":false,"last_assistant_message":"第一轮完成","background_tasks":[],"session_crons":[]}`)
+	assert.Contains(t, out, `"decision":"block"`, "带指令续做")
+	assert.Equal(t, model.HookOutcomeHeld, rec.Outcome)
+
+	var got model.Instruction
+	require.NoError(t, h.DB.Where("id = ?", row.ID).First(&got).Error)
+	assert.Equal(t, model.InstructionStatusDelivered, got.Status)
+	assert.Equal(t, model.InstructionDeliveredViaTurnEnd, got.DeliveredVia)
+}
+
+// TestIngestStopWatchOffKeepsPromptOnlyInstruction 只接受"下次提交提示词"
+// 的指令不在一轮结束时被带走：回 {}、会话 idle，指令留在队列。
+func TestIngestStopWatchOffKeepsPromptOnlyInstruction(t *testing.T) {
 	h := startFull(t) // Token 默认值守关闭
 	out, _ := h.submit(t, "sess-off-queue")
 	require.Equal(t, "{}", out)
 
-	row := h.enqueue(t, "sess-off-queue", "等下一次提示词再送")
+	row := h.enqueuePromptOnly(t, "sess-off-queue", "等下一次提示词再送")
 	out, rec := h.submitStop(t, "sess-off-queue", `{"session_id":"sess-off-queue","cwd":"/home/x/demo","stop_hook_active":false,"last_assistant_message":"第一轮完成","background_tasks":[],"session_crons":[]}`)
 	assert.Equal(t, "{}", out, "值守关闭不认领队列")
 	assert.Equal(t, model.HookOutcomePassed, rec.Outcome)

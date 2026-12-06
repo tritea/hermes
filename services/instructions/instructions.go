@@ -104,8 +104,19 @@ var ErrNotCancellable = errors.New("instruction not cancellable")
 // 事件流发一条 instruction.updated。追问窗口内的立即送达随票 11 接入，
 // 本票的 create 只入队。via 记创建来源（web | api）。
 func (s *Service) Create(ctx context.Context, userID, sessionID, body string, via string) (*model.Instruction, error) {
+	// 兼容旧调用：默认在下一轮结束时送达（ADR-0008）。
+	return s.CreateWithDelivery(ctx, userID, sessionID, body, via, true, false)
+}
+
+// CreateWithDelivery 按调用方选定的送达时机入队（ADR-0008）：onStop 在
+// 一轮结束时续做，onPrompt 在下次本地提交提示词时附带，至少选一个。
+func (s *Service) CreateWithDelivery(ctx context.Context, userID, sessionID, body string, via string, onStop, onPrompt bool) (*model.Instruction, error) {
 	if issues := model.ValidateInstructionBody(body); len(issues) > 0 {
 		return nil, services.ValidationError(issues)
+	}
+	// 送达时机至少选一个（ADR-0008）：都不选等于永远不会被带走。
+	if !onStop && !onPrompt {
+		return nil, services.ValidationError([]model.FieldIssue{{Field: "delivery", Rule: "required"}})
 	}
 	if _, err := s.sessions.GetClaudeSessionByID(ctx, userID, sessionID); err != nil {
 		if errors.Is(err, model.ErrNotFound) {
@@ -122,6 +133,8 @@ func (s *Service) Create(ctx context.Context, userID, sessionID, body string, vi
 		BodyLen:         len([]rune(body)),
 		Status:          model.InstructionStatusQueued,
 		CreatedVia:      via,
+		OnStop:          onStop,
+		OnPrompt:        onPrompt,
 		ExpiresAt:       s.expiresAt(ctx, userID, now),
 		CreatedAt:       now,
 	}

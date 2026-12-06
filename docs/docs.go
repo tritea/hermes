@@ -3013,6 +3013,14 @@ const docTemplate = `{
             "properties": {
                 "body": {
                     "type": "string"
+                },
+                "on_prompt": {
+                    "type": "boolean",
+                    "example": false
+                },
+                "on_stop": {
+                    "type": "boolean",
+                    "example": true
                 }
             }
         },
@@ -3182,6 +3190,14 @@ const docTemplate = `{
                 },
                 "id": {
                     "type": "string"
+                },
+                "on_prompt": {
+                    "type": "boolean",
+                    "example": false
+                },
+                "on_stop": {
+                    "type": "boolean",
+                    "example": true
                 },
                 "status": {
                     "type": "string",

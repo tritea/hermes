@@ -130,6 +130,12 @@ definitions:
     properties:
       body:
         type: string
+      on_prompt:
+        example: false
+        type: boolean
+      on_stop:
+        example: true
+        type: boolean
     type: object
   http.CreateTokenRequest:
     properties:
@@ -244,6 +250,12 @@ definitions:
         type: string
       id:
         type: string
+      on_prompt:
+        example: false
+        type: boolean
+      on_stop:
+        example: true
+        type: boolean
       status:
         enum:
         - queued

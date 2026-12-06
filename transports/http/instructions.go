@@ -28,7 +28,7 @@ func registerInstructionRoutes(api gin.IRouter, deps Deps) {
 
 // instructionsService 是指令接口的能力，由 services/instructions.Service 实现。
 type instructionsService interface {
-	Create(ctx context.Context, userID, sessionID, body, via string) (*model.Instruction, error)
+	CreateWithDelivery(ctx context.Context, userID, sessionID, body, via string, onStop, onPrompt bool) (*model.Instruction, error)
 	List(ctx context.Context, userID, sessionID string) ([]model.Instruction, error)
 	Cancel(ctx context.Context, userID, instructionID string) (*model.Instruction, error)
 }
@@ -42,6 +42,10 @@ type instructionHandlers struct {
 // 由服务层校验，绑定层只要求必填（与认证接口同一分工）。
 type createInstructionReq struct {
 	Body string `json:"body" binding:"required"`
+	// 送达时机（ADR-0008）：省略时默认"下一轮结束"；两者都 false 由
+	// 服务层按 validation_failed 拒绝。
+	OnStop   *bool `json:"on_stop"`
+	OnPrompt *bool `json:"on_prompt"`
 }
 
 // list 处理 GET /sessions/{id}/instructions（api.md 第 8 节）：属主该会话
@@ -94,7 +98,14 @@ func (h *instructionHandlers) create(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	row, err := h.instructions.Create(c.Request.Context(), userIDOf(c), c.Param("id"), req.Body, createdViaOf())
+	onStop, onPrompt := true, false
+	if req.OnStop != nil {
+		onStop = *req.OnStop
+	}
+	if req.OnPrompt != nil {
+		onPrompt = *req.OnPrompt
+	}
+	row, err := h.instructions.CreateWithDelivery(c.Request.Context(), userIDOf(c), c.Param("id"), req.Body, createdViaOf(), onStop, onPrompt)
 	if err != nil {
 		writeServiceError(c, h.log, err)
 		return

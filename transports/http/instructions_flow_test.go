@@ -34,6 +34,8 @@ type instructionOf struct {
 	Body         string  `json:"body"`
 	Status       string  `json:"status"`
 	CreatedVia   string  `json:"created_via"`
+	OnStop       bool    `json:"on_stop"`
+	OnPrompt     bool    `json:"on_prompt"`
 	CreatedAt    string  `json:"created_at"`
 	DeliveredAt  *string `json:"delivered_at"`
 	DeliveredVia string  `json:"delivered_via"`
@@ -48,9 +50,10 @@ func TestInstructionsFlow_EnqueueSubmitDeliver(t *testing.T) {
 	uid := getUserIDByEmail(t, k, "inst-flow@example.com")
 	sessionID := instructionSession(t, k, token, "inst-flow-sess")
 
-	// 下指令：201，指令对象形态（api.md 第 8 节）。
+	// 下指令：201，指令对象形态（api.md 第 8 节）。明确只在下次提交
+	// 提示词时送达（ADR-0008）。
 	status, env := k.PostJSON("/api/v1/sessions/"+sessionID+"/instructions",
-		map[string]string{"body": "把回归测试补上"})
+		map[string]any{"body": "把回归测试补上", "on_stop": false, "on_prompt": true})
 	require.Equal(t, http.StatusCreated, status, "下指令必须 201: %+v", env.Error)
 	var created instructionOf
 	require.NoError(t, json.Unmarshal(env.Data, &created))
@@ -58,6 +61,8 @@ func TestInstructionsFlow_EnqueueSubmitDeliver(t *testing.T) {
 	assert.Equal(t, "把回归测试补上", created.Body)
 	assert.Equal(t, model.InstructionStatusQueued, created.Status)
 	assert.Equal(t, model.InstructionViaWeb, created.CreatedVia)
+	assert.False(t, created.OnStop)
+	assert.True(t, created.OnPrompt)
 	assert.NotEmpty(t, created.CreatedAt)
 	assert.Nil(t, created.DeliveredAt)
 	assert.Empty(t, created.DeliveredVia)

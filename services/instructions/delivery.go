@@ -55,6 +55,15 @@ func (s *Service) ClaimForDelivery(ctx context.Context, userID, sessionID string
 		if err != nil {
 			return fmt.Errorf("failed to list queued instructions: %w", err)
 		}
+		// 送达时机（ADR-0008）：只认领接受这类事件的指令，其余留给它们自己的
+		// 断点。过滤后仍按创建顺序（FIFO）。
+		matched := queued[:0]
+		for _, row := range queued {
+			if row.AcceptsDelivery(via) {
+				matched = append(matched, row)
+			}
+		}
+		queued = matched
 		if len(queued) == 0 {
 			return nil
 		}
