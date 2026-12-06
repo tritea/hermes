@@ -10,6 +10,8 @@ const (
 	CodeInvalidCredentials = "invalid_credentials"
 	CodeForbidden          = "forbidden"
 	CodeRegistrationClosed = "registration_closed"
+	CodeInvalidSetupCode   = "invalid_setup_code"
+	CodeAlreadyInitialized = "already_initialized"
 	CodeNotFound           = "not_found"
 	CodeRequestNotPending  = "request_not_pending"
 	CodeConflict           = "conflict"

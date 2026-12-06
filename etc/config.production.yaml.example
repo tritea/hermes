@@ -41,6 +41,9 @@ hooks:
 registration:
   mode: open                     # open | closed（首个管理员存在前注册一律关闭）
 
+setup:
+  code: ""                       # 可选：固定首次初始化码（也可用环境变量 HERMES_SETUP_CODE）；空 = 每次启动随机生成
+
 log:
   level: info
   format: json

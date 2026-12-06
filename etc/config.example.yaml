@@ -1,0 +1,52 @@
+# 复制为 etc/config.yaml。任何键可用 HERMES_<键路径大写，层级换成下划线> 覆盖，
+# 例如 HERMES_AUTH_JWT_SECRET、HERMES_SETUP_CODE。
+server:
+  host: "0.0.0.0"                 # 监听地址
+  port: 8080                      # 监听端口
+  public_url: "https://hermes.example.com"  # 必填，必须 https；邮件与推送里的链接以此为前缀
+  trusted_proxies: []             # 可信代理网段，如 ["10.42.0.0/16"]（Traefik 所在网段）；空 = 不信任任何转发头
+database:
+  driver: sqlite                  # sqlite 或 postgres
+  dsn: "data/hermes.db"           # sqlite：文件路径；postgres：postgres://user:pass@host:5432/hermes?sslmode=require
+auth:
+  jwt_secret: "REPLACE_openssl_rand_-base64_48"   # 必填，至少 32 字节
+  access_ttl: 2h                  # Access Token 有效期
+  refresh_ttl: 720h               # refresh token 有效期，滑动续期
+mail:                             # 必填：注册必须通过邮件验证码；首次初始化后可在配置页覆盖
+  smtp:
+    host: "smtp.example.com"
+    port: 587                     # STARTTLS 用 587；隐式 TLS 用 465 并把 encryption 设为 smtps
+    username: "no-reply@example.com"
+    password: "REPLACE"
+    from: "Hermes <no-reply@example.com>"
+    encryption: starttls          # starttls（强制）| smtps | none
+crypto:
+  active_key: "k1"                # 当前加密用的密钥编号
+  master_keys:                    # 必填。编号 → 32 字节 base64（openssl rand -base64 32）。轮换 = 加新编号再改 active_key
+    k1: "REPLACE_openssl_rand_-base64_32"
+registration:
+  mode: open                      # open | closed，只是 system_settings.registration_mode 的初始值
+setup:
+  code: ""                        # 可选：固定首次初始化码（也可用环境变量 HERMES_SETUP_CODE）；空 = 每次启动随机生成
+hooks:                            # 默认值与上限，见 system-design 第 6 节
+  grace_seconds: 15
+  wait_seconds: 300
+  presence_seconds: 300
+  followup_seconds: 60
+  instruction_ttl_hours: 72
+  max_holds_per_token: 10
+  max_holds_per_user: 30
+  max_holds_global: 2000
+  max_body_bytes: 262144          # hook 请求体上限 256 KiB
+retention:                        # 到期清理的保留期（零值用部署默认值）
+  content: 168h                   # 请求与提醒的加密内容
+  events: 168h                    # hook_events、user_events
+  sessions: 720h                  # 已结束或不活跃的会话
+  audit: 4320h                    # 审计记录
+webpush:                          # 可选；不配则 GET /push/vapid-key 返回 404
+  vapid_public_key: "REPLACE_base64url"    # webpush.GenerateVAPIDKeys() 生成，见 4.14
+  vapid_private_key: "REPLACE_base64url"
+  vapid_subject: "mailto:admin@example.com"
+log:
+  level: info                     # debug | info | warn | error
+  format: json                    # json | text

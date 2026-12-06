@@ -80,6 +80,29 @@ export const issuedLoginSchema = z.object({
   user: userSchema,
 })
 
+// —— 首次初始化（票 01 契约） ——
+
+// SMTP 配置视图：status 只带出配置项，口令永远不回传（configured 表示
+// 服务端已有口令）。已初始化时服务端可能整体省略 smtp。
+export const setupSmtpViewSchema = z.object({
+  configured: z.boolean(),
+  host: z.string(),
+  port: z.number(),
+  username: z.string(),
+  from: z.string(),
+  encryption: z.string(),
+})
+
+export const setupStatusSchema = z.object({
+  initialized: z.boolean(),
+  registration_mode_default: z.string().optional(),
+  // 已初始化时服务端可能省略 smtp，序列化实现也可能给出 null。
+  smtp: setupSmtpViewSchema.nullish(),
+})
+
+export type SetupSmtpView = z.infer<typeof setupSmtpViewSchema>
+export type SetupStatus = z.infer<typeof setupStatusSchema>
+
 // —— 请求与决策（api.md 第 7 节） ——
 
 // kind/status 解析按普通字符串收：封闭词汇之外的值只影响展示分支，

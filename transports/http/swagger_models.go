@@ -415,3 +415,50 @@ type SessionEventDoc struct {
 type SessionEventsPageDoc struct {
 	Items []SessionEventDoc `json:"items"`
 }
+
+// —— 首次初始化接口的文档形态（api.md 第 13 节，票 01） ——
+
+// SetupStatusDoc 是 GET /setup/status 的 data：未初始化时带表单默认值；
+// 已初始化时只有 initialized=true。
+type SetupStatusDoc struct {
+	Initialized             bool          `json:"initialized"`
+	RegistrationModeDefault string        `json:"registration_mode_default" example:"open" enums:"open,closed"`
+	SMTP                    *SetupSMTPDoc `json:"smtp"`
+}
+
+// SetupSMTPDoc 是初始化状态里的 SMTP 展示形态：永远没有口令。
+type SetupSMTPDoc struct {
+	Configured bool   `json:"configured"`
+	Host       string `json:"host" example:"smtp.example.com"`
+	Port       int    `json:"port" example:"587"`
+	Username   string `json:"username" example:"no-reply@example.com"`
+	From       string `json:"from" example:"Hermes <no-reply@example.com>"`
+	Encryption string `json:"encryption" example:"starttls" enums:"starttls,smtps,none"`
+}
+
+// SetupRequestDoc 是 POST /setup 的请求体（api.md 第 13 节）。
+type SetupRequestDoc struct {
+	Code             string             `json:"code" example:"AB12CD34"`
+	Email            string             `json:"email"`
+	Password         string             `json:"password"`
+	RegistrationMode string             `json:"registration_mode" example:"open" enums:"open,closed"`
+	SMTP             *SetupSMTPInputDoc `json:"smtp"`
+}
+
+// SetupSMTPInputDoc 是初始化提交里的 SMTP 覆盖：字段都可省略，缺项回退配置。
+type SetupSMTPInputDoc struct {
+	Host       string `json:"host"`
+	Port       int    `json:"port" example:"587"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	From       string `json:"from"`
+	Encryption string `json:"encryption" example:"starttls" enums:"starttls,smtps,none"`
+}
+
+// SetupResponseDoc 是 POST /setup 成功后的 data：一对令牌与用户，
+// 与登录同一发行路径但不带 expires_in（api.md 第 13 节）。
+type SetupResponseDoc struct {
+	AccessToken  string      `json:"access_token"`
+	RefreshToken string      `json:"refresh_token"`
+	User         UserPayload `json:"user"`
+}

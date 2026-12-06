@@ -1,6 +1,6 @@
 // 路由（system-design 第 7 节页面表）：匿名页（登录、注册、验证、找回、
-// 重置）之外的页面都要求登录态，未登录跳 /login 并带回跳地址。/admin 是
-// 票 14 的占位桩。
+// 重置、首次初始化）之外的页面都要求登录态，未登录跳 /login 并带回跳地址。
+// /admin 是票 14 的占位桩。
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import { hasTokens } from '@/api/storage'
@@ -12,6 +12,7 @@ export const routes: RouteRecordRaw[] = [
   { path: '/verify', name: 'verify', component: () => import('@/views/auth/VerifyView.vue'), meta: { public: true } },
   { path: '/forgot', name: 'forgot', component: () => import('@/views/auth/ForgotView.vue'), meta: { public: true } },
   { path: '/reset-password', name: 'reset-password', component: () => import('@/views/auth/ResetPasswordView.vue'), meta: { public: true } },
+  { path: '/setup', name: 'setup', component: () => import('@/views/auth/SetupView.vue'), meta: { public: true } },
   // —— 登录后 ——
   { path: '/', name: 'inbox', component: () => import('@/views/InboxView.vue') },
   { path: '/requests/:id', name: 'request-detail', component: () => import('@/views/RequestDetailView.vue') },

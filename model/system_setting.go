@@ -18,6 +18,10 @@ func (SystemSetting) TableName() string { return "system_settings" }
 // SystemSettingKeyRegistrationMode 是注册开关的设置键（api.md 第 11 节）。
 const SystemSettingKeyRegistrationMode = "registration_mode"
 
+// SystemSettingKeySMTP 是 SMTP 运行时覆盖的设置键（api.md 第 13 节）：
+// value 是 JSON 对象，口令字段按记录级加密后以 base64 存进 value。
+const SystemSettingKeySMTP = "smtp"
+
 // 注册方式的取值（api.md 第 11 节）：v1 只实现 open 与 closed，
 // invite 为以后的版本保留——校验入口接受它进封闭词汇，
 // 但管理接口不接受把它设为当前值。

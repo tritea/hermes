@@ -19,6 +19,7 @@ import {
   sessionEventsListSchema,
   sessionsListSchema,
   sessionSummarySchema,
+  setupStatusSchema,
   tokenCreatedSchema,
   tokenItemSchema,
   userSchema,
@@ -41,6 +42,7 @@ import type {
   SessionEvent,
   SessionSummary,
   SettingsUpdate,
+  SetupStatus,
   TokenCreated,
   TokenItem,
   TokenPolicyPatch,
@@ -116,6 +118,45 @@ export function changePassword(currentPassword: string, newPassword: string): Pr
     body: { current_password: currentPassword, new_password: newPassword },
     schema: voidSchema,
   }).then(() => undefined)
+}
+
+// —— 首次初始化（票 01 契约，匿名接口） ——
+
+export interface SetupSmtpInput {
+  host: string
+  port: number
+  username: string
+  password: string
+  from: string
+  encryption: string
+}
+
+export interface SetupInput {
+  code: string
+  email: string
+  password: string
+  registration_mode: 'open' | 'closed'
+  // smtp 可省略：用户完全不碰 SMTP 区时不提交，服务端保留原配置。
+  smtp?: SetupSmtpInput
+}
+
+export function getSetupStatus(): Promise<SetupStatus> {
+  return request({
+    method: 'GET',
+    path: '/setup/status',
+    schema: setupStatusSchema,
+    anonymous: true,
+  }).then((r) => r.data)
+}
+
+export function submitSetup(input: SetupInput): Promise<IssuedLogin> {
+  return request({
+    method: 'POST',
+    path: '/setup',
+    body: input,
+    schema: issuedLoginSchema,
+    anonymous: true,
+  }).then((r) => r.data)
 }
 
 // —— 请求与决策（api.md 第 7 节） ——

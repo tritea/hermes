@@ -82,6 +82,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("crypto.active_key", "")
 	// registration
 	v.SetDefault("registration.mode", RegistrationOpen)
+	// setup：可选，空串表示每次启动随机生成初始化码
+	v.SetDefault("setup.code", "")
 	// hooks：默认值见 system-design.md 第 6 节
 	v.SetDefault("hooks.grace_seconds", 15)
 	v.SetDefault("hooks.wait_seconds", 300)

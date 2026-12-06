@@ -23,6 +23,7 @@ import (
 	servicesrequests "git.podcode.net/podcode/hermes/services/requests"
 	servicessessions "git.podcode.net/podcode/hermes/services/sessions"
 	servicessettings "git.podcode.net/podcode/hermes/services/settings"
+	servicessetup "git.podcode.net/podcode/hermes/services/setup"
 	servicestoken "git.podcode.net/podcode/hermes/services/token"
 
 	_ "git.podcode.net/podcode/hermes/docs" // swag 生成的文档注册进 swag 库
@@ -54,6 +55,7 @@ type Deps struct {
 	Notify           *servicesnotify.Service       // 通知域（推送订阅的登记与撤销，票 13）
 	Admin            *servicesadmin.Service        // 管理域（用户列表、启停、额度、注册开关、审计、统计，票 14）
 	Sessions         *servicessessions.Service     // 会话视图（列表、详情、事件时间线，票 14）
+	Setup            *servicessetup.Service        // 首次初始化（状态、提交，票 01）
 	VAPIDPublicKey   string                        // 浏览器推送的 VAPID 公钥；空 = 推送未配置（vapid-key 404）
 	Events           EventFeed                     // 事件流读取（services/userfeed.Service）
 	Wake             WakeWaiter                    // 事件唤醒订阅（services/userfeed.Service 或 pkg/realtime 的事件总线）；nil 退化为只靠超时再查
@@ -77,6 +79,7 @@ func NewRouter(deps Deps) (*gin.Engine, error) {
 	r.GET("/readyz", handleReadyz(deps.Log, deps.Readiness))
 
 	api := r.Group("/api/v1", requestMeta(), bodyLimit(DefaultMaxBodyBytes))
+	registerSetupRoutes(api, deps)
 	registerAuthRoutes(api, deps)
 	registerSessionRoutes(api, deps)
 	registerTokenRoutes(api, deps)

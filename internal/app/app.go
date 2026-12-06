@@ -7,12 +7,14 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/pressly/goose/v3"
 	"gorm.io/gorm"
 
+	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/clock"
 	"git.podcode.net/podcode/hermes/pkg/config"
 	"git.podcode.net/podcode/hermes/pkg/migrate"
@@ -60,6 +62,17 @@ func Build(cfg *config.Config, db *gorm.DB, deps Deps) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 首次初始化（api.md 第 13 节）：未初始化时打印一次初始化码与配置页
+	// 地址；已初始化时什么都不打印，之后也绝不打印。表还没迁移时跳过
+	// （serve 会因迁移未最新而拒绝启动，readyz 用例走的就是这条路径）。
+	if db.Migrator().HasTable(&model.User{}) {
+		if code, codeErr := services.Setup.Code(context.Background()); codeErr != nil {
+			deps.Log.Warn("failed to inspect setup state", "err", codeErr)
+		} else if code != "" {
+			deps.Log.Info(fmt.Sprintf("首次初始化：访问 %s/setup ，初始化码：%s",
+				strings.TrimRight(cfg.Server.PublicURL, "/"), code))
+		}
+	}
 	spaFS, err := web.Sub()
 	if err != nil {
 		return nil, fmt.Errorf("failed to open embedded frontend: %w", err)
@@ -83,6 +96,7 @@ func Build(cfg *config.Config, db *gorm.DB, deps Deps) (*App, error) {
 		Notify:           services.Notify,
 		Admin:            services.Admin,
 		Sessions:         services.Sessions,
+		Setup:            services.Setup,
 		VAPIDPublicKey:   cfg.WebPush.VAPIDPublicKey,
 		Events:           services.UserFeed,
 		Wake:             newBusWake(services.Realtime),
