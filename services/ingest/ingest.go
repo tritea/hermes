@@ -16,6 +16,7 @@ import (
 	"git.podcode.net/podcode/hermes/pkg/ratelimit"
 	"git.podcode.net/podcode/hermes/services"
 	"git.podcode.net/podcode/hermes/services/instructions"
+	"git.podcode.net/podcode/hermes/services/notices"
 	"git.podcode.net/podcode/hermes/services/requests"
 	"git.podcode.net/podcode/hermes/services/turns"
 )
@@ -60,9 +61,18 @@ type TurnCoordinator interface {
 	HandleStop(ctx context.Context, in turns.StopInput) (turns.StopResult, error)
 }
 
+// NoticeCoordinator 是提醒的创建能力，由 services/notices.Service 实现
+// （服务方向：architecture.md 第 4 节 ingress ──▶ notify，票 P2-02）。
+// StopFailure 与本机确认提醒都只提醒、不决策；可为 nil：按“提醒不可用”
+// 降级，登记会话后立即回空回应。
+type NoticeCoordinator interface {
+	CreateTurnFailed(ctx context.Context, in notices.TurnFailedInput) (*model.Notice, error)
+	NotifyPermissionPromptSeen(ctx context.Context, in notices.PermissionPromptSeenInput) (*model.Notice, error)
+}
+
 // Config 是构造参数。Requests 为 nil 时按“协调不可用”处理：需要等待的
 // 路径也立即回空回应（失败即退回，Claude Code 回到本来的行为）。
-// Instructions、Turns 同理：各自的送达与窗口降级为空回应。
+// Instructions、Turns、Notices 同理：各自的送达、窗口与提醒降级为空回应。
 type Config struct {
 	Clock        clock.Clock
 	Sessions     SessionStore
@@ -70,6 +80,7 @@ type Config struct {
 	Requests     RequestCoordinator
 	Instructions InstructionClaimer
 	Turns        TurnCoordinator
+	Notices      NoticeCoordinator
 	Log          *slog.Logger
 }
 
@@ -81,6 +92,7 @@ type Service struct {
 	requests     RequestCoordinator // 可为 nil：降级为立即回空回应
 	instructions InstructionClaimer // 可为 nil：不送达排队指令
 	turns        TurnCoordinator    // 可为 nil：Stop 登记后立即回空回应
+	notices      NoticeCoordinator  // 可为 nil：提醒分支降级为立即回空回应
 	reportLimit  *ratelimit.Limiter // 每个 Token 每分钟 120 次
 	log          *slog.Logger
 }
@@ -98,6 +110,7 @@ func New(cfg Config) *Service {
 		requests:     cfg.Requests,
 		instructions: cfg.Instructions,
 		turns:        cfg.Turns,
+		notices:      cfg.Notices,
 		reportLimit:  ratelimit.NewLimiter(cfg.Clock, HookReportLimitPerTokenPerMinute, time.Minute),
 		log:          cfg.Log,
 	}

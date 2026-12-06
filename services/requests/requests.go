@@ -41,6 +41,8 @@ type RequestStore interface {
 	AbandonStalePending(ctx context.Context, at time.Time, olderThan time.Duration) (int64, error)
 	ListRequestViewsByUser(ctx context.Context, userID string, onlyPending bool, page, limit int) ([]model.RequestView, int64, error)
 	GetRequestViewByID(ctx context.Context, userID, requestID string) (*model.RequestView, error)
+	ListRequestHistory(ctx context.Context, userID string, f model.RequestFilter, page, limit int) ([]model.RequestHistoryRow, int64, error)
+	ListHistoryRows(ctx context.Context, userID string, f model.RequestFilter, limit int) ([]model.RequestHistoryRow, error)
 }
 
 // SettingsReader 读属主设置：等待参数按用户设置（§6 范围）取，
@@ -69,9 +71,16 @@ type FeedAppender interface {
 	Append(ctx context.Context, userID string, typ model.UserEventType, refID string, payload map[string]any) (model.UserEvent, error)
 }
 
+// TurnCounter 读属主一段时间内某入口事件的计数。由 repository/hookevent
+// 实现；nil 时统计的轮次计 0——统计页如实标注近似口径，缺计数器只是
+// 这一项恒为 0，不是错误。
+type TurnCounter interface {
+	CountByUserAndEvent(ctx context.Context, userID, event string, from, to time.Time) (int64, error)
+}
+
 // Config 是构造参数，全部必填（Log、Notifications、Feed 与 Users 允许为
 // nil：Notifications 为 nil 时不写出站行；Feed 为 nil 时不写事件流；
-// Users 为 nil 时不读每用户额度覆盖）。
+// Users 为 nil 时不读每用户额度覆盖；Turns 为 nil 时统计轮次计 0）。
 type Config struct {
 	Clock         clock.Clock
 	Store         RequestStore
@@ -81,6 +90,7 @@ type Config struct {
 	Hooks         config.HooksConfig // 部署默认值与挂起上限
 	Notifications NotificationEnqueuer
 	Feed          FeedAppender
+	Turns         TurnCounter // 统计的轮次近似计数（Stop 入口事件数）
 	Log           *slog.Logger
 }
 
@@ -94,6 +104,7 @@ type Service struct {
 	hooks         config.HooksConfig
 	notifications NotificationEnqueuer
 	feed          FeedAppender
+	turns         TurnCounter
 	log           *slog.Logger
 	holds         *holdCeilings
 }
@@ -112,6 +123,7 @@ func New(cfg Config) *Service {
 		hooks:         cfg.Hooks,
 		notifications: cfg.Notifications,
 		feed:          cfg.Feed,
+		turns:         cfg.Turns,
 		log:           cfg.Log,
 		holds: newHoldCeilings(
 			cfg.Hooks.MaxHoldsPerToken, cfg.Hooks.MaxHoldsPerUser, cfg.Hooks.MaxHoldsGlobal),

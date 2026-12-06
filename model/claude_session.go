@@ -10,13 +10,16 @@ import (
 // agent_id)：同一会话标识复用同一行——/exit 后再开 session_id 不变
 // （spike FINDINGS），所以 SessionEnd 只记时间点，不进终态。
 type ClaudeSession struct {
-	ID                string     `gorm:"column:id;primaryKey;size:36"`
-	UserID            string     `gorm:"column:user_id;size:36;index;not null"`
-	APITokenID        string     `gorm:"column:api_token_id;size:36;uniqueIndex:ux_claude_sessions;not null"`
-	SessionKey        string     `gorm:"column:session_key;size:128;uniqueIndex:ux_claude_sessions;not null"` // #nosec G117 -- Claude Code 的会话标识是公开 ID，不是机密
-	AgentID           string     `gorm:"column:agent_id;size:128;uniqueIndex:ux_claude_sessions;not null;default:''"`
-	CWD               string     `gorm:"column:cwd;size:512;not null;default:''"`
-	ProjectName       string     `gorm:"column:project_name;size:255;not null;default:''"`
+	ID          string `gorm:"column:id;primaryKey;size:36"`
+	UserID      string `gorm:"column:user_id;size:36;index;not null"`
+	APITokenID  string `gorm:"column:api_token_id;size:36;uniqueIndex:ux_claude_sessions;not null"`
+	SessionKey  string `gorm:"column:session_key;size:128;uniqueIndex:ux_claude_sessions;not null"` // #nosec G117 -- Claude Code 的会话标识是公开 ID，不是机密
+	AgentID     string `gorm:"column:agent_id;size:128;uniqueIndex:ux_claude_sessions;not null;default:''"`
+	CWD         string `gorm:"column:cwd;size:512;not null;default:''"`
+	ProjectName string `gorm:"column:project_name;size:255;not null;default:''"`
+	// Title 是用户自定义的会话标题（UserPromptSubmit 载荷的 session_title，
+	// 票 P2-02）：只在用户改过标题时出现，没有就用项目名兜底。
+	Title             string     `gorm:"column:title;size:255;not null;default:''"`
 	Model             string     `gorm:"column:model;size:128;not null;default:''"`
 	PermissionMode    string     `gorm:"column:permission_mode;size:64;not null;default:''"`
 	State             string     `gorm:"column:state;size:16;not null;default:running"`
@@ -107,6 +110,7 @@ const (
 type ClaudeSessionPatch struct {
 	CWD               *string
 	ProjectName       *string
+	Title             *string // 用户自定义的会话标题（票 P2-02）
 	PermissionMode    *string
 	State             string
 	LastLocalPromptAt *time.Time

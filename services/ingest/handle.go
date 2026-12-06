@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/services/notices"
 	"git.podcode.net/podcode/hermes/services/requests"
 	"git.podcode.net/podcode/hermes/services/turns"
 )
@@ -25,32 +26,51 @@ type Input struct {
 // 落库的入口记录；error 只在防御性兜底路径上出现，调用方对它也回空回应。
 //
 // 结果与入口记录的对应关系（api.md 第 4 节、system-design 1.2、ADR-0007）：
-//   - 四个已知事件、Token 接入了该事件、载荷可用：登记会话，outcome=passed
+//   - 四个核心事件、Token 接入了该事件、载荷可用：登记会话，outcome=passed
 //     （Stop 的值守分支记 held）；
-//   - 四个已知事件、Token 未接入：只回空回应，不登记会话，outcome=unhandled；
-//   - 四个已知事件、载荷无法处理（畸形 JSON、缺 session_id）：不登记会话，
+//   - 四个核心事件、Token 未接入：只回空回应，不登记会话，outcome=unhandled；
+//   - 四个核心事件、载荷无法处理（畸形 JSON、缺 session_id）：不登记会话，
 //     outcome=failed；
-//   - 其它事件（PreToolUse、SessionStart、Notification…）：只回空回应，
-//     不登记会话，outcome=unhandled。
+//   - 两个附加提醒事件（stop-failure、notification，票 P2-02）：不在 Token
+//     的 event_policy 里，接不接入由生成的 hook 配置决定；本机发来了就处理；
+//   - 其它事件（PreToolUse、SessionStart…）：只回空回应，不登记会话，
+//     outcome=unhandled。
 func (s *Service) Ingest(ctx context.Context, in Input) (model.HookResponse, model.HookEvent, error) {
 	start := s.clock.Now()
 	eventName, known := model.HookEventFromPath(in.EventPath)
 	if !known {
 		return s.finish(ctx, in, in.EventPath, model.HookOutcomeUnhandled, "", start, model.EmptyHookResponse())
 	}
-	// 事件接入策略（ADR-0007）：这条 Token 没接入的事件一律回空丢回本机，
-	// 只记一条 unhandled 入口记录——不登记会话、不建请求/提醒、不存储。
+	// 事件接入策略（ADR-0007）只覆盖四个核心事件：这条 Token 没接入的
+	// 事件一律回空丢回本机，只记一条 unhandled 入口记录——不登记会话、
+	// 不建请求/提醒、不存储。附加提醒事件不在 event_policy 的封闭键里
+	// （票 P2-02）：接不接入由生成的 hook 配置决定（页面勾选后才写进本机
+	// 设置），本机发来了就处理。
 	policy := in.Token.Policy()
-	if !policy.EventPolicy[in.EventPath] {
+	if !policy.EventPolicy[in.EventPath] && !model.IsReminderHookEvent(eventName) {
 		s.log.Info("hook event not connected for token",
 			"event", in.EventPath, "token_id", in.Token.ID)
 		return s.finish(ctx, in, eventName, model.HookOutcomeUnhandled, "", start, model.EmptyHookResponse())
+	}
+	// Notification 只处理 permission_prompt 一种类型（票 P2-02）：其它类型
+	// 与畸形载荷按未知事件回空丢回本机（现状不变：不登记会话，记 unhandled）。
+	if eventName == model.HookEventNotification {
+		payload, err := model.DecodeNotification(in.Body)
+		if err != nil || payload.NotificationType != model.NotificationTypePermissionPrompt {
+			return s.finish(ctx, in, eventName, model.HookOutcomeUnhandled, "", start, model.EmptyHookResponse())
+		}
 	}
 	fresh, patch, err := planSession(eventName, in, start)
 	if err != nil {
 		return s.finish(ctx, in, eventName, model.HookOutcomeFailed, "", start, model.EmptyHookResponse())
 	}
 	sess := s.registerSession(ctx, in, fresh, patch)
+	// 本机确认提醒（票 P2-02）在“本地先处理判定”之前分派：pending 请求
+	// 存在恰好说明 PermissionRequest 已经接住了这次确认，去重查询必须
+	// 赶在过期之前看（S1 的过期会把同会话还挂着的请求标成已在本地处理）。
+	if eventName == model.HookEventNotification && s.notices != nil && sess != nil {
+		return s.notifyPermissionPrompt(ctx, in, sess, start)
+	}
 	// 本地先处理判定（spike FINDINGS S1）：同会话的下一个入口事件到达，
 	// 之前挂着的请求一律视为已在本地处理——不依赖对端取消调用。
 	if s.requests != nil && sess != nil {
@@ -72,6 +92,12 @@ func (s *Service) Ingest(ctx context.Context, in Input) (model.HookResponse, mod
 	// （nil）按降级处理：立即回空回应。
 	if eventName == model.HookEventStop && s.turns != nil && sess != nil {
 		return s.handleStop(ctx, in, sess, start, policy)
+	}
+	// 一轮工作异常结束（票 P2-02）：只提醒、不决策——StopFailure 不能续做，
+	// 没有挂起与指令认领的分支；值守开关对它没有意义，任何取值都立即
+	// 回空回应。会话登记失败或提醒不可用（nil）按降级处理：立即回空回应。
+	if eventName == model.HookEventStopFailure && s.notices != nil && sess != nil {
+		return s.handleStopFailure(ctx, in, sess, start)
 	}
 	return s.finish(ctx, in, eventName, model.HookOutcomePassed, sessionIDOf(sess), start, model.EmptyHookResponse())
 }
@@ -112,6 +138,46 @@ func (s *Service) handleStop(ctx context.Context, in Input, sess *model.ClaudeSe
 		outcome = model.HookOutcomePassed
 	}
 	return s.finishWithEventID(ctx, in, model.HookEventStop, outcome, sess.ID, start, res.Response, eventID)
+}
+
+// handleStopFailure 处理一轮异常结束（票 P2-02）：建 turn_failed 提醒并
+// 立即入队通知，入口记录记 passed。提醒创建失败降级为放行（失败即退回）：
+// 一次上报不能因为提醒而失败，宁可不提醒也不拖住 Claude Code。
+// 载荷无法处理按 failed 记入口（会话已按 idle 登记，不改回来）。
+func (s *Service) handleStopFailure(ctx context.Context, in Input, sess *model.ClaudeSession, start time.Time) (model.HookResponse, model.HookEvent, error) {
+	payload, err := model.DecodeStopFailure(in.Body)
+	if err != nil {
+		return s.finish(ctx, in, model.HookEventStopFailure, model.HookOutcomeFailed, sess.ID, start, model.EmptyHookResponse())
+	}
+	if _, err := s.notices.CreateTurnFailed(ctx, notices.TurnFailedInput{
+		UserID:               in.Token.UserID,
+		ClaudeSessionID:      sess.ID,
+		Error:                payload.Error,
+		LastAssistantMessage: payload.LastAssistantMessage,
+	}); err != nil {
+		s.log.Warn("failed to create turn-failed notice", "session_id", sess.ID, "err", err)
+	}
+	return s.finish(ctx, in, model.HookEventStopFailure, model.HookOutcomePassed, sess.ID, start, model.EmptyHookResponse())
+}
+
+// notifyPermissionPrompt 处理本机确认提醒（票 P2-02）：该会话已有 pending
+// 请求就是 PermissionRequest 已经接住了这次确认，提醒域按 pending 去重；
+// 没有才建 permission_prompt_seen 提醒并立即入队通知。去重与创建失败都
+// 降级为放行（失败即退回）：回空回应让本机弹窗走它本来的流程。
+func (s *Service) notifyPermissionPrompt(ctx context.Context, in Input, sess *model.ClaudeSession, start time.Time) (model.HookResponse, model.HookEvent, error) {
+	created, err := s.notices.NotifyPermissionPromptSeen(ctx, notices.PermissionPromptSeenInput{
+		UserID:          in.Token.UserID,
+		ClaudeSessionID: sess.ID,
+	})
+	if err != nil {
+		s.log.Warn("failed to create permission-prompt-seen notice", "session_id", sess.ID, "err", err)
+	}
+	outcome := model.HookOutcomePassed
+	if created == nil && err == nil {
+		s.log.Info("permission prompt notification deduplicated by pending request",
+			"session_id", sess.ID, "token_id", in.Token.ID)
+	}
+	return s.finish(ctx, in, model.HookEventNotification, outcome, sess.ID, start, model.EmptyHookResponse())
 }
 
 // deliverQueuedInstructions 处理本地提交提示词的送达（system-design 3.4）：
@@ -201,9 +267,10 @@ func (s *Service) registerSession(ctx context.Context, in Input, fresh *model.Cl
 	return row
 }
 
-// planSession 把一条事件翻译成“新行 + 改动”：会话状态只写本票可填的
-// running/idle（system-design 2.3），UserPromptSubmit 更新最近本地活动，
-// SessionEnd 记结束时间点但不进终态；其余三个事件清掉 ended_at——
+// planSession 把一条事件翻译成“新行 + 改动”：会话状态只写
+// running/idle（system-design 2.3），UserPromptSubmit 更新最近本地活动并
+// 带上自定义标题（票 P2-02），StopFailure 与 Stop 同置 idle，Notification
+// 不改状态，SessionEnd 记结束时间点但不进终态；其余事件清掉 ended_at——
 // 会话结束后恢复时同一 session_id 沿用同一行（spike FINDINGS）。
 // 载荷无法处理返回 ErrHookPayload 包装错误。
 func planSession(eventName string, in Input, now time.Time) (*model.ClaudeSession, model.ClaudeSessionPatch, error) {
@@ -219,6 +286,12 @@ func planSession(eventName string, in Input, now time.Time) (*model.ClaudeSessio
 			LastEventAt:       &now,
 			LastLocalPromptAt: &now,
 			End:               model.EndResumed,
+		}
+		// session_title 只在用户自定义了会话标题时出现（票 P2-02）：
+		// 空串不落库，不拿空值覆盖已有标题。
+		if payload.SessionTitle != "" {
+			title := payload.SessionTitle
+			patch.Title = &title
 		}
 		applyCWD(&patch, &fresh, payload.CWD)
 		return &fresh, patch, nil
@@ -271,6 +344,36 @@ func planSession(eventName string, in Input, now time.Time) (*model.ClaudeSessio
 			LastEventAt: &now,
 			End:         model.EndEnded,
 			EndAt:       now,
+		}
+		return &fresh, patch, nil
+
+	case model.HookEventStopFailure:
+		payload, err := model.DecodeStopFailure(in.Body)
+		if err != nil {
+			return nil, model.ClaudeSessionPatch{}, err
+		}
+		// 一轮异常结束把会话置为 idle（票 P2-02）：与正常结束同一处理。
+		// StopFailure 的载荷没有 agent_id：只按主会话登记。
+		fresh := newSessionRow(in, payload.SessionID, "", model.ClaudeSessionStateIdle, now)
+		patch := model.ClaudeSessionPatch{
+			State:       model.ClaudeSessionStateIdle,
+			LastEventAt: &now,
+			End:         model.EndResumed,
+		}
+		applyCWD(&patch, &fresh, payload.CWD)
+		return &fresh, patch, nil
+
+	case model.HookEventNotification:
+		payload, err := model.DecodeNotification(in.Body)
+		if err != nil {
+			return nil, model.ClaudeSessionPatch{}, err
+		}
+		// 本机确认提醒不改会话状态（票 P2-02）：状态机只由核心事件推进；
+		// 只刷新最近活动并沿用同一行。载荷没有 agent_id：只按主会话登记。
+		fresh := newSessionRow(in, payload.SessionID, "", model.ClaudeSessionStateRunning, now)
+		patch := model.ClaudeSessionPatch{
+			LastEventAt: &now,
+			End:         model.EndResumed,
 		}
 		return &fresh, patch, nil
 

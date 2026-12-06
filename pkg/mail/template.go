@@ -19,6 +19,11 @@ const (
 	SubjectRefreshReuse     = "Hermes 安全提醒：登录已全部下线"
 	SubjectRequestPending   = "Hermes 有请求等待处理"
 	SubjectNoticeFinished   = "Hermes 提醒：一轮工作结束"
+	// 提醒按类型分派主题（票 P2-02）：异常结束与本机确认各有自己的主题；
+	// 未知类型用中性主题，标题在正文里。
+	SubjectNoticeTurnFailed     = "Hermes 提醒：一轮工作异常结束"
+	SubjectNoticePermissionSeen = "Hermes 提醒：本机有确认在等"
+	SubjectNoticeGeneric        = "Hermes 提醒"
 )
 
 // render 用嵌入的模板渲染正文。解析失败是打包错误，直接返回错误。

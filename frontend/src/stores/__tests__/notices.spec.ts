@@ -102,6 +102,22 @@ describe('notices store', () => {
     expect(store.items[0]?.title).toBe('')
   })
 
+  it('kind 随 REST 行与事件载荷归一（票 P2-02）', () => {
+    listNotices.mockResolvedValue([noticeRow('n1', '旧提醒', true)])
+    const store = useNoticesStore()
+    void store.load().then(() => {
+      expect(store.items[0]?.kind).toBe('turn_finished')
+    })
+
+    store.applyEvent(noticeEvent(3, 'n2', { kind: 'turn_failed', title: '一轮工作异常结束' }))
+    store.applyEvent(noticeEvent(4, 'n3', { kind: 'permission_prompt_seen' }))
+    expect(store.items[0]?.kind).toBe('permission_prompt_seen')
+    expect(store.items[1]?.kind).toBe('turn_failed')
+    // 载荷缺 kind 键时按空串收（未知类型按普通卡片渲染）。
+    store.applyEvent(noticeEvent(5, 'n4', { title: '缺 kind' }))
+    expect(store.items[0]?.kind).toBe('')
+  })
+
   it('markRead 本地先行并调接口；失败回滚', async () => {
     listNotices.mockResolvedValue([noticeRow('n1', 'hermes', false)])
     const store = useNoticesStore()

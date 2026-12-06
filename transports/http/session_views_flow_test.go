@@ -53,6 +53,9 @@ func TestSessionsFlow_ListDetailEvents(t *testing.T) {
 	require.Contains(t, row, "last_event_at")
 	require.Contains(t, row, "created_at")
 
+	// title：没有自定义标题时是空串（票 P2-02）。
+	assert.Equal(t, "", row["title"])
+
 	// 详情：排队指令数从 0 到 1。
 	sessID := row["id"].(string)
 	detail := sessionDetail(t, k, token, sessID)
@@ -64,6 +67,16 @@ func TestSessionsFlow_ListDetailEvents(t *testing.T) {
 
 	detail = sessionDetail(t, k, token, sessID)
 	assert.Equal(t, float64(1), detail["queued_instructions"], "排队中的指令数")
+
+	// 自定义标题落库后在列表与详情展示（票 P2-02）。
+	titled := k.PostHook(apiToken, "user-prompt-submit", map[string]any{
+		"session_id": "sess-view-1", "cwd": "/x/hermes", "session_title": "修复登录页",
+	})
+	require.Equal(t, http.StatusOK, titled.Status, "%s", titled.Body)
+	items, _ = sessionsList(t, k, token, "")
+	assert.Equal(t, "修复登录页", items[0]["title"], "列表展示自定义标题")
+	detail = sessionDetail(t, k, token, sessID)
+	assert.Equal(t, "修复登录页", detail["title"], "详情展示自定义标题")
 
 	// state 过滤：running 命中、idle 不命中。
 	items, _ = sessionsList(t, k, token, "?state=running")
@@ -82,7 +95,8 @@ func TestSessionsFlow_ListDetailEvents(t *testing.T) {
 		Items []map[string]any `json:"items"`
 	}
 	require.NoError(t, json.Unmarshal(env.Data, &events))
-	require.Len(t, events.Items, 1)
+	// 两条 UserPromptSubmit：首次登记与带自定义标题的那次（票 P2-02）。
+	require.Len(t, events.Items, 2)
 	ev := events.Items[0]
 	assert.Equal(t, "UserPromptSubmit", ev["event"])
 	assert.Equal(t, "passed", ev["outcome"])

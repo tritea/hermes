@@ -167,6 +167,7 @@ function goBack(): void {
           <aside class="session-detail__aside">
             <van-cell-group inset class="session-detail__meta">
               <van-cell :title="t('sessions.detailTitle')" :value="stateLabel(session)" data-testid="session-state" />
+              <van-cell v-if="session.title !== undefined && session.title !== ''" :title="t('sessions.titleLabel')" :value="session.title" data-testid="session-title" />
               <van-cell v-if="session.project_name !== undefined" :title="t('request.project')" :value="session.project_name" />
               <van-cell v-if="session.cwd !== undefined" :title="t('request.workingDir')" :label="session.cwd" />
               <van-cell :title="t('sessions.tokenLabel')" :value="session.token_name ?? '—'" />

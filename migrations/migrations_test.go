@@ -116,3 +116,39 @@ func TestUp00005_AddsNoticeHoldEndedAt(t *testing.T) {
 		`SELECT name FROM pragma_table_info('notices') WHERE name = 'hold_ended_at'`).Scan(&name))
 	assert.Equal(t, "hold_ended_at", name)
 }
+
+// TestUp00007_AddsSessionTitle 迁移往返：版本 1 之后执行版本 7，
+// claude_sessions 表补上 title（用户自定义的会话标题，票 P2-02），
+// 旧行取默认空串（界面回退项目名）。
+func TestUp00007_AddsSessionTitle(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "mig7.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	require.NoError(t, SetDialect(goose.DialectSQLite3))
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00001(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	now := "2026-01-01T00:00:00Z"
+	_, err = db.Exec(`INSERT INTO claude_sessions
+		(id, user_id, api_token_id, session_key, agent_id, state, first_seen_at, created_at)
+		VALUES ('s1', 'u1', 't1', 'key-1', '', 'running', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00007(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	var name string
+	require.NoError(t, db.QueryRow(
+		`SELECT name FROM pragma_table_info('claude_sessions') WHERE name = 'title'`).Scan(&name))
+	assert.Equal(t, "title", name)
+
+	var title string
+	require.NoError(t, db.QueryRow(`SELECT title FROM claude_sessions WHERE id = 's1'`).Scan(&title))
+	assert.Empty(t, title, "旧会话行的标题为空，界面回退项目名")
+}

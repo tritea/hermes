@@ -27,6 +27,7 @@ import (
 	instructionrepo "git.podcode.net/podcode/hermes/repository/instruction"
 	noticerepo "git.podcode.net/podcode/hermes/repository/notice"
 	outboxrepo "git.podcode.net/podcode/hermes/repository/outbox"
+	pendingrequestrepo "git.podcode.net/podcode/hermes/repository/pendingrequest"
 	sessionrepo "git.podcode.net/podcode/hermes/repository/session"
 	userrepo "git.podcode.net/podcode/hermes/repository/user"
 	userfeedrepo "git.podcode.net/podcode/hermes/repository/userfeed"
@@ -53,6 +54,10 @@ type harness struct {
 	// startFull 才填的字段：指令服务与属主 ID（票 10 送达路径用例用）。
 	Instructions *servicesinstructions.Service
 	UserID       string
+	// startFull 才填的字段：提醒域服务与出站仓储（票 P2-02 的提醒分支用）。
+	Notices *servicesnotices.Service
+	// noticeStore 是解密读取提醒行的仓储（正文按记录加密，票 15）。
+	NoticeStore *noticerepo.Store
 }
 
 func start(t *testing.T) *harness {
@@ -131,7 +136,8 @@ func startFull(t *testing.T) *harness {
 	})
 	noticesSvc := servicesnotices.New(servicesnotices.Config{
 		Clock: h.Clock, Tx: tx, Store: noticeStore, Feed: feed, Bus: bus,
-		Notifications: notifySvc})
+		Notifications: notifySvc,
+		Pending:       pendingrequestrepo.NewStore(h.DB)})
 	turnsSvc := servicesturns.New(servicesturns.Config{
 		Clock:        h.Clock,
 		Sessions:     sessionrepo.NewStore(h.DB),
@@ -147,9 +153,12 @@ func startFull(t *testing.T) *harness {
 		Events:       hookeventrepo.NewStore(h.DB),
 		Instructions: instructionsSvc,
 		Turns:        turnsSvc,
+		Notices:      noticesSvc,
 	})
 	h.Instructions = instructionsSvc
 	h.UserID = h.Token.UserID
+	h.Notices = noticesSvc
+	h.NoticeStore = noticeStore
 	return h
 }
 

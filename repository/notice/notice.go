@@ -140,12 +140,13 @@ func (s *Store) MarkNoticeHoldEnded(ctx context.Context, userID, noticeID string
 	return result.RowsAffected > 0, nil
 }
 
-// GetNoticeNotificationMeta 取属主一条提醒的通知源字段（标题）。
-// 查不到或不属于该用户一律 model.ErrNotFound。
+// GetNoticeNotificationMeta 取属主一条提醒的通知源字段（标题与类型，
+// 邮件主题按类型分派，票 P2-02）。查不到或不属于该用户一律
+// model.ErrNotFound。
 func (s *Store) GetNoticeNotificationMeta(ctx context.Context, userID, noticeID string) (*model.NoticeNotificationMeta, error) {
 	row, err := s.getNoticeRow(ctx, userID, noticeID)
 	if err != nil {
 		return nil, err
 	}
-	return &model.NoticeNotificationMeta{Title: row.Title}, nil
+	return &model.NoticeNotificationMeta{Title: row.Title, Kind: row.Kind}, nil
 }

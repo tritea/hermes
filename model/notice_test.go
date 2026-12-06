@@ -46,6 +46,42 @@ func TestBuildTurnFinishedNotice(t *testing.T) {
 	assert.Equal(t, "完成", string(named.Body))
 }
 
+// TestTurnFailedBodyOf 正文拼接：error 与最后一条回复中非空的部分用空行
+// 连接；只有空白也按空处理（票 P2-02）。
+func TestTurnFailedBodyOf(t *testing.T) {
+	assert.Equal(t, "boom", TurnFailedBodyOf("boom", ""))
+	assert.Equal(t, "只差一步", TurnFailedBodyOf("", "只差一步"))
+	assert.Equal(t, "boom\n\n只差一步", TurnFailedBodyOf("boom", "只差一步"))
+	assert.Equal(t, "", TurnFailedBodyOf("", ""))
+	assert.Equal(t, "", TurnFailedBodyOf("  ", "  "), "纯空白按空处理")
+}
+
+// TestBuildTurnFailedNotice 构造：类型与标题固定、正文截断（票 P2-02）。
+func TestBuildTurnFailedNotice(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	n := BuildTurnFailedNotice("n3", "u1", "s1", "API Error 500", strings.Repeat("字", 4100), now)
+	assert.Equal(t, NoticeKindTurnFailed, n.Kind)
+	assert.Equal(t, NoticeTitleTurnFailed, n.Title)
+	assert.Contains(t, string(n.Body), "API Error 500")
+	assert.Len(t, []rune(string(n.Body)), NoticeBodyMaxChars, "正文截断到 4000 字符")
+	assert.Nil(t, n.ReadAt)
+
+	empty := BuildTurnFailedNotice("n4", "u1", "s1", "", "", now)
+	assert.Equal(t, "", string(empty.Body), "两个字段都空时正文为空")
+}
+
+// TestBuildPermissionPromptSeenNotice 构造：类型、标题与正文都是固定文案
+// （票 P2-02）。
+func TestBuildPermissionPromptSeenNotice(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	n := BuildPermissionPromptSeenNotice("n5", "u1", "s1", now)
+	assert.Equal(t, NoticeKindPermissionPromptSeen, n.Kind)
+	assert.Equal(t, NoticeTitlePermissionPromptSeen, n.Title)
+	assert.Equal(t, NoticeBodyPermissionPromptSeen, string(n.Body))
+	assert.True(t, n.CreatedAt.Equal(now))
+	assert.Nil(t, n.ReadAt)
+}
+
 // TestNoticeSummaryOf 摘要视图：RFC3339 UTC、不含正文（加密字段不进
 // 事件载荷）、已读时间可空。
 func TestNoticeSummaryOf(t *testing.T) {

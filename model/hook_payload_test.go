@@ -38,9 +38,10 @@ func TestHookEventFromPath(t *testing.T) {
 		{HookPathPermissionRequest, HookEventPermissionRequest, true},
 		{HookPathStop, HookEventStop, true},
 		{HookPathSessionEnd, HookEventSessionEnd, true},
+		{HookPathStopFailure, HookEventStopFailure, true},
+		{HookPathNotification, HookEventNotification, true},
 		{"PreToolUse", "", false},
 		{"SessionStart", "", false},
-		{"Notification", "", false},
 		{"", "", false},
 		{"user-prompt-submit/extra", "", false},
 	}
@@ -49,6 +50,18 @@ func TestHookEventFromPath(t *testing.T) {
 		assert.Equal(t, tc.handledOK, ok, "path %q", tc.path)
 		assert.Equal(t, tc.event, event, "path %q", tc.path)
 	}
+}
+
+// TestIsReminderHookEvent 附加提醒事件（票 P2-02）不在 event_policy 的
+// 封闭键里：只提醒、不决策，接入由生成的 hook 配置表达。
+func TestIsReminderHookEvent(t *testing.T) {
+	assert.True(t, IsReminderHookEvent(HookEventStopFailure))
+	assert.True(t, IsReminderHookEvent(HookEventNotification))
+	assert.False(t, IsReminderHookEvent(HookEventStop))
+	assert.False(t, IsReminderHookEvent(HookEventPermissionRequest))
+	assert.False(t, IsReminderHookEvent(HookEventUserPromptSubmit))
+	assert.False(t, IsReminderHookEvent(HookEventSessionEnd))
+	assert.False(t, IsReminderHookEvent("PreToolUse"))
 }
 
 func TestProjectNameFromCWD(t *testing.T) {
@@ -99,6 +112,45 @@ func TestDecodeUserPromptSubmit(t *testing.T) {
 		_, err := DecodeUserPromptSubmit([]byte(`{"session_id":`))
 		require.ErrorIs(t, err, ErrHookPayload)
 	})
+
+	t.Run("session_title只在自定义标题时出现", func(t *testing.T) {
+		got, err := DecodeUserPromptSubmit([]byte(`{"session_id":"s1","session_title":"修复登录页"}`))
+		require.NoError(t, err)
+		assert.Equal(t, "修复登录页", got.SessionTitle)
+
+		plain, err := DecodeUserPromptSubmit([]byte(`{"session_id":"s1","cwd":"/x/y"}`))
+		require.NoError(t, err)
+		assert.Equal(t, "", plain.SessionTitle, "没有 session_title 键时为空串")
+	})
+}
+
+// TestDecodeStopFailure 一轮异常结束的载荷（票 P2-02）：error 与
+// last_assistant_message 都可缺。
+func TestDecodeStopFailure(t *testing.T) {
+	got, err := DecodeStopFailure([]byte(`{"session_id":"s1","cwd":"/x/y","error":"API Error 500","last_assistant_message":"写到一半"}`))
+	require.NoError(t, err)
+	assert.Equal(t, "s1", got.SessionID)
+	assert.Equal(t, "API Error 500", got.Error)
+	assert.Equal(t, "写到一半", got.LastAssistantMessage)
+
+	minimal, err := DecodeStopFailure([]byte(`{"session_id":"s1"}`))
+	require.NoError(t, err)
+	assert.Equal(t, "", minimal.Error)
+	assert.Equal(t, "", minimal.LastAssistantMessage)
+
+	_, err = DecodeStopFailure([]byte(`{"error":"boom"}`))
+	require.ErrorIs(t, err, ErrHookPayload)
+}
+
+// TestDecodeNotification 本机通知类载荷（票 P2-02）：只取分派需要的字段。
+func TestDecodeNotification(t *testing.T) {
+	got, err := DecodeNotification([]byte(`{"session_id":"s1","notification_type":"permission_prompt","message":"Claude needs your permission"}`))
+	require.NoError(t, err)
+	assert.Equal(t, "s1", got.SessionID)
+	assert.Equal(t, NotificationTypePermissionPrompt, got.NotificationType)
+
+	_, err = DecodeNotification([]byte(`{"notification_type":"idle_prompt"}`))
+	require.ErrorIs(t, err, ErrHookPayload)
 }
 
 func TestDecodePermissionRequest(t *testing.T) {
@@ -183,7 +235,9 @@ func TestDecodeErrorsWrapSentinel(t *testing.T) {
 		_, err2 := DecodePermissionRequest([]byte(body))
 		_, err3 := DecodeStop([]byte(body))
 		_, err4 := DecodeSessionEnd([]byte(body))
-		for i, err := range []error{err1, err2, err3, err4} {
+		_, err5 := DecodeStopFailure([]byte(body))
+		_, err6 := DecodeNotification([]byte(body))
+		for i, err := range []error{err1, err2, err3, err4, err5, err6} {
 			require.Error(t, err, "body %q decoder %d", body, i)
 			require.True(t, errors.Is(err, ErrHookPayload), "body %q decoder %d: %v", body, i, err)
 		}

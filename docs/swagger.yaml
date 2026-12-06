@@ -390,19 +390,10 @@ definitions:
       wait_until:
         type: string
     type: object
-  http.RequestSessionDoc:
+  http.RequestHistoryItemDoc:
     properties:
-      cwd:
-        type: string
-      id:
-        type: string
-      project_name:
-        type: string
-      state:
-        type: string
-    type: object
-  http.RequestSummaryDoc:
-    properties:
+      content_available:
+        type: boolean
       created_at:
         type: string
       id:
@@ -424,6 +415,88 @@ definitions:
       wait_until:
         type: string
     type: object
+  http.RequestSessionDoc:
+    properties:
+      cwd:
+        type: string
+      id:
+        type: string
+      project_name:
+        type: string
+      state:
+        type: string
+    type: object
+  http.RequestStatBucketDoc:
+    properties:
+      count:
+        type: integer
+      key:
+        type: string
+    type: object
+  http.RequestStatsDoc:
+    properties:
+      avg_wait_seconds:
+        description: 等待时长：created → decided_at，未决策不计。
+        type: number
+      by_decision_type:
+        additionalProperties:
+          format: int64
+          type: integer
+        type: object
+      by_decision_via:
+        additionalProperties:
+          format: int64
+          type: integer
+        type: object
+      by_project:
+        items:
+          $ref: '#/definitions/http.RequestStatBucketDoc'
+        type: array
+      by_status:
+        additionalProperties:
+          format: int64
+          type: integer
+        description: ByStatus / ByDecisionType / ByDecisionVia 是封闭词汇到计数的映射。
+        type: object
+      by_token:
+        items:
+          $ref: '#/definitions/http.RequestStatBucketDoc'
+        type: array
+      by_tool:
+        items:
+          $ref: '#/definitions/http.RequestStatBucketDoc'
+        type: array
+      decided:
+        type: integer
+      local_handled_count:
+        type: integer
+      local_handled_rate:
+        type: number
+      median_wait_seconds:
+        type: number
+      pending:
+        type: integer
+      risk_count:
+        type: integer
+      risk_rate:
+        type: number
+      timeout_count:
+        description: |-
+          超时（expired/denied_timeout）与本地先处理（client_gone）的计数与
+          占比；分母是 total。
+        type: integer
+      timeout_rate:
+        type: number
+      total:
+        type: integer
+      turn_count:
+        description: 轮次是 Stop 入口事件数的近似值，恒带近似标注。
+        type: integer
+      turn_count_approx:
+        type: boolean
+      wait_samples:
+        type: integer
+    type: object
   http.RequestTokenDoc:
     properties:
       id:
@@ -431,11 +504,11 @@ definitions:
       name:
         type: string
     type: object
-  http.RequestsListDoc:
+  http.RequestsHistoryListDoc:
     properties:
       items:
         items:
-          $ref: '#/definitions/http.RequestSummaryDoc'
+          $ref: '#/definitions/http.RequestHistoryItemDoc'
         type: array
     type: object
   http.ResetPasswordRequest:
@@ -829,6 +902,8 @@ definitions:
     type: object
   model.HookConfigInstructions:
     properties:
+      extras:
+        type: string
       project:
         type: string
       user:
@@ -1818,11 +1893,52 @@ paths:
       - 推送
   /api/v1/requests:
     get:
-      description: 分页返回当前用户的请求；status 取 pending（默认，收件箱）或 all。
+      description: |-
+        分页返回当前用户的请求，支持历史筛选：status（pending/done/all，
+        done=全部终态）、kind、tool_name、token_id、session_id、
+        from/to（RFC3339 闭区间）、risk（仅高风险）、decision_via（web/api/system）、
+        q（summary 子串，明文 ≤200 字，不做正文全文检索）。
+        正文超保留期被置空的行带 content_available=false。
       parameters:
-      - description: pending 或 all，默认 pending
+      - description: pending | done | all，默认 pending
         in: query
         name: status
+        type: string
+      - description: permission | question | plan
+        in: query
+        name: kind
+        type: string
+      - description: 工具名精确匹配
+        in: query
+        name: tool_name
+        type: string
+      - description: 上报 API Token 的 ID
+        in: query
+        name: token_id
+        type: string
+      - description: 会话行 ID
+        in: query
+        name: session_id
+        type: string
+      - description: created_at 下界（RFC3339，含）
+        in: query
+        name: from
+        type: string
+      - description: created_at 上界（RFC3339，含）
+        in: query
+        name: to
+        type: string
+      - description: true 时只取 risk_flags 非空的行
+        in: query
+        name: risk
+        type: boolean
+      - description: web | api | system
+        in: query
+        name: decision_via
+        type: string
+      - description: summary 子串（≤200 字）
+        in: query
+        name: q
         type: string
       - description: 页码，默认 1
         in: query
@@ -1838,7 +1954,11 @@ paths:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/http.RequestsListDoc'
+            $ref: '#/definitions/http.RequestsHistoryListDoc'
+        "400":
+          description: validation_failed：筛选参数不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
         "401":
           description: unauthorized
           schema:
@@ -1928,6 +2048,116 @@ paths:
       security:
       - BearerAuth: []
       summary: 提交决策
+      tags:
+      - 请求与决策
+  /api/v1/requests/export.csv:
+    get:
+      description: |-
+        与列表接口同一套筛选参数（同解析、同默认值），把匹配的
+        请求元数据导出为 CSV：id、created_at、kind、tool_name、summary、
+        status、decision_type、decision_via、risk_flags、token_name、
+        project、wait_seconds。不含加密正文。防公式注入：以
+        = + - @ 开头的单元格加前导单引号。UTF-8 带 BOM，Excel 直接打开
+        中文不乱码。最多导出 10000 行（护栏），不翻页。
+      parameters:
+      - description: pending | done | all，默认 pending
+        in: query
+        name: status
+        type: string
+      - description: permission | question | plan
+        in: query
+        name: kind
+        type: string
+      - description: 工具名精确匹配
+        in: query
+        name: tool_name
+        type: string
+      - description: 上报 API Token 的 ID
+        in: query
+        name: token_id
+        type: string
+      - description: 会话行 ID
+        in: query
+        name: session_id
+        type: string
+      - description: created_at 下界（RFC3339，含）
+        in: query
+        name: from
+        type: string
+      - description: created_at 上界（RFC3339，含）
+        in: query
+        name: to
+        type: string
+      - description: true 时只取 risk_flags 非空的行
+        in: query
+        name: risk
+        type: boolean
+      - description: web | api | system
+        in: query
+        name: decision_via
+        type: string
+      - description: summary 子串（≤200 字）
+        in: query
+        name: q
+        type: string
+      produces:
+      - text/csv
+      responses:
+        "200":
+          description: CSV 文本（attachment 下载）
+          schema:
+            type: string
+        "400":
+          description: validation_failed：筛选参数不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 导出请求历史 CSV
+      tags:
+      - 请求与决策
+  /api/v1/requests/stats:
+    get:
+      description: |-
+        当前用户时间范围内的请求统计：总数、pending/已决策数、按状态/
+        决策类型/决策来源的构成、平均与中位等待时长（created→decided_at，
+        未决策不计）、超时率（expired/denied_timeout 占比）、本地先处理率
+        （client_gone 占比）、高风险占比、按接入/项目/工具的分布；
+        turn_count 是时间范围内 Stop 入口事件数的近似轮次
+        （turn_count_approx 恒为 true：一轮结束对应一次 Stop，
+        但压缩继续、异常中断会偏离；入口记录超保留期整行删除，不计入）。
+        from/to 缺省近 7 天；from 不早于 to 回 400。
+      parameters:
+      - description: 范围起点（RFC3339），缺省 now-7d
+        in: query
+        name: from
+        type: string
+      - description: 范围终点（RFC3339），缺省 now
+        in: query
+        name: to
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: '{total, pending, decided, by_status, ...}'
+          schema:
+            $ref: '#/definitions/http.RequestStatsDoc'
+        "400":
+          description: validation_failed：时间范围不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 请求统计
       tags:
       - 请求与决策
   /api/v1/sessions:
@@ -2424,14 +2654,19 @@ paths:
       - API Token
   /api/v1/tokens/hook-config:
     get:
-      description: 返回 hook 配置模板与说明（api.md 第 4、6 节）。指定 token_id 时只包含该 Token 接入的事件——未接入的事件不会出现在模板里；值守开启时
-        Stop 的超时按 stop_hold_seconds 加 30 秒计算。未指定 token_id 时返回全部事件，并在 note 里说明如何按 Token
-        过滤。模板里的 Authorization 是占位符 Bearer __TOKEN__，由页面用创建时拿到的明文替换；服务端不保存明文，事后无法再生成带
+      description: 返回 hook 配置模板与说明（api.md 第 4、6 节）。指定 token_id 时核心事件只包含该 Token 接入的——未接入的核心事件不会出现在模板里；值守开启时
+        Stop 的超时按 stop_hold_seconds 加 30 秒计算。events 清单始终带出两个附加提醒事件（stop-failure、notification，非必需）：extras
+        里点名的才写进模板（stop-failure 超时 30 秒、notification 10 秒），它们只提醒、不能远程决策。未指定 token_id
+        时返回全部核心事件，并在 note 里说明如何按 Token 过滤。模板里的 Authorization 是占位符 Bearer __TOKEN__，由页面用创建时拿到的明文替换；服务端不保存明文，事后无法再生成带
         Token 的配置。
       parameters:
       - description: Token ID；给出时按该 Token 的事件接入策略过滤模板
         in: query
         name: token_id
+        type: string
+      - description: 附加提醒事件的路径键，逗号分隔（stop-failure、notification）；点名的才写进模板
+        in: query
+        name: extras
         type: string
       produces:
       - application/json

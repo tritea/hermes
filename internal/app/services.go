@@ -22,6 +22,7 @@ import (
 	instructionrepo "git.podcode.net/podcode/hermes/repository/instruction"
 	noticerepo "git.podcode.net/podcode/hermes/repository/notice"
 	outboxrepo "git.podcode.net/podcode/hermes/repository/outbox"
+	pendingrequestrepo "git.podcode.net/podcode/hermes/repository/pendingrequest"
 	pushrepo "git.podcode.net/podcode/hermes/repository/push"
 	requestrepo "git.podcode.net/podcode/hermes/repository/request"
 	sessionrepo "git.podcode.net/podcode/hermes/repository/session"
@@ -209,6 +210,7 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Hooks:         cfg.Hooks,
 		Notifications: notifySvc,
 		Feed:          userFeedSvc,
+		Turns:         hookeventrepo.NewStore(db),
 		Log:           deps.Log,
 	})
 	// 指令队列（票 10）：入队、撤销、列表与三个送达点的原子认领；本地提交
@@ -228,7 +230,9 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Log:      deps.Log,
 	})
 	// 提醒域（票 11）：一轮结束的提醒创建、列表与已读标记；创建由 turns
-	// 的提醒分支调用，列表与已读服务 transports/http 的通知接口。
+	// 的提醒分支与 ingest 的提醒分支（票 P2-02）调用，列表与已读服务
+	// transports/http 的通知接口。pending 是 permission_prompt 提醒的去重
+	// 查询（票 P2-02），只读、独立于请求域的写入仓储。
 	noticesSvc := servicesnotices.New(servicesnotices.Config{
 		Clock:         deps.Clock,
 		Tx:            tx,
@@ -236,6 +240,7 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Feed:          userFeedSvc,
 		Bus:           bus,
 		Notifications: notifySvc,
+		Pending:       pendingrequestrepo.NewStore(db),
 		Log:           deps.Log,
 	})
 	// 一轮工作结束（票 11）：§3.3 决策树与追问窗口的挂起循环；followup/
@@ -257,6 +262,7 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Requests:     requestsSvc,
 		Instructions: instructionsSvc,
 		Turns:        turnsSvc,
+		Notices:      noticesSvc,
 		Log:          deps.Log,
 	})
 	settingsSvc := servicessettings.New(servicessettings.Config{

@@ -29,8 +29,11 @@ const (
 func registerRequestRoutes(r gin.IRouter, deps Deps) {
 	h := &requestHandlers{requests: deps.Requests, clock: deps.Clock, log: deps.Log}
 	// r 已是 /api/v1 组（router.go），这里只挂 /requests 前缀。
+	// stats 与 export.csv 是 /requests 下的静态段，与 /:id 参数段共存。
 	g := r.Group("/requests", requestMeta(), requireAuth(deps))
 	g.GET("", h.list)
+	g.GET("/stats", h.stats)
+	g.GET("/export.csv", h.exportCSV)
 	g.GET("/:id", h.detail)
 	g.POST("/:id/decision", h.decide)
 }
@@ -38,8 +41,10 @@ func registerRequestRoutes(r gin.IRouter, deps Deps) {
 // requestsService 是请求接口的能力，由 services/requests.Service 实现。
 type requestsService interface {
 	ApplyDecision(ctx context.Context, userID, requestID string, in model.DecisionInput, via string) (*model.Request, error)
-	ListRequestViews(ctx context.Context, userID string, onlyPending bool, page, limit int) ([]model.RequestView, int64, error)
 	GetRequestView(ctx context.Context, userID, requestID string) (*model.RequestView, error)
+	ListRequestHistory(ctx context.Context, userID string, f model.RequestFilter, page, limit int) ([]model.RequestHistoryRow, int64, error)
+	RequestStats(ctx context.Context, userID string, from, to time.Time) (*model.RequestStats, error)
+	RequestHistoryRows(ctx context.Context, userID string, f model.RequestFilter, limit int) ([]model.RequestHistoryRow, error)
 }
 
 type requestHandlers struct {
@@ -48,42 +53,52 @@ type requestHandlers struct {
 	log      *slog.Logger
 }
 
-// list 处理 GET /requests?status=pending|all&page&limit（api.md 第 7 节）。
+// list 处理 GET /requests（api.md 第 7 节，P2-01 扩展筛选参数）。
 //
 //	@Summary		请求列表
-//	@Description	分页返回当前用户的请求；status 取 pending（默认，收件箱）或 all。
+//	@Description	分页返回当前用户的请求，支持历史筛选：status（pending/done/all，
+//	@Description	done=全部终态）、kind、tool_name、token_id、session_id、
+//	@Description	from/to（RFC3339 闭区间）、risk（仅高风险）、decision_via（web/api/system）、
+//	@Description	q（summary 子串，明文 ≤200 字，不做正文全文检索）。
+//	@Description	正文超保留期被置空的行带 content_available=false。
 //	@Tags			请求与决策
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			status	query		string	false	"pending 或 all，默认 pending"
-//	@Param			page	query		int		false	"页码，默认 1"
-//	@Param			limit	query		int		false	"每页条数，默认 20，最大 100"
-//	@Success		200		{object}	http.RequestsListDoc
-//	@Failure		401		{object}	httpx.Envelope	"unauthorized"
-//	@Failure		403		{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
+//	@Param			status			query		string	false	"pending | done | all，默认 pending"
+//	@Param			kind			query		string	false	"permission | question | plan"
+//	@Param			tool_name		query		string	false	"工具名精确匹配"
+//	@Param			token_id		query		string	false	"上报 API Token 的 ID"
+//	@Param			session_id		query		string	false	"会话行 ID"
+//	@Param			from			query		string	false	"created_at 下界（RFC3339，含）"
+//	@Param			to				query		string	false	"created_at 上界（RFC3339，含）"
+//	@Param			risk			query		bool	false	"true 时只取 risk_flags 非空的行"
+//	@Param			decision_via	query		string	false	"web | api | system"
+//	@Param			q				query		string	false	"summary 子串（≤200 字）"
+//	@Param			page			query		int		false	"页码，默认 1"
+//	@Param			limit			query		int		false	"每页条数，默认 20，最大 100"
+//	@Success		200				{object}	http.RequestsHistoryListDoc
+//	@Failure		400				{object}	httpx.Envelope	"validation_failed：筛选参数不合法"
+//	@Failure		401				{object}	httpx.Envelope	"unauthorized"
+//	@Failure		403				{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
 //	@Router			/api/v1/requests [get]
 func (h *requestHandlers) list(c *gin.Context) {
 	userID := userIDOf(c)
-	onlyPending := true
-	if s := c.Query("status"); s != "" && s != "pending" {
-		if s != "all" {
-			httpx.Error(c, 400, model.CodeValidationFailed, "status 只能是 pending 或 all")
-			return
-		}
-		onlyPending = false
+	filter, ok := parseRequestFilter(c)
+	if !ok {
+		return
 	}
 	page, limit, ok := pageParams(c)
 	if !ok {
 		return
 	}
-	views, total, err := h.requests.ListRequestViews(c.Request.Context(), userID, onlyPending, page, limit)
+	rows, total, err := h.requests.ListRequestHistory(c.Request.Context(), userID, filter, page, limit)
 	if err != nil {
 		writeServiceError(c, h.log, err)
 		return
 	}
-	items := make([]gin.H, 0, len(views))
-	for i := range views {
-		items = append(items, requestSummaryView(&views[i], h.now()))
+	items := make([]gin.H, 0, len(rows))
+	for i := range rows {
+		items = append(items, historyItemView(&rows[i], h.now()))
 	}
 	httpx.OKWithMeta(c, 200, gin.H{"items": items}, httpx.Meta{
 		"total": total, "page": page, "limit": limit,

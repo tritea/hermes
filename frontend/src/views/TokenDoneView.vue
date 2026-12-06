@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // 创建完成的一次性页面（system-design 第 7 节 /tokens/:id/done）：明文
 // 只在这里显示一次，带复制按钮；hook 配置模板用明文替换 Bearer __TOKEN__
-// 后整体展示，可一键复制；两段配置说明照服务端给的文字展示。渲染后
-// 立即从内存清除明文，刷新页面即不可再看。
-import { computed, onMounted, ref } from 'vue'
+// 后整体展示，可一键复制；配置说明照服务端给的文字展示，附加提醒事件
+// （票 P2-02）默认不勾选，勾选后重新拉模板。渲染后立即从内存清除明文，
+// 刷新页面即不可再看。
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast, showSuccessToast } from 'vant'
@@ -25,18 +26,37 @@ const plaintext = ref('')
 const tokenName = ref('')
 const config = ref<HookConfig | null>(null)
 
+// 附加提醒事件（票 P2-02）：默认都不勾选；勾选后重新拉模板，把对应事件
+// 写进配置。它们只提醒、不能远程决策（说明文字来自服务端 instructions）。
+const stopFailureEnabled = ref(false)
+const notificationEnabled = ref(false)
+const extras = computed(() => {
+  const keys: string[] = []
+  if (stopFailureEnabled.value) keys.push('stop-failure')
+  if (notificationEnabled.value) keys.push('notification')
+  return keys
+})
+
 const configText = computed(() => (config.value === null ? '' : renderHookConfig(config.value, plaintext.value)))
+
+async function loadConfig(): Promise<void> {
+  try {
+    config.value = await getHookConfig(extras.value)
+  } catch {
+    // 模板拉取失败不阻断明文展示，用户可以手动复制明文。
+  }
+}
 
 onMounted(async () => {
   const draft = draftStore.take(tokenID.value)
   if (draft === null) return // 明文只显示一次：刷新后不再可得
   plaintext.value = draft.token
   tokenName.value = draft.name
-  try {
-    config.value = await getHookConfig()
-  } catch {
-    // 模板拉取失败不阻断明文展示，用户可以手动复制明文。
-  }
+  await loadConfig()
+})
+
+watch([stopFailureEnabled, notificationEnabled], () => {
+  loadConfig().catch(() => undefined)
 })
 
 async function copyToken(): Promise<void> {
@@ -98,6 +118,28 @@ function goBack(): void {
           <p class="token-done__instr">{{ config?.instructions.user ?? '—' }}</p>
           <div class="token-done__label">{{ t('tokens.instrProjectTitle') }}</div>
           <p class="token-done__instr">{{ config?.instructions.project ?? '—' }}</p>
+        </div>
+
+        <!-- 附加提醒事件（票 P2-02）：默认不勾选，勾选后模板才包含 -->
+        <div class="token-done__section" data-testid="hook-config-extras">
+          <div class="token-done__label">{{ t('tokens.extrasTitle') }}</div>
+          <van-checkbox
+            v-model="stopFailureEnabled"
+            shape="square"
+            class="token-done__extra"
+            data-testid="extra-stop-failure"
+          >
+            {{ t('tokens.eventStopFailure') }}
+          </van-checkbox>
+          <van-checkbox
+            v-model="notificationEnabled"
+            shape="square"
+            class="token-done__extra"
+            data-testid="extra-notification"
+          >
+            {{ t('tokens.eventNotification') }}
+          </van-checkbox>
+          <p class="token-done__instr">{{ config?.instructions.extras ?? t('tokens.extrasHint') }}</p>
         </div>
 
         <div v-if="configText !== ''" class="token-done__section">
@@ -218,6 +260,14 @@ function goBack(): void {
     color: var(--ink-2);
     margin: 0 0 var(--sp-4);
     white-space: pre-wrap;
+  }
+
+  // 附加提醒事件的勾选项（票 P2-02）。
+  &__extra {
+    display: flex;
+    margin: 0 0 var(--sp-2);
+    font-size: var(--fs-13);
+    color: var(--ink-1);
   }
 }
 

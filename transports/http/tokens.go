@@ -6,10 +6,12 @@ package http
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/httpx"
 	servicestoken "git.podcode.net/podcode/hermes/services/token"
 )
@@ -189,23 +191,45 @@ func (h *tokenHandlers) revoke(c *gin.Context) {
 // hookConfig 返回可拷贝的 hook 配置模板。
 //
 //	@Summary		hook 配置模板
-//	@Description	返回 hook 配置模板与说明（api.md 第 4、6 节）。指定 token_id 时只包含该 Token 接入的事件——未接入的事件不会出现在模板里；值守开启时 Stop 的超时按 stop_hold_seconds 加 30 秒计算。未指定 token_id 时返回全部事件，并在 note 里说明如何按 Token 过滤。模板里的 Authorization 是占位符 Bearer __TOKEN__，由页面用创建时拿到的明文替换；服务端不保存明文，事后无法再生成带 Token 的配置。
+//	@Description	返回 hook 配置模板与说明（api.md 第 4、6 节）。指定 token_id 时核心事件只包含该 Token 接入的——未接入的核心事件不会出现在模板里；值守开启时 Stop 的超时按 stop_hold_seconds 加 30 秒计算。events 清单始终带出两个附加提醒事件（stop-failure、notification，非必需）：extras 里点名的才写进模板（stop-failure 超时 30 秒、notification 10 秒），它们只提醒、不能远程决策。未指定 token_id 时返回全部核心事件，并在 note 里说明如何按 Token 过滤。模板里的 Authorization 是占位符 Bearer __TOKEN__，由页面用创建时拿到的明文替换；服务端不保存明文，事后无法再生成带 Token 的配置。
 //	@Tags			API Token
 //	@Produce		json
 //	@Security		BearerAuth
 //	@Param			token_id	query		string	false	"Token ID；给出时按该 Token 的事件接入策略过滤模板"
+//	@Param			extras		query		string	false	"附加提醒事件的路径键，逗号分隔（stop-failure、notification）；点名的才写进模板"
 //	@Success		200			{object}	httpx.Envelope{data=model.HookConfig}
 //	@Failure		401			{object}	httpx.Envelope	"unauthorized"
 //	@Failure		403			{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
 //	@Failure		404			{object}	httpx.Envelope	"not_found：Token 不存在，或不属于当前用户"
 //	@Router			/api/v1/tokens/hook-config [get]
 func (h *tokenHandlers) hookConfig(c *gin.Context) {
-	cfg, err := h.tokens.HookConfig(c.Request.Context(), userIDOf(c), c.Query("token_id"))
+	cfg, err := h.tokens.HookConfig(c.Request.Context(), userIDOf(c), c.Query("token_id"), extrasOf(c))
 	if err != nil {
 		writeServiceError(c, h.log, err)
 		return
 	}
 	httpx.OK(c, http.StatusOK, cfg)
+}
+
+// extrasOf 取 extras 查询参数里的附加提醒事件键：逗号分隔的路径键。只认
+// stop-failure 与 notification，其余段忽略——这是模板生成器的附加选项，
+// 不是状态改动，未知键不值得一次 400。
+func extrasOf(c *gin.Context) []string {
+	raw := c.Query("extras")
+	if raw == "" {
+		return nil
+	}
+	keys := make([]string, 0, 2)
+	for _, part := range strings.Split(raw, ",") {
+		key := strings.TrimSpace(part)
+		if key == model.HookPathStopFailure || key == model.HookPathNotification {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return keys
 }
 
 // derefPolicy 把可选的接入映射解引用成创建输入：nil 表示未给出（全部接入）。

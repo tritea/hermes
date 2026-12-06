@@ -120,6 +120,8 @@ export const requestTokenSchema = z.object({
 })
 
 // 列表与详情共用的摘要视图；详情在其上追加 risk_flags/content/decision。
+// content_available 是历史列表的附加标注（P2-01）：正文超保留期被置空后
+// 为 false，页面据此如实标注；旧服务端不给该键时按 undefined 收。
 export const requestSummarySchema = z.object({
   id: z.string(),
   kind: z.string(),
@@ -132,6 +134,7 @@ export const requestSummarySchema = z.object({
   token: requestTokenSchema,
   wait_until: z.iso.datetime().nullable().optional(),
   seconds_left: z.number(),
+  content_available: z.boolean().optional(),
 })
 
 export const requestDetailSchema = requestSummarySchema.extend({
@@ -152,6 +155,40 @@ export const requestDetailSchema = requestSummarySchema.extend({
 export const requestsListSchema = z.object({
   items: z.array(requestSummarySchema),
 })
+
+// 请求统计（api.md 第 7 节 GET /requests/stats，P2-01）。分布是有序
+// 分桶数组；turn_count 是 Stop 入口事件数的近似轮次，服务端恒带
+// turn_count_approx=true，页面必须如实标注。
+export const requestStatBucketSchema = z.object({
+  key: z.string(),
+  count: z.number(),
+})
+
+export const requestStatsSchema = z.object({
+  total: z.number(),
+  pending: z.number(),
+  decided: z.number(),
+  by_status: z.record(z.string(), z.number()),
+  by_decision_type: z.record(z.string(), z.number()),
+  by_decision_via: z.record(z.string(), z.number()),
+  avg_wait_seconds: z.number(),
+  median_wait_seconds: z.number(),
+  wait_samples: z.number(),
+  timeout_count: z.number(),
+  timeout_rate: z.number(),
+  local_handled_count: z.number(),
+  local_handled_rate: z.number(),
+  risk_count: z.number(),
+  risk_rate: z.number(),
+  by_token: z.array(requestStatBucketSchema),
+  by_project: z.array(requestStatBucketSchema),
+  by_tool: z.array(requestStatBucketSchema),
+  turn_count: z.number(),
+  turn_count_approx: z.boolean(),
+})
+
+export type RequestStatBucket = z.infer<typeof requestStatBucketSchema>
+export type RequestStats = z.infer<typeof requestStatsSchema>
 
 export const decisionResultSchema = z.object({
   status: z.string(),
@@ -235,7 +272,8 @@ export const hookConfigSchema = z.object({
     ),
   ),
   timeouts: z.record(z.string(), z.number()),
-  instructions: z.object({ user: z.string(), project: z.string() }),
+  // extras 说明两个附加提醒事件的边界（只提醒、不决策，票 P2-02）。
+  instructions: z.object({ user: z.string(), project: z.string(), extras: z.string() }),
 })
 
 // —— 指令（api.md 第 8 节，InstructionView 形态） ——
@@ -255,6 +293,8 @@ export const instructionSchema = z.object({
 export const sessionSummarySchema = z.object({
   id: z.string(),
   project_name: z.string().optional(),
+  // 用户自定义的会话标题（票 P2-02）：空串表示没有，展示回退项目名。
+  title: z.string().optional(),
   cwd: z.string().optional(),
   state: z.string().optional(),
   model: z.string().optional(),

@@ -67,7 +67,8 @@ func runTokenFlowSuite(t *testing.T) {
 			"列表条目只有声明的字段，永远没有明文")
 	}
 
-	// hook-config：模板与说明，golden 形态（api.md 第 4、6 节）。
+	// hook-config：模板与说明，golden 形态（api.md 第 4、6 节）。events 清单
+	// 带出两个附加提醒事件（非必需，票 P2-02）；默认未勾选时模板只含核心事件。
 	status, env = k.DoJSON(http.MethodGet, "/api/v1/tokens/hook-config", access, nil)
 	require.Equal(t, http.StatusOK, status)
 	var cfg struct {
@@ -90,15 +91,19 @@ func runTokenFlowSuite(t *testing.T) {
 		Instructions struct {
 			User    string `json:"user"`
 			Project string `json:"project"`
+			Extras  string `json:"extras"`
 		} `json:"instructions"`
 	}
 	require.NoError(t, json.Unmarshal(env.Data, &cfg))
 	assert.Equal(t, "https://hermes.test", cfg.PublicURL)
 	assert.NotEmpty(t, cfg.Note, "未指定 token_id 时带说明")
-	require.Len(t, cfg.Events, 4)
+	require.Len(t, cfg.Events, 6)
 	var cfgKeys []string
 	for _, ev := range cfg.Events {
 		cfgKeys = append(cfgKeys, ev.Key)
+		if !ev.Required {
+			continue
+		}
 		require.Len(t, cfg.Hooks[ev.Label], 1)
 		require.Len(t, cfg.Hooks[ev.Label][0].Hooks, 1)
 		hook := cfg.Hooks[ev.Label][0].Hooks[0]
@@ -108,15 +113,37 @@ func runTokenFlowSuite(t *testing.T) {
 		assert.Equal(t, cfg.Timeouts[ev.Key], hook.Timeout)
 	}
 	assert.ElementsMatch(t,
-		[]string{"user-prompt-submit", "permission-request", "stop", "session-end"}, cfgKeys)
+		[]string{"user-prompt-submit", "permission-request", "stop", "session-end", "stop-failure", "notification"}, cfgKeys)
 	assert.Equal(t, map[string]int{
 		"permission-request": 330, // 等待窗口 300 + 30
 		"stop":               90,  // 追问窗口 60 + 30
 		"user-prompt-submit": 25,
 		"session-end":        5,
 	}, cfg.Timeouts)
+	assert.NotContains(t, cfg.Hooks, "StopFailure", "附加事件默认未勾选，模板不含它")
+	assert.NotContains(t, cfg.Hooks, "Notification")
 	assert.NotEmpty(t, cfg.Instructions.User)
 	assert.Contains(t, cfg.Instructions.Project, "项目级配置不要放进可提交的文件")
+	assert.Contains(t, cfg.Instructions.Extras, "只提醒", "附加事件的边界说明")
+
+	// extras 点名的附加提醒事件写进模板（票 P2-02）：超时固定 30/10 秒。
+	status, env = k.DoJSON(http.MethodGet,
+		"/api/v1/tokens/hook-config?extras=stop-failure,notification", access, nil)
+	require.Equal(t, http.StatusOK, status)
+	require.NoError(t, json.Unmarshal(env.Data, &cfg))
+	assert.Contains(t, cfg.Hooks, "StopFailure")
+	assert.Contains(t, cfg.Hooks, "Notification")
+	assert.Equal(t, 30, cfg.Timeouts["stop-failure"])
+	assert.Equal(t, 10, cfg.Timeouts["notification"])
+	hook := cfg.Hooks["Notification"][0].Hooks[0]
+	assert.Equal(t, "https://hermes.test/api/v1/hooks/notification", hook.URL)
+
+	// 未知键忽略：模板不因多余的段失败。
+	status, env = k.DoJSON(http.MethodGet,
+		"/api/v1/tokens/hook-config?extras=pre-tool-use", access, nil)
+	require.Equal(t, http.StatusOK, status)
+	require.NoError(t, json.Unmarshal(env.Data, &cfg))
+	assert.NotContains(t, cfg.Hooks, "PreToolUse")
 
 	// 撤销：204；再撤销一次 404（已吊销与未知 ID 同回应）。
 	status, env = k.DoJSON(http.MethodDelete, "/api/v1/tokens/"+created.ID, access, nil)
@@ -305,18 +332,25 @@ func TestTokens_UpdatePolicy(t *testing.T) {
 	var cfg struct {
 		Note   string `json:"note"`
 		Events []struct {
-			Key string `json:"key"`
+			Key      string `json:"key"`
+			Required bool   `json:"required"`
 		} `json:"events"`
 		Hooks    map[string][]struct{} `json:"hooks"`
 		Timeouts map[string]int        `json:"timeouts"`
 	}
 	require.NoError(t, json.Unmarshal(env.Data, &cfg))
 	assert.Empty(t, cfg.Note, "指定 token_id 时不带说明")
-	var keys []string
+	// events 清单 = 接入的核心事件 + 两个附加提醒事件（非必需，票 P2-02）。
+	var keys, optionalKeys []string
 	for _, ev := range cfg.Events {
-		keys = append(keys, ev.Key)
+		if ev.Required {
+			keys = append(keys, ev.Key)
+		} else {
+			optionalKeys = append(optionalKeys, ev.Key)
+		}
 	}
 	assert.ElementsMatch(t, []string{"permission-request", "stop", "user-prompt-submit"}, keys)
+	assert.ElementsMatch(t, []string{"stop-failure", "notification"}, optionalKeys)
 	_, hasSessionEnd := cfg.Hooks["SessionEnd"]
 	assert.False(t, hasSessionEnd, "未接入的事件不出现在模板里")
 	assert.NotContains(t, cfg.Timeouts, "session-end")

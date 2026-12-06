@@ -213,10 +213,12 @@ type HookConfigMatcher struct {
 	Hooks []HookConfigHook `json:"hooks"`
 }
 
-// HookConfigInstructions 是两段说明文字：用户级与项目级配置放哪里。
+// HookConfigInstructions 是 hook-config 页面的说明文字：用户级与项目级
+// 配置放哪里，以及两个附加提醒事件的边界（票 P2-02，只提醒、不决策）。
 type HookConfigInstructions struct {
 	User    string `json:"user"`
 	Project string `json:"project"`
+	Extras  string `json:"extras"`
 }
 
 // HookConfig 是 GET /tokens/hook-config 的回应数据（api.md 第 6 节）。

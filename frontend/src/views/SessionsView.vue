@@ -43,6 +43,14 @@ function stateLabel(session: SessionSummary): string {
   const key = keys[session.state]
   return key === undefined ? session.state : t(key)
 }
+
+// sessionName 会话行的展示名（票 P2-02）：自定义标题优先，没有回退
+// 项目名，都没有退回会话 ID（与既有兜底一致）。
+function sessionName(session: SessionSummary): string {
+  if (session.title !== undefined && session.title !== '') return session.title
+  if (session.project_name === undefined || session.project_name === '') return session.id
+  return session.project_name
+}
 </script>
 
 <template>
@@ -63,7 +71,7 @@ function stateLabel(session: SessionSummary): string {
         :to="`/sessions/${session.id}`"
       >
         <template #title>
-          <span class="sessions-page__name">{{ session.project_name === undefined || session.project_name === '' ? session.id : session.project_name }}</span>
+          <span class="sessions-page__name">{{ sessionName(session) }}</span>
           <span class="sessions-page__state" :class="`sessions-page__state--${session.state ?? 'idle'}`">{{ stateLabel(session) }}</span>
         </template>
         <template #label>

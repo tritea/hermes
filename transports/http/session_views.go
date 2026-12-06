@@ -131,13 +131,15 @@ func (h *sessionViewHandlers) events(c *gin.Context) {
 	})
 }
 
-// sessionView 拼列表条目（api.md 第 8 节）：状态、来源 Token、项目目录与最近活动。
+// sessionView 拼列表条目（api.md 第 8 节）：状态、标题（票 P2-02）、来源
+// Token、项目目录与最近活动。title 只在用户自定义了会话标题时非空。
 func sessionView(v *model.ClaudeSessionView) gin.H {
 	sess := &v.ClaudeSession
 	return gin.H{
 		"id":            sess.ID,
 		"state":         sess.State,
 		"token_name":    v.TokenName,
+		"title":         sess.Title,
 		"project_name":  sess.ProjectName,
 		"cwd":           sess.CWD,
 		"model":         sess.Model,

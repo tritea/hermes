@@ -1,7 +1,7 @@
 // 各资源的接口函数（api.md 第 5–9 节）：薄封装，回应统一走 request()
 // 过 Zod。204 的调用用 voidSchema，data 为 null。
 import { z } from 'zod'
-import { request, voidSchema } from '@/api/client'
+import { request, requestBlob, voidSchema } from '@/api/client'
 import {
   adminSettingsSchema,
   adminStatsSchema,
@@ -15,6 +15,7 @@ import {
   noticesListSchema,
   requestsListSchema,
   requestDetailSchema,
+  requestStatsSchema,
   sessionDetailSchema,
   sessionEventsListSchema,
   sessionsListSchema,
@@ -38,6 +39,8 @@ import type {
   IssuedLogin,
   NoticeItem,
   RequestDetail,
+  RequestStats,
+  RequestSummary,
   SessionDetail,
   SessionEvent,
   SessionSummary,
@@ -169,6 +172,84 @@ export function listRequests(status: 'pending' | 'all', page: number, limit: num
   }).then((r) => r.data.items)
 }
 
+// —— 请求历史（api.md 第 7 节，P2-01）：筛选列表、统计与导出 ——
+
+// RequestHistoryQuery 是 GET /requests 的筛选参数（api.md 第 7 节）。
+// status 缺省 pending（收件箱）；历史页传 done/all。
+export interface RequestHistoryQuery {
+  status?: 'pending' | 'done' | 'all'
+  kind?: string
+  tool_name?: string
+  token_id?: string
+  session_id?: string
+  from?: string
+  to?: string
+  risk?: boolean
+  decision_via?: string
+  q?: string
+  page?: number
+  limit?: number
+}
+
+// historyQueryString 把筛选参数编成查询串：空值不带。
+export function historyQueryString(query: RequestHistoryQuery): string {
+  const params = new URLSearchParams()
+  if (query.status) params.set('status', query.status)
+  if (query.kind) params.set('kind', query.kind)
+  if (query.tool_name) params.set('tool_name', query.tool_name)
+  if (query.token_id) params.set('token_id', query.token_id)
+  if (query.session_id) params.set('session_id', query.session_id)
+  if (query.from) params.set('from', query.from)
+  if (query.to) params.set('to', query.to)
+  if (query.risk) params.set('risk', 'true')
+  if (query.decision_via) params.set('decision_via', query.decision_via)
+  if (query.q) params.set('q', query.q)
+  if (query.page) params.set('page', String(query.page))
+  if (query.limit) params.set('limit', String(query.limit))
+  const qs = params.toString()
+  return qs === '' ? '' : `?${qs}`
+}
+
+// listRequestsHistory 分页拉筛选后的请求历史：条目同摘要视图，total 走
+// meta。
+export function listRequestsHistory(
+  query: RequestHistoryQuery,
+): Promise<{ items: RequestSummary[]; total?: number }> {
+  return request({
+    method: 'GET',
+    path: `/requests${historyQueryString(query)}`,
+    schema: requestsListSchema,
+  }).then((r) => ({ items: r.data.items, total: r.meta?.total }))
+}
+
+// getRequestStats 拉时间范围的请求统计；from/to 缺省由服务端取近 7 天。
+export function getRequestStats(from?: string, to?: string): Promise<RequestStats> {
+  const params = new URLSearchParams()
+  if (from) params.set('from', from)
+  if (to) params.set('to', to)
+  const qs = params.toString()
+  return request({
+    method: 'GET',
+    path: `/requests/stats${qs === '' ? '' : `?${qs}`}`,
+    schema: requestStatsSchema,
+  }).then((r) => r.data)
+}
+
+// exportRequestsCSV 下载 CSV 导出（同筛选参数）：fetch Blob 带认证头，
+// 返回 Blob 与建议文件名（Content-Disposition 里没有就按日期兜底）。
+export async function exportRequestsCSV(query: RequestHistoryQuery): Promise<void> {
+  const blob = await requestBlob(`/requests/export.csv${historyQueryString(query)}`)
+  const today = new Date().toISOString().slice(0, 10).replaceAll('-', '')
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `requests-${today}.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
 export function getRequestDetail(id: string): Promise<RequestDetail> {
   return request({ method: 'GET', path: `/requests/${id}`, schema: requestDetailSchema }).then((r) => r.data)
 }
@@ -210,8 +291,11 @@ export function revokeToken(id: string): Promise<void> {
   return request({ method: 'DELETE', path: `/tokens/${id}`, schema: voidSchema }).then(() => undefined)
 }
 
-export function getHookConfig(): Promise<HookConfig> {
-  return request({ method: 'GET', path: '/tokens/hook-config', schema: hookConfigSchema }).then((r) => r.data)
+// getHookConfig 拉 hook 配置模板。extras 是附加提醒事件的路径键（票
+// P2-02）：页面勾选 stop-failure / notification 时带上，模板才包含它们。
+export function getHookConfig(extras: string[] = []): Promise<HookConfig> {
+  const qs = extras.length > 0 ? `?extras=${extras.join(',')}` : ''
+  return request({ method: 'GET', path: `/tokens/hook-config${qs}`, schema: hookConfigSchema }).then((r) => r.data)
 }
 
 // —— 会话与指令（api.md 第 8 节，票 14 落地列表/详情/时间线）。 ——

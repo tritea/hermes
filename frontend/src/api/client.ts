@@ -75,6 +75,41 @@ interface AttemptResult<T> {
   error: ApiError | null
 }
 
+// requestBlob 拉一个二进制资源（P2-01 的 CSV 导出）：带 Authorization 头，
+// 401 时按 request() 同一条链路续期一次再重试；成功返回 Blob（调用方
+// 负责触发下载），失败抛 ApiError（错误码取包络，非 JSON 回应按 internal）。
+export async function requestBlob(path: string): Promise<Blob> {
+  const fetchOnce = async (): Promise<Response> => {
+    const headers: Record<string, string> = { Accept: 'text/csv, */*' }
+    const token = getAccessToken()
+    if (token !== null) headers.Authorization = `Bearer ${token}`
+    return fetch(`${API_BASE}${path}`, { method: 'GET', headers })
+  }
+  let res = await fetchOnce().catch(() => null)
+  if (res === null) throw new ApiError(0, 'network_error', '网络不可用，请稍后重试')
+  if (res.status === 401) {
+    const recovered = await refreshOnce()
+    if (!recovered) {
+      clearTokens()
+      emitAuthLost()
+      throw new ApiError(res.status, 'unauthorized', '登录已过期，请重新登录')
+    }
+    res = await fetchOnce().catch(() => null)
+    if (res === null) throw new ApiError(0, 'network_error', '网络不可用，请稍后重试')
+  }
+  if (!res.ok) {
+    // 错误回应是包络 JSON：取稳定错误码与说明；解析不出按 internal。
+    const env = envelopeSchema.safeParse(await res.json().catch(() => null))
+    const code = env.success && env.data.error !== null ? env.data.error.code : 'internal'
+    const message =
+      env.success && env.data.error !== null && env.data.error.message !== ''
+        ? env.data.error.message
+        : '服务端错误'
+    throw new ApiError(res.status, code, message)
+  }
+  return res.blob()
+}
+
 // attempt 发一次带凭证的请求并解析包络：网络失败按 0 状态错误，
 // 包络不合 schema 按 internal 解析失败处理（api.md 第 2 节）；204 没有
 // 回应体，按无内容成功处理。

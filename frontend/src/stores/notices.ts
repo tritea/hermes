@@ -11,6 +11,9 @@ import { listNotices, markNoticeRead } from '@/api/endpoints'
 // NoticeItem 是页面上的一条提醒：REST 列表行或事件载荷归一成同一视图。
 export interface NoticesEntry {
   id: string
+  // kind 是提醒的类型封闭词汇（turn_finished、turn_failed、
+  // permission_prompt_seen，票 P2-02）：收件箱卡片按它分派图标与文案。
+  kind: string
   title: string
   body: string
   readAt: string | null
@@ -60,6 +63,7 @@ export const useNoticesStore = defineStore('notices', {
       const notice: NoticePayload = parsed.success ? parsed.data : {}
       const entry: NoticesEntry = {
         id: ev.ref_id,
+        kind: notice.kind ?? '',
         title: notice.title ?? '',
         body: notice.body ?? '',
         readAt: null,
@@ -96,6 +100,7 @@ export const useNoticesStore = defineStore('notices', {
 function noticeEntryOf(row: NoticeItem): NoticesEntry {
   return {
     id: row.id,
+    kind: row.kind,
     title: row.title,
     body: row.body,
     readAt: row.read_at,

@@ -56,10 +56,10 @@ async function flush(times = 4): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-function noticeRow(id: string, holdEndedAt: string | null): NoticeItem {
+function noticeRow(id: string, holdEndedAt: string | null, kind = 'turn_finished'): NoticeItem {
   return {
     id,
-    kind: 'turn_finished',
+    kind,
     title: '一轮结束',
     body: '第一轮的输出',
     read_at: null,
@@ -97,6 +97,45 @@ describe('InboxView 提醒“等待已结束”', () => {
     expect(rows).toHaveLength(2)
     expect(rows[0]?.find('[data-testid="inbox-notice-hold-ended"]').text()).toBe('等待已结束')
     expect(rows[1]?.find('[data-testid="inbox-notice-hold-ended"]').exists()).toBe(false)
+  })
+})
+
+describe('InboxView 提醒按 kind 分派（票 P2-02）', () => {
+  it('turn_failed 显示红色图标与异常结束文案', async () => {
+    listNotices.mockResolvedValue([
+      noticeRow('n1', null, 'turn_failed'),
+    ])
+    const wrapper = mountInbox()
+    await flush()
+
+    const row = wrapper.findAll('[data-testid="inbox-notice"]')[0]!
+    const icon = row.find('.inbox-notice__icon--failed')
+    expect(icon.exists()).toBe(true)
+    expect(row.find('.inbox-notice__title--failed').text()).toBe('一轮工作异常结束')
+  })
+
+  it('permission_prompt_seen 显示琥珀色图标与“本机有确认在等”文案', async () => {
+    listNotices.mockResolvedValue([
+      noticeRow('n2', null, 'permission_prompt_seen'),
+    ])
+    const wrapper = mountInbox()
+    await flush()
+
+    const row = wrapper.findAll('[data-testid="inbox-notice"]')[0]!
+    expect(row.find('.inbox-notice__icon--prompt').exists()).toBe(true)
+    expect(row.find('.inbox-notice__title').text()).toBe('本机有确认在等')
+    expect(row.find('.inbox-notice__body').text()).toBe('Hermes 无法代答，请在电脑前处理')
+  })
+
+  it('turn_finished 保持现状：项目名标题与正文原样', async () => {
+    listNotices.mockResolvedValue([noticeRow('n3', null)])
+    const wrapper = mountInbox()
+    await flush()
+
+    const row = wrapper.findAll('[data-testid="inbox-notice"]')[0]!
+    expect(row.find('.inbox-notice__icon').exists()).toBe(false)
+    expect(row.find('.inbox-notice__title').text()).toBe('一轮结束')
+    expect(row.find('.inbox-notice__body').text()).toBe('第一轮的输出')
   })
 })
 

@@ -29,7 +29,16 @@ type Notice struct {
 func (Notice) TableName() string { return "notices" }
 
 // NoticeKindTurnFinished 是提醒类型的封闭词汇（system-design 1.2）。
-const NoticeKindTurnFinished = "turn_finished"
+// turn_failed 与 permission_prompt_seen 是票 P2-02 的两个附加提醒：
+// 同样只提醒、不决策。
+const (
+	NoticeKindTurnFinished = "turn_finished"
+	// NoticeKindTurnFailed 一轮工作因 API 报错异常结束（StopFailure）。
+	NoticeKindTurnFailed = "turn_failed"
+	// NoticeKindPermissionPromptSeen 本机出现了 Hermes 无法代答的确认弹窗
+	// （Notification 的 permission_prompt 类型）。
+	NoticeKindPermissionPromptSeen = "permission_prompt_seen"
+)
 
 // 提醒的构造规则（api.md 第 7 节、system-design 3.3）。
 const (
@@ -37,6 +46,14 @@ const (
 	NoticeBodyMaxChars = 4000
 	// NoticeTitleFallback 是会话没有项目名时的标题兜底文案。
 	NoticeTitleFallback = "一轮工作结束"
+	// NoticeTitleTurnFailed 是 turn_failed 提醒的固定标题（票 P2-02）。
+	NoticeTitleTurnFailed = "一轮工作异常结束"
+	// NoticeTitlePermissionPromptSeen 是 permission_prompt_seen 提醒的
+	// 固定标题（票 P2-02）。
+	NoticeTitlePermissionPromptSeen = "本机有确认在等"
+	// NoticeBodyPermissionPromptSeen 是 permission_prompt_seen 提醒的
+	// 固定正文：Hermes 只提醒、不代答（ADR-0004）。
+	NoticeBodyPermissionPromptSeen = "Hermes 无法代答，请在电脑前处理"
 )
 
 // TruncateNoticeBody 把提醒正文按字符（rune）截断到 NoticeBodyMaxChars。
@@ -67,6 +84,48 @@ func BuildTurnFinishedNotice(id, userID, sessionID, projectName, lastMessage str
 		Kind:            NoticeKindTurnFinished,
 		Title:           NoticeTitleOf(projectName),
 		Body:            []byte(TruncateNoticeBody(lastMessage)),
+		CreatedAt:       now,
+	}
+}
+
+// TurnFailedBodyOf 拼一轮异常结束的提醒正文（票 P2-02）：取 error 与
+// last_assistant_message 中非空的部分，用空行连接；两者都空时正文为空，
+// 由页面按 kind 显示固定文案。纯函数。
+func TurnFailedBodyOf(errInfo, lastMessage string) string {
+	parts := make([]string, 0, 2)
+	if strings.TrimSpace(errInfo) != "" {
+		parts = append(parts, errInfo)
+	}
+	if strings.TrimSpace(lastMessage) != "" {
+		parts = append(parts, lastMessage)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// BuildTurnFailedNotice 构造一条 turn_failed 提醒：固定标题，正文取报错
+// 信息与最后一条回复并截断到上限（票 P2-02）。纯函数。
+func BuildTurnFailedNotice(id, userID, sessionID, errInfo, lastMessage string, now time.Time) Notice {
+	return Notice{
+		ID:              id,
+		UserID:          userID,
+		ClaudeSessionID: sessionID,
+		Kind:            NoticeKindTurnFailed,
+		Title:           NoticeTitleTurnFailed,
+		Body:            []byte(TruncateNoticeBody(TurnFailedBodyOf(errInfo, lastMessage))),
+		CreatedAt:       now,
+	}
+}
+
+// BuildPermissionPromptSeenNotice 构造一条 permission_prompt_seen 提醒：
+// 标题与正文都是固定文案（票 P2-02）。纯函数。
+func BuildPermissionPromptSeenNotice(id, userID, sessionID string, now time.Time) Notice {
+	return Notice{
+		ID:              id,
+		UserID:          userID,
+		ClaudeSessionID: sessionID,
+		Kind:            NoticeKindPermissionPromptSeen,
+		Title:           NoticeTitlePermissionPromptSeen,
+		Body:            []byte(NoticeBodyPermissionPromptSeen),
 		CreatedAt:       now,
 	}
 }

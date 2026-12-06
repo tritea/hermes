@@ -23,11 +23,15 @@ func (HookEvent) TableName() string { return "hook_events" }
 
 // Hook 事件的封闭词汇：名称沿用 Claude Code 自己的叫法（GLOSSARY），
 // 路径键是它们在生成配置里的 kebab-case 形态（api.md 第 4 节）。
+// StopFailure 与 Notification 是票 P2-02 的两个附加提醒事件：只提醒、
+// 不决策（ADR-0004），不在 Token 的 event_policy 封闭键里。
 const (
 	HookEventUserPromptSubmit  = "UserPromptSubmit"
 	HookEventPermissionRequest = "PermissionRequest"
 	HookEventStop              = "Stop"
 	HookEventSessionEnd        = "SessionEnd"
+	HookEventStopFailure       = "StopFailure"
+	HookEventNotification      = "Notification"
 )
 
 // 路径键：POST /api/v1/hooks/{event} 的 {event} 段（api.md 第 4 节）。
@@ -36,7 +40,14 @@ const (
 	HookPathPermissionRequest = "permission-request"
 	HookPathStop              = "stop"
 	HookPathSessionEnd        = "session-end"
+	HookPathStopFailure       = "stop-failure"
+	HookPathNotification      = "notification"
 )
+
+// NotificationTypePermissionPrompt 是 Notification 载荷里我们处理的唯一
+// 通知类型：本机出现了不触发 PermissionRequest 的确认弹窗。其余类型
+// （idle_prompt 等）按未知事件回空丢回本机（票 P2-02）。
+const NotificationTypePermissionPrompt = "permission_prompt"
 
 // HookOutcome 是入口记录的处理结果的封闭词汇（system-design 1.2）。
 // 本票只写 passed、unhandled、failed；held/shed/rejected 随票 07、
@@ -63,10 +74,12 @@ var hookEventPaths = map[string]string{
 	HookEventPermissionRequest: HookPathPermissionRequest,
 	HookEventStop:              HookPathStop,
 	HookEventSessionEnd:        HookPathSessionEnd,
+	HookEventStopFailure:       HookPathStopFailure,
+	HookEventNotification:      HookPathNotification,
 }
 
 // HookEventFromPath 把 URL 的 {event} 段翻译成 Claude Code 的事件名；
-// 不是四个路径键之一时第二个返回值为 false（调用方按未处理事件接受它，
+// 不是路径键之一时第二个返回值为 false（调用方按未处理事件接受它，
 // 入口记录里的事件名就写路径段本身）。
 func HookEventFromPath(path string) (string, bool) {
 	for event, key := range hookEventPaths {
@@ -75,4 +88,16 @@ func HookEventFromPath(path string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// IsReminderHookEvent 报告一个事件是否是附加提醒事件（票 P2-02 的
+// stop-failure 与 notification）：只提醒、不决策（ADR-0004），不在 Token
+// 的 event_policy 封闭键集合里——接不接入由生成的 hook 配置决定（页面
+// 勾选后才写进本机设置），本机发来了服务端就处理，不做接入策略过滤。
+func IsReminderHookEvent(event string) bool {
+	switch event {
+	case HookEventStopFailure, HookEventNotification:
+		return true
+	}
+	return false
 }

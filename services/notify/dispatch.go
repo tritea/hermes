@@ -151,12 +151,26 @@ func (s *Service) sendNoticeRow(ctx context.Context, row model.NotificationOutbo
 	}
 	switch row.Channel {
 	case model.OutboxChannelEmail:
-		s.sendEmail(ctx, row, noticeEmailContentOf(meta.Title, s.inboxLink()), now, result)
+		s.sendEmail(ctx, row, noticeEmailContentOf(noticeSubjectOf(meta.Kind), meta.Title, s.inboxLink()), now, result)
 	case model.OutboxChannelPush:
 		s.sendPush(ctx, row, noticePushPayloadOf(meta.Title), now, result)
 	default:
 		s.cancel(ctx, row, result, "unknown channel")
 	}
+}
+
+// noticeSubjectOf 按提醒类型挑邮件主题（票 P2-02）：异常结束与本机确认
+// 不再套“一轮工作结束”的主题；未知类型用中性主题（标题在正文里）。
+func noticeSubjectOf(kind string) string {
+	switch kind {
+	case model.NoticeKindTurnFinished:
+		return mail.SubjectNoticeFinished
+	case model.NoticeKindTurnFailed:
+		return mail.SubjectNoticeTurnFailed
+	case model.NoticeKindPermissionPromptSeen:
+		return mail.SubjectNoticePermissionSeen
+	}
+	return mail.SubjectNoticeGeneric
 }
 
 // emailContent 是一封通知邮件的主题与模板数据。
@@ -178,10 +192,11 @@ func (s *Service) emailContentOf(row model.NotificationOutbox, meta *model.Reque
 	}
 }
 
-// noticeEmailContentOf 拼提醒类邮件内容：标题加收件箱链接。
-func noticeEmailContentOf(title, inboxLink string) emailContent {
+// noticeEmailContentOf 拼提醒类邮件内容：按类型分派的主题（票 P2-02）
+// 加标题与收件箱链接。
+func noticeEmailContentOf(subject, title, inboxLink string) emailContent {
 	return emailContent{
-		Subject: mail.SubjectNoticeFinished,
+		Subject: subject,
 		Data:    mail.NoticeFinishedData{Title: title, Link: inboxLink},
 	}
 }

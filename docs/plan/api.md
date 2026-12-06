@@ -60,12 +60,14 @@
 
 | 路径 | Hook 事件 | 用到的载荷字段 | 行为 |
 |---|---|---|---|
-| `user-prompt-submit` | UserPromptSubmit | `session_id`、`cwd`、`agent_id` | 记录本地活动；带上排队指令或回空回应；立即返回 |
+| `user-prompt-submit` | UserPromptSubmit | `session_id`、`cwd`、`agent_id`、`session_title` | 记录本地活动；`session_title` 只在用户自定义了会话标题时出现，有则存会话行；带上排队指令或回空回应；立即返回 |
 | `permission-request` | PermissionRequest | `session_id`、`cwd`、`tool_name`、`tool_input`、`agent_id`、`permission_mode` | 创建请求，等待远程答复。提问（AskUserQuestion）和计划审批（ExitPlanMode）在这里一并处理：请求按问题或计划渲染并代答。PreToolUse 一律回空回应，由随后的 PermissionRequest 承接（原型实测：交回后 15 毫秒内到达） |
 | `stop` | Stop | `session_id`、`cwd`、`last_assistant_message`、`stop_hook_active`、`background_tasks` | 见系统设计 3.3 |
 | `session-end` | SessionEnd | `session_id`、`reason` | 记录会话结束时间点，让排队的指令失效，立即回空回应 |
+| `stop-failure` | StopFailure | `session_id`、`cwd`、`error`、`last_assistant_message` | 附加提醒事件（票 P2-02）：一轮工作因 API 报错异常结束。建 `turn_failed` 提醒（正文取 error 与最后一条回复，截断 4000 字符）并立即发通知——无宽限、无挂起：异常结束不能续做，值守开关对它不起作用。会话置 idle，回空回应 |
+| `notification` | Notification | `session_id`、`notification_type` | 附加提醒事件（票 P2-02）：只处理 `notification_type=permission_prompt`（本机出现了不触发 PermissionRequest 的确认弹窗）。该会话已有 pending 请求时不重复（PermissionRequest 已接住）；没有才建 `permission_prompt_seen` 提醒（“本机有确认在等，Hermes 无法代答，请在电脑前处理”）并立即发通知。其它类型（idle_prompt 等）按未知事件回空：不登记会话、不存储 |
 
-其它事件（包括 PreToolUse、SessionStart）也接受，但只回空回应，不处理、不存储。`session_id` 缺失时无法处理，按“载荷无法处理”返回。
+其它事件（包括 PreToolUse、SessionStart）也接受，但只回空回应，不处理、不存储。`session_id` 缺失时无法处理，按“载荷无法处理”返回。两个附加提醒事件只提醒、不能远程决策（ADR-0004）；它们不在 Token 的 event_policy 里，接不接入由生成的 hook 配置决定（页面勾选后才写进本机设置），本机发来了服务端就处理。
 
 **回应只有下面这些形态。** 每一种都由服务端按请求构造，接口不接受客户端直接提交 hook 回应。
 
@@ -101,7 +103,7 @@
 {"type": "http", "url": "<public_url>/api/v1/hooks/<event>", "headers": {"Authorization": "Bearer <API Token>"}, "timeout": <秒>}
 ```
 
-`timeout` 的取值：`permission-request` 是等待窗口加 30 秒，`stop` 是追问窗口加 30 秒（指定 `token_id` 且该 Token 开启值守时，改用 `stop_hold_seconds` 加 30 秒），`user-prompt-submit` 是 25 秒，`session-end` 是 5 秒。
+`timeout` 的取值：`permission-request` 是等待窗口加 30 秒，`stop` 是追问窗口加 30 秒（指定 `token_id` 且该 Token 开启值守时，改用 `stop_hold_seconds` 加 30 秒），`user-prompt-submit` 是 25 秒，`session-end` 是 5 秒，`stop-failure` 是 30 秒，`notification` 是 10 秒。
 
 ## 5. 认证
 
@@ -133,12 +135,13 @@
 | `GET /tokens` | | 列表，不含明文：`{id, name, public_id, watch_mode, event_policy, stop_hold_seconds, created_at, last_used_at, revoked_at}` |
 | `PATCH /tokens/{id}` | `{watch_mode?, event_policy?, stop_hold_seconds?}` | 更新后的 Token，字段同列表条目 |
 | `DELETE /tokens/{id}` | | 204，吊销 |
-| `GET /tokens/hook-config` | `?token_id=` | 模板与说明：`{public_url, note?, events: [{key, label, required}], hooks, timeouts, instructions: {user, project}}` |
+| `GET /tokens/hook-config` | `?token_id=&extras=` | 模板与说明：`{public_url, note?, events: [{key, label, required}], hooks, timeouts, instructions: {user, project, extras}}` |
 
 - 名称 1 到 64 个字符。每个用户最多 20 个有效的 Token。
 - 每个 Token 带值守策略（ADR-0007）：`watch_mode` 默认 `false`；`event_policy` 是四个事件键（`permission-request`、`stop`、`user-prompt-submit`、`session-end`）到 bool 的映射，缺省键视为接入，出现未知键返回 400；`stop_hold_seconds` 范围 15 到 600，默认 60。创建后可随时 `PATCH`，修改立即生效，不需要重启 Claude Code。
 - `event_policy` 在回应里总是补齐四个键，缺省视为接入。`PATCH` 里给出的 `event_policy` 是整张映射的替换值。
-- `GET /tokens/hook-config` 指定 `token_id` 时只包含该 Token 接入的事件，未接入的事件不出现在 `events`、`hooks` 与 `timeouts` 里；值守开启时 `stop` 的超时是 `stop_hold_seconds` 加 30 秒。未指定 `token_id` 时返回全部事件，并在 `note` 里说明如何按 Token 过滤。别人的 `token_id` 返回 404。
+- `GET /tokens/hook-config` 指定 `token_id` 时核心事件只包含该 Token 接入的，未接入的核心事件不出现在 `hooks` 与 `timeouts` 里；值守开启时 `stop` 的超时是 `stop_hold_seconds` 加 30 秒。`events` 清单始终带出两个附加提醒事件（`stop-failure`、`notification`，`required: false`）：它们不在 event_policy 里，只在 `extras` 参数点名（逗号分隔的路径键）时才写进 `hooks` 与 `timeouts`——模板生成是纯函数，未知键忽略。未指定 `token_id` 时返回全部核心事件，并在 `note` 里说明如何按 Token 过滤。别人的 `token_id` 返回 404。
+- 两个附加提醒事件只提醒、不能远程决策：`instructions.extras` 说明这一边界，页面的勾选项默认不选。
 - 模板里的 Authorization 值是占位符 `Bearer __TOKEN__`，由页面用创建时拿到的明文替换。服务端不保存明文，所以事后无法再生成带 Token 的配置。
 - `instructions` 是两段说明文字，分别告诉用户用户级配置和项目级配置放在哪个文件里，以及项目级配置不要放进可提交的文件。
 
@@ -146,11 +149,35 @@
 
 | 方法与路径 | 请求 | 回应 |
 |---|---|---|
-| `GET /requests` | `?status=pending\|all&page&limit` | 请求列表 |
+| `GET /requests` | `?status=pending\|done\|all&kind&tool_name&token_id&session_id&from&to&risk&decision_via&q&page&limit` | 请求列表（带筛选，meta 给 total） |
+| `GET /requests/stats` | `?from&to`（RFC3339，缺省近 7 天） | 请求统计 |
+| `GET /requests/export.csv` | 同列表的筛选参数 | CSV 下载（attachment） |
 | `GET /requests/{id}` | | 请求详情 |
 | `POST /requests/{id}/decision` | 见下 | 200，`{status, response_status}`；已结束时 409 `request_not_pending` |
 | `GET /notices` | `?page&limit` | 提醒列表 |
 | `POST /notices/{id}/read` | | 204 |
+
+- 列表筛选（P2-01）：`status` 取 `pending`（默认，收件箱）、`done`（全部终态）或 `all`；`kind` 是请求类型；`tool_name` 精确匹配；`token_id` 经会话行关联到上报 Token；`session_id` 是会话行 ID；`from`/`to` 是 `created_at` 的闭区间（RFC3339）；`risk=true` 只取 `risk_flags` 非空的行；`decision_via` 取 `web|api|system`；`q` 是 `summary` 的子串匹配（明文 ≤200 字，正文加密，不做全文检索）。全部条件叠加属主隔离。列表条目带 `content_available`：正文超保留期（7 天）被置空后为 `false`，页面据此如实标注“正文已过期清除”。
+
+统计回应（键与口径）：
+
+```json
+{
+  "total": 12, "pending": 2, "decided": 10,
+  "by_status": {}, "by_decision_type": {}, "by_decision_via": {},
+  "avg_wait_seconds": 42.4, "median_wait_seconds": 30, "wait_samples": 10,
+  "timeout_count": 3, "timeout_rate": 0.25,
+  "local_handled_count": 2, "local_handled_rate": 0.1666,
+  "risk_count": 1, "risk_rate": 0.0833,
+  "by_token": [], "by_project": [], "by_tool": [],
+  "turn_count": 34, "turn_count_approx": true
+}
+```
+
+- 等待时长是 `created_at → decided_at`，未决策不计。超时是 `expired`/`denied_timeout` 的占比；本地先处理是 `client_gone` 的占比；比率分母是 `total`。`by_token`/`by_project`/`by_tool` 是按计数降序的分桶数组。
+- `turn_count` 是时间范围内 `Stop` 入口事件数的近似轮次（一轮结束对应一次 Stop，压缩继续、异常中断会偏离；入口记录超保留期整行删除），`turn_count_approx` 恒为 `true`，客户端必须如实标注。`meta` 回显 `from`/`to`。
+
+CSV 导出：列固定为 `id, created_at, kind, tool_name, summary, status, decision_type, decision_via, risk_flags, token_name, project, wait_seconds`，不含加密正文；`wait_seconds` 只对已决策的行给 `created_at → decided_at` 的整数秒。防公式注入：以 `= + - @` 开头的单元格加前导单引号；UTF-8 带 BOM；`Content-Disposition: attachment; filename="requests-<日期>.csv"`；最多 10000 行。
 
 请求详情：
 
@@ -182,7 +209,7 @@
 
 | 方法与路径 | 请求 | 回应 |
 |---|---|---|
-| `GET /sessions` | `?state=&page&limit` | 会话列表 |
+| `GET /sessions` | `?state=&page&limit` | 会话列表（条目含 `title`：用户自定义的会话标题，空串表示没有） |
 | `GET /sessions/{id}` | | 会话详情，含排队中的指令数 |
 | `GET /sessions/{id}/events` | `?page&limit` | 事件时间线，只含元数据 |
 | `GET /sessions/{id}/instructions` | | 指令列表：`{id, body, status, created_via, created_at, delivered_at, delivered_via}` |

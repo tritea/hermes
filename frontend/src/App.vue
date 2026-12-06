@@ -31,7 +31,7 @@ watchEffect(() => {
 const vantLocale = computed(() => (locale.value === 'en-US' ? vantEnUS : vantZhCN))
 
 // tabPaths 是显示底部标签栏的主页面；详情类页面全屏。
-const tabPaths = ['/', '/sessions', '/tokens', '/settings'] as const
+const tabPaths = ['/', '/history', '/sessions', '/tokens', '/settings'] as const
 const showTabbar = computed(() => auth.isAuthed && (tabPaths as readonly string[]).includes(route.path))
 
 let offLost: (() => void) | null = null
@@ -81,6 +81,7 @@ onBeforeUnmount(() => {
       </router-view>
       <van-tabbar v-if="showTabbar" route placeholder>
         <van-tabbar-item to="/" icon="notes-o">{{ t('nav.inbox') }}</van-tabbar-item>
+        <van-tabbar-item to="/history" icon="clock-o">{{ t('nav.history') }}</van-tabbar-item>
         <van-tabbar-item to="/sessions" icon="chat-o">{{ t('nav.sessions') }}</van-tabbar-item>
         <van-tabbar-item to="/tokens" icon="certificate">{{ t('nav.tokens') }}</van-tabbar-item>
         <van-tabbar-item to="/settings" icon="setting-o">{{ t('nav.settings') }}</van-tabbar-item>

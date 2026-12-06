@@ -1,6 +1,8 @@
 // Package notices 是提醒域的业务（architecture.md 第 4 节方向表里的 notify）：
-// 一轮工作结束的提醒创建、列表与已读标记。创建由 services/turns 在 §3.3
-// 的提醒分支调用；列表与已读服务 transports/http 的通知接口（api.md 第 7 节）。
+// 提醒的创建、列表与已读标记。turn_finished 的创建由 services/turns 在
+// §3.3 的提醒分支调用；turn_failed 与 permission_prompt_seen 由
+// services/ingest 的提醒分支调用（票 P2-02）；列表与已读服务
+// transports/http 的通知接口（api.md 第 7 节）。
 //
 // 依赖：model、pkg（含 pkg/realtime 总线）、services/userfeed（事件流写入）。
 // 仓储接口在本包导出，由 repository/notice 实现；本包不接触 *gorm.DB。
@@ -50,8 +52,16 @@ type NotificationEnqueuer interface {
 	CancelNoticeNotification(ctx context.Context, userID, noticeID, reason string) error
 }
 
-// Config 是构造参数。Clock、Tx、Store、Feed 必填；Bus 与 Notifications
-// 允许为 nil（不往总线发布 / 不写出站行——测试可省）。
+// PendingRequestReader 报告一个会话是否还有 pending 的请求（票 P2-02）：
+// permission_prompt 提醒创建前先查一次，该会话已有 pending 请求就不重复
+// 提醒。由 repository/pendingrequest.Store 实现。
+type PendingRequestReader interface {
+	HasPendingBySession(ctx context.Context, userID, sessionID string) (bool, error)
+}
+
+// Config 是构造参数。Clock、Tx、Store、Feed 必填；Bus、Notifications 与
+// Pending 允许为 nil（不往总线发布 / 不写出站行 / 去重按没有 pending
+// 处理——测试可省）。
 type Config struct {
 	Clock         clock.Clock
 	Tx            Transactor
@@ -59,6 +69,7 @@ type Config struct {
 	Feed          FeedAppender
 	Bus           *realtime.Bus
 	Notifications NotificationEnqueuer
+	Pending       PendingRequestReader
 	Log           *slog.Logger
 }
 
@@ -70,6 +81,7 @@ type Service struct {
 	feed          FeedAppender
 	bus           *realtime.Bus
 	notifications NotificationEnqueuer
+	pending       PendingRequestReader
 	log           *slog.Logger
 }
 
@@ -85,6 +97,7 @@ func New(cfg Config) *Service {
 		feed:          cfg.Feed,
 		bus:           cfg.Bus,
 		notifications: cfg.Notifications,
+		pending:       cfg.Pending,
 		log:           cfg.Log,
 	}
 }

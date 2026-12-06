@@ -5,6 +5,7 @@ package hookevent
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -47,4 +48,18 @@ func (s *Store) ListBySession(ctx context.Context, userID, sessionID string, pag
 		return nil, 0, fmt.Errorf("failed to list hook events: %w", err)
 	}
 	return rows, total, nil
+}
+
+// CountByUserAndEvent 统计属主一段时间内某事件的入口记录数（P2-01 统计
+// 的轮次口径：时间范围内的 Stop 计数 ≈ 完成的轮次数，近似值——入口记录
+// 超保留期整行删除，被清理的不计入）。
+func (s *Store) CountByUserAndEvent(ctx context.Context, userID, event string, from, to time.Time) (int64, error) {
+	var n int64
+	err := dbtx.From(ctx, s.db).Model(&model.HookEvent{}).
+		Where("user_id = ? AND event = ? AND created_at >= ? AND created_at <= ?", userID, event, from, to).
+		Count(&n).Error
+	if err != nil {
+		return 0, fmt.Errorf("failed to count hook events: %w", err)
+	}
+	return n, nil
 }

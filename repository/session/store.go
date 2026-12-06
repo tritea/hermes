@@ -97,6 +97,9 @@ func withPatch(fresh model.ClaudeSession, patch model.ClaudeSessionPatch) model.
 	if patch.ProjectName != nil {
 		fresh.ProjectName = *patch.ProjectName
 	}
+	if patch.Title != nil {
+		fresh.Title = *patch.Title
+	}
 	if patch.PermissionMode != nil {
 		fresh.PermissionMode = *patch.PermissionMode
 	}
@@ -138,6 +141,9 @@ func (s *Store) patchRow(ctx context.Context, row *model.ClaudeSession, patch mo
 	}
 	if patch.ProjectName != nil {
 		fields["project_name"] = *patch.ProjectName
+	}
+	if patch.Title != nil {
+		fields["title"] = *patch.Title
 	}
 	if patch.PermissionMode != nil {
 		fields["permission_mode"] = *patch.PermissionMode

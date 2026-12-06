@@ -16,11 +16,13 @@ var ErrHookPayload = errors.New("hook payload unusable")
 // （spike FINDINGS），不信任也不存储。解码是纯函数：字节进，结构体出。
 
 // UserPromptSubmitPayload 是本地提交提示词的载荷。prompt 不需要：排队指令
-// 的回应只由服务端构造（api.md 第 4 节），原提示词不参与。
+// 的回应只由服务端构造（api.md 第 4 节），原提示词不参与。session_title
+// 只在用户自定义了会话标题时出现（票 P2-02），空串表示没有。
 type UserPromptSubmitPayload struct {
-	SessionID string
-	CWD       string
-	AgentID   string
+	SessionID    string
+	CWD          string
+	AgentID      string
+	SessionTitle string
 }
 
 // PermissionRequestPayload 是权限、提问与计划审批的载荷（api.md 第 4 节）。
@@ -77,10 +79,27 @@ type SessionEndPayload struct {
 	Reason    string
 }
 
+// StopFailurePayload 是一轮因 API 报错结束的载荷（票 P2-02）：error 与
+// last_assistant_message 都可能有也可能没有，提醒正文取其中非空的部分。
+type StopFailurePayload struct {
+	SessionID            string
+	CWD                  string
+	Error                string
+	LastAssistantMessage string
+}
+
+// NotificationPayload 是本机通知类 hook 的载荷（票 P2-02）。只解码分派
+// 需要的两个字段；message 等展示性内容不参与处理，不信任也不存储。
+type NotificationPayload struct {
+	SessionID        string
+	NotificationType string
+}
+
 type wireUserPromptSubmit struct {
-	SessionID *string `json:"session_id"`
-	CWD       string  `json:"cwd"`
-	AgentID   string  `json:"agent_id"`
+	SessionID    *string `json:"session_id"`
+	CWD          string  `json:"cwd"`
+	AgentID      string  `json:"agent_id"`
+	SessionTitle string  `json:"session_title"`
 }
 
 type wirePermissionRequest struct {
@@ -106,6 +125,18 @@ type wireSessionEnd struct {
 	Reason    string  `json:"reason"`
 }
 
+type wireStopFailure struct {
+	SessionID            *string `json:"session_id"`
+	CWD                  string  `json:"cwd"`
+	Error                string  `json:"error"`
+	LastAssistantMessage string  `json:"last_assistant_message"`
+}
+
+type wireNotification struct {
+	SessionID        *string `json:"session_id"`
+	NotificationType string  `json:"notification_type"`
+}
+
 // sessionIDOf 取出 session_id：字段缺失或空串都算“缺 session_id”。
 func sessionIDOf(id *string) (string, error) {
 	if id == nil || *id == "" {
@@ -124,7 +155,12 @@ func DecodeUserPromptSubmit(raw []byte) (UserPromptSubmitPayload, error) {
 	if err != nil {
 		return UserPromptSubmitPayload{}, err
 	}
-	return UserPromptSubmitPayload{SessionID: sessionID, CWD: wire.CWD, AgentID: wire.AgentID}, nil
+	return UserPromptSubmitPayload{
+		SessionID:    sessionID,
+		CWD:          wire.CWD,
+		AgentID:      wire.AgentID,
+		SessionTitle: wire.SessionTitle,
+	}, nil
 }
 
 // DecodePermissionRequest 解码权限请求的载荷。
@@ -178,4 +214,35 @@ func DecodeSessionEnd(raw []byte) (SessionEndPayload, error) {
 		return SessionEndPayload{}, err
 	}
 	return SessionEndPayload{SessionID: sessionID, Reason: wire.Reason}, nil
+}
+
+// DecodeStopFailure 解码一轮因 API 报错结束的载荷（票 P2-02）。
+func DecodeStopFailure(raw []byte) (StopFailurePayload, error) {
+	var wire wireStopFailure
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return StopFailurePayload{}, fmt.Errorf("%w: JSON 无法解析: %v", ErrHookPayload, err)
+	}
+	sessionID, err := sessionIDOf(wire.SessionID)
+	if err != nil {
+		return StopFailurePayload{}, err
+	}
+	return StopFailurePayload{
+		SessionID:            sessionID,
+		CWD:                  wire.CWD,
+		Error:                wire.Error,
+		LastAssistantMessage: wire.LastAssistantMessage,
+	}, nil
+}
+
+// DecodeNotification 解码本机通知类 hook 的载荷（票 P2-02）。
+func DecodeNotification(raw []byte) (NotificationPayload, error) {
+	var wire wireNotification
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return NotificationPayload{}, fmt.Errorf("%w: JSON 无法解析: %v", ErrHookPayload, err)
+	}
+	sessionID, err := sessionIDOf(wire.SessionID)
+	if err != nil {
+		return NotificationPayload{}, err
+	}
+	return NotificationPayload{SessionID: sessionID, NotificationType: wire.NotificationType}, nil
 }

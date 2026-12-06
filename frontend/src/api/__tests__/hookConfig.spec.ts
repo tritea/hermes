@@ -47,7 +47,7 @@ function sampleConfig(): HookConfig {
       ],
     },
     timeouts: { 'permission-request': 330, stop: 90 },
-    instructions: { user: '用户级说明', project: '项目级说明' },
+    instructions: { user: '用户级说明', project: '项目级说明', extras: '附加事件说明' },
   }
 }
 

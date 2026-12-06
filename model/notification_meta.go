@@ -10,6 +10,9 @@ type RequestNotificationMeta struct {
 }
 
 // NoticeNotificationMeta 是通知分发发送提醒类通知需要的源字段。
+// Kind 用来分派邮件主题（票 P2-02）：turn_failed 与 permission_prompt_seen
+// 的主题不再是“一轮工作结束”。
 type NoticeNotificationMeta struct {
 	Title string
+	Kind  string
 }

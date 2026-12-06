@@ -69,6 +69,36 @@ function noticeTitle(title: string): string {
   return title !== '' ? title : t('inbox.notices')
 }
 
+// 提醒卡片的文案与图标按 kind 分派（票 P2-02）：turn_failed 红色、
+// permission_prompt_seen 琥珀色；turn_finished 与未知 kind 保持现状
+// （标题来自服务端，正文原样展示）。
+interface NoticeKindView {
+  icon: string
+  tone: 'failed' | 'prompt' | 'plain'
+  title: string
+  body: string
+}
+
+function noticeViewOf(item: { kind: string; title: string; body: string }): NoticeKindView {
+  if (item.kind === 'turn_failed') {
+    return {
+      icon: 'close',
+      tone: 'failed',
+      title: t('inbox.noticeTurnFailedTitle'),
+      body: item.body !== '' ? item.body : t('inbox.noticeTurnFailedBody'),
+    }
+  }
+  if (item.kind === 'permission_prompt_seen') {
+    return {
+      icon: 'bell',
+      tone: 'prompt',
+      title: t('inbox.noticePermissionTitle'),
+      body: t('inbox.noticePermissionBody'),
+    }
+  }
+  return { icon: '', tone: 'plain', title: noticeTitle(item.title), body: item.body }
+}
+
 // readNotice 打开（点击）一条提醒：标记已读。
 function readNotice(id: string): void {
   notices.markRead(id).catch(() => undefined)
@@ -156,13 +186,16 @@ function readNotice(id: string): void {
           data-testid="inbox-notice"
           @click="readNotice(item.id)"
         >
-          <span class="inbox-notice__dot" />
+          <span v-if="noticeViewOf(item).icon !== ''" class="inbox-notice__icon" :class="`inbox-notice__icon--${noticeViewOf(item).tone}`">
+            <van-icon :name="noticeViewOf(item).icon" />
+          </span>
+          <span v-else class="inbox-notice__dot" />
           <span class="inbox-notice__main">
-            <span class="inbox-notice__title">{{ noticeTitle(item.title) }}</span>
+            <span class="inbox-notice__title" :class="{ 'inbox-notice__title--failed': noticeViewOf(item).tone === 'failed' }">{{ noticeViewOf(item).title }}</span>
             <span v-if="item.holdEndedAt" class="inbox-notice__tag" data-testid="inbox-notice-hold-ended">
               {{ t('inbox.holdEnded') }}
             </span>
-            <span class="inbox-notice__body">{{ item.body }}</span>
+            <span v-if="noticeViewOf(item).body !== ''" class="inbox-notice__body">{{ noticeViewOf(item).body }}</span>
           </span>
           <van-icon name="arrow" class="inbox-notice__chev" />
         </button>
@@ -404,6 +437,33 @@ function readNotice(id: string): void {
     background: var(--accent);
   }
 
+  // kind 图标（票 P2-02）：异常结束红色、本机确认琥珀色。
+  &__icon {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    margin-top: 1px;
+    border-radius: 50%;
+    font-size: 13px;
+
+    .van-icon {
+      line-height: 1;
+    }
+
+    &--failed {
+      background: var(--danger-tint, rgba(220, 38, 38, 0.12));
+      color: var(--danger, #dc2626);
+    }
+
+    &--prompt {
+      background: var(--warning-tint);
+      color: var(--warning);
+    }
+  }
+
   &__main {
     flex: 1;
     min-width: 0;
@@ -419,6 +479,10 @@ function readNotice(id: string): void {
 
   &--unread &__title {
     font-weight: 600;
+  }
+
+  &__title--failed {
+    color: var(--danger, #dc2626);
   }
 
   &__tag {

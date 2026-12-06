@@ -269,3 +269,33 @@ func requireNoErr(t *testing.T, err error) {
 		t.Fatalf("意外错误: %v", err)
 	}
 }
+
+// TestDispatch_NoticeEmailSubjectByKind 提醒邮件主题按类型分派（票
+// P2-02）：异常结束与本机确认不再套“一轮工作结束”的主题；未知类型用
+// 中性主题。
+func TestDispatch_NoticeEmailSubjectByKind(t *testing.T) {
+	cases := []struct {
+		kind    string
+		subject string
+	}{
+		{model.NoticeKindTurnFinished, mail.SubjectNoticeFinished},
+		{model.NoticeKindTurnFailed, mail.SubjectNoticeTurnFailed},
+		{model.NoticeKindPermissionPromptSeen, mail.SubjectNoticePermissionSeen},
+		{"", mail.SubjectNoticeGeneric},
+	}
+	for _, tc := range cases {
+		h := newHarness(t)
+		h.ntcs.byID[testNotice] = &model.NoticeNotificationMeta{Title: "标题", Kind: tc.kind}
+		h.clk.Advance(1 * time.Second)
+		requireNoErr(t, h.svc.EnqueueNoticeNotification(context.Background(), testUser, testNotice))
+		h.clk.Advance(5 * time.Second)
+		res, err := h.svc.DispatchOnce(context.Background())
+		requireNoErr(t, err)
+		if res.Sent != 1 || len(h.mail.messages) != 1 {
+			t.Fatalf("kind %q 应发送一封: %+v mail=%d", tc.kind, res, len(h.mail.messages))
+		}
+		if h.mail.messages[0].Subject != tc.subject {
+			t.Fatalf("kind %q 的主题应为 %q: %q", tc.kind, tc.subject, h.mail.messages[0].Subject)
+		}
+	}
+}

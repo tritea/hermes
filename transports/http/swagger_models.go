@@ -462,3 +462,49 @@ type SetupResponseDoc struct {
 	RefreshToken string      `json:"refresh_token"`
 	User         UserPayload `json:"user"`
 }
+
+// RequestStatsDoc 是请求统计的回应（api.md 第 7 节 stats 的键与口径）。
+type RequestStatsDoc struct {
+	Total   int64 `json:"total"`
+	Pending int64 `json:"pending"`
+	Decided int64 `json:"decided"`
+	// ByStatus / ByDecisionType / ByDecisionVia 是封闭词汇到计数的映射。
+	ByStatus       map[string]int64 `json:"by_status"`
+	ByDecisionType map[string]int64 `json:"by_decision_type"`
+	ByDecisionVia  map[string]int64 `json:"by_decision_via"`
+	// 等待时长：created → decided_at，未决策不计。
+	AvgWaitSeconds    float64 `json:"avg_wait_seconds"`
+	MedianWaitSeconds float64 `json:"median_wait_seconds"`
+	WaitSamples       int64   `json:"wait_samples"`
+	// 超时（expired/denied_timeout）与本地先处理（client_gone）的计数与
+	// 占比；分母是 total。
+	TimeoutCount      int64                  `json:"timeout_count"`
+	TimeoutRate       float64                `json:"timeout_rate"`
+	LocalHandledCount int64                  `json:"local_handled_count"`
+	LocalHandledRate  float64                `json:"local_handled_rate"`
+	RiskCount         int64                  `json:"risk_count"`
+	RiskRate          float64                `json:"risk_rate"`
+	ByToken           []RequestStatBucketDoc `json:"by_token"`
+	ByProject         []RequestStatBucketDoc `json:"by_project"`
+	ByTool            []RequestStatBucketDoc `json:"by_tool"`
+	// 轮次是 Stop 入口事件数的近似值，恒带近似标注。
+	TurnCount       int64 `json:"turn_count"`
+	TurnCountApprox bool  `json:"turn_count_approx"`
+}
+
+// RequestStatBucketDoc 是统计分布的一个分桶。
+type RequestStatBucketDoc struct {
+	Key   string `json:"key"`
+	Count int64  `json:"count"`
+}
+
+// RequestHistoryItemDoc 是历史列表条目：摘要视图加正文可用标注。
+type RequestHistoryItemDoc struct {
+	RequestSummaryDoc
+	ContentAvailable bool `json:"content_available"`
+}
+
+// RequestsHistoryListDoc 是历史列表的回应壳。
+type RequestsHistoryListDoc struct {
+	Items []RequestHistoryItemDoc `json:"items"`
+}

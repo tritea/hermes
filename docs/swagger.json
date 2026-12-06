@@ -1539,7 +1539,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "分页返回当前用户的请求；status 取 pending（默认，收件箱）或 all。",
+                "description": "分页返回当前用户的请求，支持历史筛选：status（pending/done/all，\ndone=全部终态）、kind、tool_name、token_id、session_id、\nfrom/to（RFC3339 闭区间）、risk（仅高风险）、decision_via（web/api/system）、\nq（summary 子串，明文 ≤200 字，不做正文全文检索）。\n正文超保留期被置空的行带 content_available=false。",
                 "produces": [
                     "application/json"
                 ],
@@ -1550,8 +1550,62 @@
                 "parameters": [
                     {
                         "type": "string",
-                        "description": "pending 或 all，默认 pending",
+                        "description": "pending | done | all，默认 pending",
                         "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "permission | question | plan",
+                        "name": "kind",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "工具名精确匹配",
+                        "name": "tool_name",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "上报 API Token 的 ID",
+                        "name": "token_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "会话行 ID",
+                        "name": "session_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "created_at 下界（RFC3339，含）",
+                        "name": "from",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "created_at 上界（RFC3339，含）",
+                        "name": "to",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "true 时只取 risk_flags 非空的行",
+                        "name": "risk",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "web | api | system",
+                        "name": "decision_via",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "summary 子串（≤200 字）",
+                        "name": "q",
                         "in": "query"
                     },
                     {
@@ -1571,7 +1625,13 @@
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "$ref": "#/definitions/http.RequestsListDoc"
+                            "$ref": "#/definitions/http.RequestsHistoryListDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "validation_failed：筛选参数不合法",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
                         }
                     },
                     "401": {
@@ -1582,6 +1642,156 @@
                     },
                     "403": {
                         "description": "forbidden：API Token 只能上报 hook 事件",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/requests/export.csv": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "与列表接口同一套筛选参数（同解析、同默认值），把匹配的\n请求元数据导出为 CSV：id、created_at、kind、tool_name、summary、\nstatus、decision_type、decision_via、risk_flags、token_name、\nproject、wait_seconds。不含加密正文。防公式注入：以\n= + - @ 开头的单元格加前导单引号。UTF-8 带 BOM，Excel 直接打开\n中文不乱码。最多导出 10000 行（护栏），不翻页。",
+                "produces": [
+                    "text/csv"
+                ],
+                "tags": [
+                    "请求与决策"
+                ],
+                "summary": "导出请求历史 CSV",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "pending | done | all，默认 pending",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "permission | question | plan",
+                        "name": "kind",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "工具名精确匹配",
+                        "name": "tool_name",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "上报 API Token 的 ID",
+                        "name": "token_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "会话行 ID",
+                        "name": "session_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "created_at 下界（RFC3339，含）",
+                        "name": "from",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "created_at 上界（RFC3339，含）",
+                        "name": "to",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "true 时只取 risk_flags 非空的行",
+                        "name": "risk",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "web | api | system",
+                        "name": "decision_via",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "summary 子串（≤200 字）",
+                        "name": "q",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "CSV 文本（attachment 下载）",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "400": {
+                        "description": "validation_failed：筛选参数不合法",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/requests/stats": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "当前用户时间范围内的请求统计：总数、pending/已决策数、按状态/\n决策类型/决策来源的构成、平均与中位等待时长（created→decided_at，\n未决策不计）、超时率（expired/denied_timeout 占比）、本地先处理率\n（client_gone 占比）、高风险占比、按接入/项目/工具的分布；\nturn_count 是时间范围内 Stop 入口事件数的近似轮次\n（turn_count_approx 恒为 true：一轮结束对应一次 Stop，\n但压缩继续、异常中断会偏离；入口记录超保留期整行删除，不计入）。\nfrom/to 缺省近 7 天；from 不早于 to 回 400。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "请求与决策"
+                ],
+                "summary": "请求统计",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "范围起点（RFC3339），缺省 now-7d",
+                        "name": "from",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "范围终点（RFC3339），缺省 now",
+                        "name": "to",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "{total, pending, decided, by_status, ...}",
+                        "schema": {
+                            "$ref": "#/definitions/http.RequestStatsDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "validation_failed：时间范围不合法",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "unauthorized",
                         "schema": {
                             "$ref": "#/definitions/httpx.Envelope"
                         }
@@ -2363,7 +2573,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "返回 hook 配置模板与说明（api.md 第 4、6 节）。指定 token_id 时只包含该 Token 接入的事件——未接入的事件不会出现在模板里；值守开启时 Stop 的超时按 stop_hold_seconds 加 30 秒计算。未指定 token_id 时返回全部事件，并在 note 里说明如何按 Token 过滤。模板里的 Authorization 是占位符 Bearer __TOKEN__，由页面用创建时拿到的明文替换；服务端不保存明文，事后无法再生成带 Token 的配置。",
+                "description": "返回 hook 配置模板与说明（api.md 第 4、6 节）。指定 token_id 时核心事件只包含该 Token 接入的——未接入的核心事件不会出现在模板里；值守开启时 Stop 的超时按 stop_hold_seconds 加 30 秒计算。events 清单始终带出两个附加提醒事件（stop-failure、notification，非必需）：extras 里点名的才写进模板（stop-failure 超时 30 秒、notification 10 秒），它们只提醒、不能远程决策。未指定 token_id 时返回全部核心事件，并在 note 里说明如何按 Token 过滤。模板里的 Authorization 是占位符 Bearer __TOKEN__，由页面用创建时拿到的明文替换；服务端不保存明文，事后无法再生成带 Token 的配置。",
                 "produces": [
                     "application/json"
                 ],
@@ -2376,6 +2586,12 @@
                         "type": "string",
                         "description": "Token ID；给出时按该 Token 的事件接入策略过滤模板",
                         "name": "token_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "附加提醒事件的路径键，逗号分隔（stop-failure、notification）；点名的才写进模板",
+                        "name": "extras",
                         "in": "query"
                     }
                 ],
@@ -3176,26 +3392,12 @@
                 }
             }
         },
-        "http.RequestSessionDoc": {
+        "http.RequestHistoryItemDoc": {
             "type": "object",
             "properties": {
-                "cwd": {
-                    "type": "string"
+                "content_available": {
+                    "type": "boolean"
                 },
-                "id": {
-                    "type": "string"
-                },
-                "project_name": {
-                    "type": "string"
-                },
-                "state": {
-                    "type": "string"
-                }
-            }
-        },
-        "http.RequestSummaryDoc": {
-            "type": "object",
-            "properties": {
                 "created_at": {
                     "type": "string"
                 },
@@ -3228,6 +3430,124 @@
                 }
             }
         },
+        "http.RequestSessionDoc": {
+            "type": "object",
+            "properties": {
+                "cwd": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "project_name": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.RequestStatBucketDoc": {
+            "type": "object",
+            "properties": {
+                "count": {
+                    "type": "integer"
+                },
+                "key": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.RequestStatsDoc": {
+            "type": "object",
+            "properties": {
+                "avg_wait_seconds": {
+                    "description": "等待时长：created → decided_at，未决策不计。",
+                    "type": "number"
+                },
+                "by_decision_type": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                },
+                "by_decision_via": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                },
+                "by_project": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/http.RequestStatBucketDoc"
+                    }
+                },
+                "by_status": {
+                    "description": "ByStatus / ByDecisionType / ByDecisionVia 是封闭词汇到计数的映射。",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                },
+                "by_token": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/http.RequestStatBucketDoc"
+                    }
+                },
+                "by_tool": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/http.RequestStatBucketDoc"
+                    }
+                },
+                "decided": {
+                    "type": "integer"
+                },
+                "local_handled_count": {
+                    "type": "integer"
+                },
+                "local_handled_rate": {
+                    "type": "number"
+                },
+                "median_wait_seconds": {
+                    "type": "number"
+                },
+                "pending": {
+                    "type": "integer"
+                },
+                "risk_count": {
+                    "type": "integer"
+                },
+                "risk_rate": {
+                    "type": "number"
+                },
+                "timeout_count": {
+                    "description": "超时（expired/denied_timeout）与本地先处理（client_gone）的计数与\n占比；分母是 total。",
+                    "type": "integer"
+                },
+                "timeout_rate": {
+                    "type": "number"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "turn_count": {
+                    "description": "轮次是 Stop 入口事件数的近似值，恒带近似标注。",
+                    "type": "integer"
+                },
+                "turn_count_approx": {
+                    "type": "boolean"
+                },
+                "wait_samples": {
+                    "type": "integer"
+                }
+            }
+        },
         "http.RequestTokenDoc": {
             "type": "object",
             "properties": {
@@ -3239,13 +3559,13 @@
                 }
             }
         },
-        "http.RequestsListDoc": {
+        "http.RequestsHistoryListDoc": {
             "type": "object",
             "properties": {
                 "items": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/http.RequestSummaryDoc"
+                        "$ref": "#/definitions/http.RequestHistoryItemDoc"
                     }
                 }
             }
@@ -3825,6 +4145,9 @@
         "model.HookConfigInstructions": {
             "type": "object",
             "properties": {
+                "extras": {
+                    "type": "string"
+                },
                 "project": {
                     "type": "string"
                 },
