@@ -38,7 +38,7 @@ type noticeHandlers struct {
 // （已解密）随条目返回。
 //
 //	@Summary		提醒列表
-//	@Description	分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、created_at。body 是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）。
+//	@Description	分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、hold_ended_at、created_at。body 是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）；hold_ended_at 非空表示值守挂起已因超时结束（ADR-0007）。
 //	@Tags			通知
 //	@Produce		json
 //	@Security		BearerAuth
@@ -94,13 +94,14 @@ func (h *noticeHandlers) markRead(c *gin.Context) {
 // 正文，没有正文（到期清理置空）时是空串；session 摘要方便前端定位会话。
 func noticeItemView(n *model.Notice) gin.H {
 	return gin.H{
-		"id":         n.ID,
-		"kind":       n.Kind,
-		"title":      n.Title,
-		"body":       noticeBodyOf(n),
-		"read_at":    timeStrOf(n.ReadAt),
-		"created_at": n.CreatedAt.UTC().Format(time.RFC3339),
-		"session_id": n.ClaudeSessionID,
+		"id":            n.ID,
+		"kind":          n.Kind,
+		"title":         n.Title,
+		"body":          noticeBodyOf(n),
+		"read_at":       timeStrOf(n.ReadAt),
+		"hold_ended_at": timeStrOf(n.HoldEndedAt),
+		"created_at":    n.CreatedAt.UTC().Format(time.RFC3339),
+		"session_id":    n.ClaudeSessionID,
 	}
 }
 

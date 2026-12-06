@@ -16,20 +16,29 @@ import (
 	"git.podcode.net/podcode/hermes/pkg/config"
 	"git.podcode.net/podcode/hermes/pkg/crypto"
 	"git.podcode.net/podcode/hermes/pkg/database"
+	"git.podcode.net/podcode/hermes/pkg/mail"
 	"git.podcode.net/podcode/hermes/pkg/migrate"
 	"git.podcode.net/podcode/hermes/pkg/realtime"
 	repository "git.podcode.net/podcode/hermes/repository"
 	"git.podcode.net/podcode/hermes/repository/codec"
 	instructionrepo "git.podcode.net/podcode/hermes/repository/instruction"
 	noticerepo "git.podcode.net/podcode/hermes/repository/notice"
+	outboxrepo "git.podcode.net/podcode/hermes/repository/outbox"
 	sessionrepo "git.podcode.net/podcode/hermes/repository/session"
 	userrepo "git.podcode.net/podcode/hermes/repository/user"
 	userfeedrepo "git.podcode.net/podcode/hermes/repository/userfeed"
 	servicesinstructions "git.podcode.net/podcode/hermes/services/instructions"
 	servicesnotices "git.podcode.net/podcode/hermes/services/notices"
+	servicesnotify "git.podcode.net/podcode/hermes/services/notify"
 	servicesturns "git.podcode.net/podcode/hermes/services/turns"
 	servicesuserfeed "git.podcode.net/podcode/hermes/services/userfeed"
 )
+
+// okMail 是记录型邮件渠道：入队时渠道必须是“已配置”的，发送不在本包
+// 用例的断言范围。
+type okMail struct{}
+
+func (okMail) Send(context.Context, mail.Message) error { return nil }
 
 // harness 是 turns 用例的宿主：真实仓储 + 假时钟 + 一条播种的用户。
 type harness struct {
@@ -39,14 +48,15 @@ type harness struct {
 	Sessions     *sessionrepo.Store
 	Instructions *servicesinstructions.Service
 	Notices      *servicesnotices.Service
+	Notify       *servicesnotify.Service
 	Bus          *realtime.Bus
 	Feed         *servicesuserfeed.Service
 	UserID       string
 }
 
-// testHooks 是部署默认值：presence 300、followup 60（与 §6 一致）。
+// testHooks 是部署默认值：通知宽限 15 秒（与 §6 一致）。
 func testHooks() config.HooksConfig {
-	return config.HooksConfig{PresenceSeconds: 300, FollowupSeconds: 60}
+	return config.HooksConfig{GraceSeconds: 15}
 }
 
 func newTestCodec(t *testing.T) *codec.Codec {
@@ -92,8 +102,8 @@ func startWith(t *testing.T, mutate func(cfg *servicesturns.Config, h *harness))
 		CreatedAt: now, UpdatedAt: now,
 	}))
 	require.NoError(t, users.CreateSettings(context.Background(), &model.UserSettings{
-		UserID: userID, GraceSeconds: 15, WaitSeconds: 300,
-		PresenceSeconds: 300, FollowupSeconds: 60,
+		UserID: userID, NotifyEmail: true, NotifyHourlyCap: 30,
+		GraceSeconds: 15, WaitSeconds: 300,
 		DenyMessage: "", InstructionTTLHours: 72, Locale: "zh-CN",
 		UpdatedAt: now, CreatedAt: now,
 	}))
@@ -112,8 +122,15 @@ func startWith(t *testing.T, mutate func(cfg *servicesturns.Config, h *harness))
 		Sessions: h.Sessions, Feed: h.Feed, Bus: bus})
 	noticeStore, err := noticerepo.NewStore(db, newTestCodec(t))
 	require.NoError(t, err)
+	// 通知域接上真实出站表：值守 Stop 的 not_before 与取消要能落到行上。
+	notifySvc := servicesnotify.New(servicesnotify.Config{
+		Clock: fake, Outbox: outboxrepo.NewStore(db), Settings: users,
+		Mail: okMail{}, Log: nil,
+	})
+	h.Notify = notifySvc
 	h.Notices = servicesnotices.New(servicesnotices.Config{
-		Clock: fake, Tx: tx, Store: noticeStore, Feed: h.Feed, Bus: bus})
+		Clock: fake, Tx: tx, Store: noticeStore, Feed: h.Feed, Bus: bus,
+		Notifications: notifySvc})
 	cfg := servicesturns.Config{
 		Clock:        fake,
 		Sessions:     h.Sessions,

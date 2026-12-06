@@ -78,10 +78,10 @@ const pushOn = computed(() => settings.value?.notify_push ?? false)
 // —— 等待参数（api.md 第 10 节 PATCH /settings 的数值字段）：输入即存，
 // 空值跳过（null 表示“未改动”，不是“清零”）——
 const numberFields = [
-  { key: 'grace_seconds', min: 0, max: 120, labelKey: 'settings.graceSeconds' },
-  { key: 'wait_seconds', min: 10, max: 540, labelKey: 'settings.waitSeconds' },
-  { key: 'presence_seconds', min: 0, max: 3600, labelKey: 'settings.presenceSeconds' },
-  { key: 'followup_seconds', min: 0, max: 300, labelKey: 'settings.followupSeconds' },
+  { key: 'grace_seconds', min: 0, max: 120, labelKey: 'settings.graceSeconds', unitKey: 'settings.unitSeconds' },
+  { key: 'wait_seconds', min: 10, max: 540, labelKey: 'settings.waitSeconds', unitKey: 'settings.unitSeconds' },
+  { key: 'followup_seconds', min: 0, max: 300, labelKey: 'settings.followupSeconds', unitKey: 'settings.unitSeconds' },
+  { key: 'notify_hourly_cap', min: 10, max: 200, labelKey: 'settings.notifyHourlyCap', unitKey: 'settings.unitPerHour' },
 ] as const
 
 const numberValues = ref<Record<string, string>>({})
@@ -280,13 +280,13 @@ async function signOut(): Promise<void> {
             type="digit"
             inputmode="numeric"
             :model-value="numberValues[f.key]"
-            :placeholder="t('settings.seconds')"
+            :placeholder="t(f.unitKey)"
             :data-testid="`settings-${f.key}`"
             @update:model-value="(v: string) => (numberValues[f.key] = v)"
             @blur="saveNumberField(f.key, f.min, f.max)"
           >
             <template #extra>
-              <span class="settings-page__unit">{{ t('settings.unitSeconds') }}</span>
+              <span class="settings-page__unit">{{ t(f.unitKey) }}</span>
             </template>
           </van-field>
         </van-cell-group>

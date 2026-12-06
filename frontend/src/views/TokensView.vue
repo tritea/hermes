@@ -2,33 +2,74 @@
 // Token 列表（api.md 第 6 节 GET /tokens）：没有明文，只有名称、标识、
 // 时间与吊销状态；吊销带确认。行首是名称首字的圆角方块头像。
 import { onMounted, ref } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { showToast, showConfirmDialog, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { listTokens, revokeToken } from '@/api/endpoints'
-import type { TokenItem } from '@/api/schema'
+import { revokeToken } from '@/api/endpoints'
+import { defaultTokenPolicy, tokenPolicyOf } from '@/api/schema'
+import type { TokenItem, TokenPolicy } from '@/api/schema'
+import { useTokensStore } from '@/stores/tokens'
 import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
+import TokenPolicyForm from '@/components/TokenPolicyForm.vue'
 
 const { t } = useI18n({ useScope: 'global' })
-
-const items = ref<TokenItem[]>([])
-const loading = ref(false)
-const loaded = ref(false)
+const tokens = useTokensStore()
+const { items, loading, loaded } = storeToRefs(tokens)
 
 onMounted(() => {
   refresh().catch(() => undefined)
 })
 
-async function refresh(): Promise<void> {
-  loading.value = true
+async function refresh(force = true): Promise<void> {
   try {
-    items.value = await listTokens()
-    loaded.value = true
+    await tokens.load(force)
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
+  }
+}
+
+// —— 列表内值守开关：本地先行，失败回滚（store 负责）并由这里提示 ——
+async function toggleWatch(item: TokenItem, value: boolean | number | string): Promise<void> {
+  try {
+    await tokens.setWatchMode(item.id, value === true)
+    // 面板开着时同步副本，避免随后保存把开关改回旧值。
+    if (expandedId.value === item.id) draft.value = { ...draft.value, watch_mode: value === true }
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('tokens.watchFailed'))
+  }
+}
+
+// —— 内联策略编辑面板：每次打开都取当前行的副本，取消不写回 ——
+const expandedId = ref<string | null>(null)
+const draft = ref<TokenPolicy>(defaultTokenPolicy())
+const saving = ref(false)
+
+function togglePolicy(item: TokenItem): void {
+  if (expandedId.value === item.id) {
+    closePolicy()
+    return
+  }
+  expandedId.value = item.id
+  draft.value = tokenPolicyOf(item)
+}
+
+function closePolicy(): void {
+  expandedId.value = null
+}
+
+async function savePolicy(item: TokenItem): Promise<void> {
+  if (saving.value) return
+  saving.value = true
+  try {
+    await tokens.patchPolicy(item.id, draft.value)
+    showSuccessToast(t('tokens.policySaved'))
+    closePolicy()
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('tokens.policySaveFailed'))
   } finally {
-    loading.value = false
+    saving.value = false
   }
 }
 
@@ -51,6 +92,7 @@ async function revoke(item: TokenItem): Promise<void> {
   try {
     await revokeToken(item.id)
     showSuccessToast(t('tokens.revoke'))
+    if (expandedId.value === item.id) closePolicy()
     await refresh()
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('tokens.revokeFailed'))
@@ -79,30 +121,55 @@ async function revoke(item: TokenItem): Promise<void> {
     <van-empty v-else-if="loaded && items.length === 0" data-testid="tokens-empty" :description="t('tokens.listEmpty')" />
     <div v-else class="tokens-page__list" data-testid="tokens-list">
       <div v-for="item in items" :key="item.id" class="token-row card" :class="{ 'token-row--revoked': item.revoked_at !== null }">
-        <span class="token-row__avatar" aria-hidden="true">{{ initialOf(item.name) }}</span>
-        <div class="token-row__main">
-          <div class="token-row__name-row">
-            <span class="token-row__name">{{ item.name }}</span>
-            <span v-if="item.revoked_at !== null" class="token-row__tag">{{ t('tokens.revoked') }}</span>
+        <div class="token-row__head">
+          <span class="token-row__avatar" aria-hidden="true">{{ initialOf(item.name) }}</span>
+          <div class="token-row__main">
+            <div class="token-row__name-row">
+              <span class="token-row__name">{{ item.name }}</span>
+              <span v-if="item.revoked_at !== null" class="token-row__tag">{{ t('tokens.revoked') }}</span>
+              <span v-else-if="item.watch_mode" class="token-row__chip" data-testid="token-watch-chip">{{ t('tokens.watchOn') }}</span>
+            </div>
+            <span class="token-row__meta tabular">
+              {{ t('tokens.createdAt') }} {{ formatDate(item.created_at) }} ·
+              {{ item.last_used_at === null ? t('tokens.neverUsed') : `${t('tokens.lastUsedAt')} ${formatDate(item.last_used_at)}` }}
+            </span>
+            <span class="token-row__meta token-row__meta--mono">{{ item.public_id }}</span>
           </div>
-          <span class="token-row__meta tabular">
-            {{ t('tokens.createdAt') }} {{ formatDate(item.created_at) }} ·
-            {{ item.last_used_at === null ? t('tokens.neverUsed') : `${t('tokens.lastUsedAt')} ${formatDate(item.last_used_at)}` }}
-          </span>
-          <span class="token-row__meta token-row__meta--mono">{{ item.public_id }}</span>
+          <div v-if="item.revoked_at === null" class="token-row__side">
+            <van-switch
+              size="20"
+              :model-value="item.watch_mode"
+              :aria-label="t('tokens.watchMode')"
+              :data-testid="`watch-${item.public_id}`"
+              @update:model-value="(value: boolean | number | string) => toggleWatch(item, value)"
+            />
+            <div class="token-row__buttons">
+              <van-button size="small" plain round :data-testid="`policy-${item.public_id}`" @click="togglePolicy(item)">
+                {{ t('tokens.policy') }}
+              </van-button>
+              <van-button
+                size="small"
+                plain
+                round
+                type="danger"
+                :data-testid="`revoke-${item.public_id}`"
+                @click="revoke(item)"
+              >
+                {{ t('tokens.revoke') }}
+              </van-button>
+            </div>
+          </div>
         </div>
-        <van-button
-          v-if="item.revoked_at === null"
-          size="small"
-          plain
-          round
-          type="danger"
-          class="token-row__revoke"
-          :data-testid="`revoke-${item.public_id}`"
-          @click="revoke(item)"
-        >
-          {{ t('tokens.revoke') }}
-        </van-button>
+
+        <div v-if="expandedId === item.id" class="token-row__panel">
+          <TokenPolicyForm v-model="draft" :busy="saving" />
+          <div class="token-row__panel-actions">
+            <van-button size="small" plain round @click="closePolicy">{{ t('tokens.policyCancel') }}</van-button>
+            <van-button size="small" type="primary" round :loading="saving" data-testid="policy-save" @click="savePolicy(item)">
+              {{ t('tokens.policySave') }}
+            </van-button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -139,13 +206,16 @@ async function revoke(item: TokenItem): Promise<void> {
 }
 
 .token-row {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
   padding: var(--sp-3) var(--sp-4);
 
   &--revoked {
     opacity: 0.62;
+  }
+
+  &__head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
   }
 
   &__avatar {
@@ -193,6 +263,16 @@ async function revoke(item: TokenItem): Promise<void> {
     padding: 1px 7px;
   }
 
+  &__chip {
+    flex-shrink: 0;
+    font-size: var(--fs-11);
+    font-weight: 600;
+    color: var(--accent-strong);
+    background: var(--accent-tint);
+    border-radius: 6px;
+    padding: 1px 7px;
+  }
+
   &__meta {
     display: block;
     font-size: var(--fs-12);
@@ -206,9 +286,35 @@ async function revoke(item: TokenItem): Promise<void> {
     }
   }
 
-  &__revoke {
-    // 行内常驻按钮：电脑上没有滑动手势，吊销入口必须一眼可见。
+  &__side {
     flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--sp-2);
+  }
+
+  &__buttons {
+    display: flex;
+    gap: 6px;
+
+    // 行内常驻按钮：电脑上没有滑动手势，策略与吊销入口必须一眼可见。
+    :deep(.van-button) {
+      padding: 0 10px;
+    }
+  }
+
+  &__panel {
+    margin-top: var(--sp-3);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--border);
+  }
+
+  &__panel-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    margin-top: var(--sp-3);
   }
 }
 </style>

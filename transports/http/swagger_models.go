@@ -256,24 +256,26 @@ type NoticesListDoc struct {
 // NoticeItemDoc 是提醒列表条目（api.md 第 7 节）：body 是解密后的正文，
 // 到期清理置空后是空串。session 只带会话 ID。
 type NoticeItemDoc struct {
-	ID        string  `json:"id"`
-	Kind      string  `json:"kind" example:"turn_finished" enums:"turn_finished"`
-	Title     string  `json:"title" example:"hermes"`
-	Body      string  `json:"body"`
-	ReadAt    *string `json:"read_at"`
-	CreatedAt string  `json:"created_at"`
-	SessionID string  `json:"session_id"`
+	ID          string  `json:"id"`
+	Kind        string  `json:"kind" example:"turn_finished" enums:"turn_finished"`
+	Title       string  `json:"title" example:"hermes"`
+	Body        string  `json:"body"`
+	ReadAt      *string `json:"read_at"`
+	HoldEndedAt *string `json:"hold_ended_at"`
+	CreatedAt   string  `json:"created_at"`
+	SessionID   string  `json:"session_id"`
 }
 
 // NoticeSummaryDoc 是提醒的摘要视图（api.md 第 9 节 notice.created 的
 // payload：不含正文）。事件载荷由 model.NoticeSummaryOf 拼，形态一致。
 type NoticeSummaryDoc struct {
-	ID        string  `json:"id"`
-	SessionID string  `json:"session_id"`
-	Kind      string  `json:"kind" example:"turn_finished" enums:"turn_finished"`
-	Title     string  `json:"title"`
-	ReadAt    *string `json:"read_at"`
-	CreatedAt string  `json:"created_at"`
+	ID          string  `json:"id"`
+	SessionID   string  `json:"session_id"`
+	Kind        string  `json:"kind" example:"turn_finished" enums:"turn_finished"`
+	Title       string  `json:"title"`
+	ReadAt      *string `json:"read_at"`
+	HoldEndedAt *string `json:"hold_ended_at"`
+	CreatedAt   string  `json:"created_at"`
 }
 
 // PatchSettingsRequest 是部分更新设置的请求体（api.md 第 10 节）：

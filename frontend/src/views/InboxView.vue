@@ -4,35 +4,50 @@
 // 是否从未建过 Token，用于空态引导）；后续由长轮询事件增量维护
 //（realtime wiring → requests/notices store）。点开提醒即标记已读。
 import { computed, onMounted, ref } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
-import { showToast } from 'vant'
+import { showToast, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { listTokens } from '@/api/endpoints'
-import type { TokenItem } from '@/api/schema'
 import RequestCard from '@/components/RequestCard.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { useRequestsStore } from '@/stores/requests'
 import { useNoticesStore } from '@/stores/notices'
+import { useTokensStore } from '@/stores/tokens'
 
 const { t } = useI18n({ useScope: 'global' })
 const requests = useRequestsStore()
 const notices = useNoticesStore()
+const tokens = useTokensStore()
+const { loaded: tokensLoaded } = storeToRefs(tokens)
 
 const loadFailed = ref(false)
-// hasTokenEver：账号是否至少建过一条 Token（吊销过的也算）。
-const tokenCount = ref<number | null>(null)
+// hasTokenEver：账号是否至少建过一条 Token（吊销过的也算）；列表未
+// 拉到时为 null，不显示引导也不报错。
+const tokenCount = computed<number | null>(() => (tokensLoaded.value ? tokens.items.length : null))
 
 onMounted(() => {
   refresh().catch(() => undefined)
   notices.load().catch(() => undefined)
-  listTokens()
-    .then((items: TokenItem[]) => {
-      tokenCount.value = items.length
-    })
-    .catch(() => {
-      tokenCount.value = null // 拉不到就不引导，不报错
-    })
+  tokens.load(true).catch(() => undefined)
 })
+
+// —— 值守中的 Token 提示条（ADR-0007）：只列有效且开着值守的 Token ——
+const watchTokens = computed(() => tokens.watchTokens)
+const watchNames = computed(() => watchTokens.value.map((it) => it.name).join(t('inbox.watchNamesSeparator')))
+const watchBusy = ref(false)
+
+async function disableAllWatch(): Promise<void> {
+  if (watchBusy.value) return
+  watchBusy.value = true
+  try {
+    await tokens.disableAllWatch()
+    showSuccessToast(t('inbox.watchDisabledAll'))
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('inbox.watchDisableFailed'))
+  } finally {
+    watchBusy.value = false
+  }
+}
 
 async function refresh(): Promise<void> {
   loadFailed.value = false
@@ -74,6 +89,23 @@ function readNotice(id: string): void {
         {{ t('inbox.pendingCount', { count: pendingItems.length }) }}
       </p>
     </header>
+
+    <div v-if="watchTokens.length > 0" class="inbox-page__section">
+      <div class="inbox-watch card" data-testid="inbox-watch-banner">
+        <van-icon name="warning-o" class="inbox-watch__icon" />
+        <span class="inbox-watch__text" data-testid="inbox-watch-names">{{ t('inbox.watchBanner', { names: watchNames }) }}</span>
+        <van-button
+          size="small"
+          plain
+          round
+          :loading="watchBusy"
+          data-testid="inbox-watch-disable-all"
+          @click="disableAllWatch"
+        >
+          {{ t('inbox.watchDisableAll') }}
+        </van-button>
+      </div>
+    </div>
 
     <div class="inbox-page__section">
       <h2 class="section-title">{{ t('inbox.pending') }}</h2>
@@ -127,6 +159,9 @@ function readNotice(id: string): void {
           <span class="inbox-notice__dot" />
           <span class="inbox-notice__main">
             <span class="inbox-notice__title">{{ noticeTitle(item.title) }}</span>
+            <span v-if="item.holdEndedAt" class="inbox-notice__tag" data-testid="inbox-notice-hold-ended">
+              {{ t('inbox.holdEnded') }}
+            </span>
             <span class="inbox-notice__body">{{ item.body }}</span>
           </span>
           <van-icon name="arrow" class="inbox-notice__chev" />
@@ -274,6 +309,35 @@ function readNotice(id: string): void {
   }
 }
 
+.inbox-watch {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 10px var(--sp-4);
+  border-color: var(--accent-tint-strong);
+  background: var(--accent-tint);
+
+  &__icon {
+    flex-shrink: 0;
+    color: var(--accent-strong);
+    font-size: 16px;
+  }
+
+  &__text {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-13);
+    font-weight: 500;
+    color: var(--accent-strong);
+    line-height: 1.45;
+    word-break: break-word;
+  }
+
+  :deep(.van-button) {
+    flex-shrink: 0;
+  }
+}
+
 .inbox-onboard {
   margin-top: var(--sp-4);
   padding: var(--sp-4);
@@ -355,6 +419,17 @@ function readNotice(id: string): void {
 
   &--unread &__title {
     font-weight: 600;
+  }
+
+  &__tag {
+    display: inline-block;
+    margin-top: 3px;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: var(--surface-2);
+    color: var(--ink-4);
+    font-size: var(--fs-11);
+    line-height: 18px;
   }
 
   &__body {

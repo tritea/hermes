@@ -38,6 +38,7 @@ type OutboxStore interface {
 	NextDueAt(ctx context.Context, now time.Time) (*time.Time, error)
 	MarkSent(ctx context.Context, id string, at time.Time) (bool, error)
 	MarkCancelled(ctx context.Context, id, reason string) (bool, error)
+	CancelPendingByRef(ctx context.Context, userID, refType, refID, reason string) (int64, error)
 	MarkSendFailed(ctx context.Context, id, errMsg string, maxAttempts int, retryAt time.Time) error
 	CountSentSince(ctx context.Context, userID, channel string, since time.Time) (int64, error)
 }
@@ -232,6 +233,20 @@ func (s *Service) EnqueueRequestNotification(ctx context.Context, userID, reques
 // EnqueueNoticeNotification 入队一条提醒的通知：提醒不需要等待，
 // not_before 就是现在。
 func (s *Service) EnqueueNoticeNotification(ctx context.Context, userID, noticeID string) error {
+	return s.EnqueueNoticeNotificationAt(ctx, userID, noticeID, s.clock.Now())
+}
+
+// EnqueueNoticeNotificationAt 按给定时刻入队一条提醒的通知（票 02）：
+// 值守模式下 not_before 是宽限结束或挂起结束（取较早者），指令续做时
+// 还没发出的行会被取消。
+func (s *Service) EnqueueNoticeNotificationAt(ctx context.Context, userID, noticeID string, notBefore time.Time) error {
 	return s.enqueueForRef(ctx, userID, model.OutboxKindNoticeFinished,
-		model.OutboxRefTypeNotice, noticeID, s.clock.Now())
+		model.OutboxRefTypeNotice, noticeID, notBefore)
+}
+
+// CancelNoticeNotification 取消一条提醒还没发出的通知（票 02）：指令
+// 续做或对端断开时调用。已发出的行不受影响（仓储的取消带 pending 守卫）。
+func (s *Service) CancelNoticeNotification(ctx context.Context, userID, noticeID, reason string) error {
+	_, err := s.outbox.CancelPendingByRef(ctx, userID, model.OutboxRefTypeNotice, noticeID, reason)
+	return err
 }

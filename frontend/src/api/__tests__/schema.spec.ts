@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   issuedLoginSchema,
+  noticeItemSchema,
   noticePayloadSchema,
   planContentSchema,
   questionContentSchema,
@@ -109,7 +110,7 @@ describe('issuedLoginSchema', () => {
     notify_push: false,
     grace_seconds: 15,
     wait_seconds: 300,
-    presence_seconds: 300,
+    notify_hourly_cap: 30,
     followup_seconds: 60,
     deny_on_timeout: false,
     deny_message: '',
@@ -136,12 +137,49 @@ describe('issuedLoginSchema', () => {
 })
 
 describe('tokenItemSchema', () => {
-  it('last_used_at / revoked_at 可空', () => {
+  const policy = {
+    watch_mode: true,
+    event_policy: {
+      'permission-request': true,
+      stop: false,
+      'user-prompt-submit': true,
+      'session-end': false,
+    },
+    stop_hold_seconds: 120,
+  }
+
+  it('解析值守策略；last_used_at / revoked_at 可空', () => {
     const parsed = tokenItemSchema.parse({
       id: 't1', name: 'n', public_id: 'pub12', created_at: '2026-01-01T00:00:00Z',
-      last_used_at: null, revoked_at: null,
+      last_used_at: null, revoked_at: null, ...policy,
     })
     expect(parsed.last_used_at).toBeNull()
+    expect(parsed.watch_mode).toBe(true)
+    expect(parsed.event_policy.stop).toBe(false)
+    expect(parsed.stop_hold_seconds).toBe(120)
+  })
+
+  it('event_policy 缺任一事件键失败（服务端总是补齐四个键）', () => {
+    const broken = {
+      id: 't1', name: 'n', public_id: 'pub12', created_at: '2026-01-01T00:00:00Z',
+      last_used_at: null, revoked_at: null, watch_mode: false, stop_hold_seconds: 60,
+      event_policy: { 'permission-request': true, stop: true, 'user-prompt-submit': true },
+    }
+    expect(tokenItemSchema.safeParse(broken).success).toBe(false)
+  })
+})
+
+describe('noticeItemSchema', () => {
+  const base = {
+    id: 'n1', kind: 'turn_finished', title: '一轮结束', body: '最后回复',
+    read_at: null, created_at: '2026-01-01T00:00:00Z', session_id: 's-1',
+  }
+
+  it('hold_ended_at 接受时间戳、null 与缺键', () => {
+    expect(noticeItemSchema.parse({ ...base, hold_ended_at: '2026-01-01T00:01:00Z' }).hold_ended_at)
+      .toBe('2026-01-01T00:01:00Z')
+    expect(noticeItemSchema.parse({ ...base, hold_ended_at: null }).hold_ended_at).toBeNull()
+    expect(noticeItemSchema.parse(base).hold_ended_at).toBeUndefined()
   })
 })
 

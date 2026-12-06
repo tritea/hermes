@@ -91,3 +91,28 @@ func TestUp00004_AddsPolicyColumnsToExistingRows(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT notify_hourly_cap FROM user_settings WHERE user_id = 'u1'`).Scan(&cap))
 	assert.Equal(t, 30, cap, "旧设置行节流上限默认 30")
 }
+
+// TestUp00005_AddsNoticeHoldEndedAt 迁移往返：版本 1 之后执行版本 5，
+// notices 表补上 hold_ended_at（值守挂起到点，ADR-0007、票 02）。
+func TestUp00005_AddsNoticeHoldEndedAt(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "mig5.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	require.NoError(t, SetDialect(goose.DialectSQLite3))
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00001(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00005(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	var name string
+	require.NoError(t, db.QueryRow(
+		`SELECT name FROM pragma_table_info('notices') WHERE name = 'hold_ended_at'`).Scan(&name))
+	assert.Equal(t, "hold_ended_at", name)
+}

@@ -13,30 +13,30 @@ import (
 	servicesturns "git.podcode.net/podcode/hermes/services/turns"
 )
 
-// awaySession 登记一个不在电脑前的会话（10 分钟前提交过提示词）。
-func awaySession(t *testing.T, h *harness, key string) model.ClaudeSession {
+// registerSession 登记一个会话（presence 已废除，最近本地提交时间不再
+// 参与 Stop 判定；传 nil 即可）。
+func registerSession(t *testing.T, h *harness, key string) model.ClaudeSession {
 	t.Helper()
-	at := h.Clock.Now().Add(-600 * time.Second)
-	return h.register(t, key, &at)
+	return h.register(t, key, nil)
 }
 
-// TestFollowupWindowInstructionArrives 窗口内提交指令：Stop 回应 block
-// 加固定说明加正文，指令 claimed via=followup、关窗、会话回 running；
-// 续做后的那次结束（stop_hook_active 为真）不再开窗口（验收清单第 2、3 条）。
-func TestFollowupWindowInstructionArrives(t *testing.T) {
+// TestWatchHoldInstructionArrives 挂起期间提交指令：Stop 回应 block 加固定
+// 说明加正文，指令 claimed via=followup、关窗、会话回 running，待发通知
+// 取消，提醒不标“等待已结束”。
+func TestWatchHoldInstructionArrives(t *testing.T) {
 	h := start(t)
-	sess := awaySession(t, h, "sess-win")
+	sess := registerSession(t, h, "sess-win")
 	in := h.stopInput(sess, nil)
 	done := h.stopAsync(in)
 
-	// 窗口开出来后，用户从另一个入口提交指令（Create 的正常业务路径）。
+	// 挂起开出来后，用户从另一个入口提交指令（Create 的正常业务路径）。
 	require.Eventually(t, func() bool {
 		return h.sessionRow(t, sess.ID).FollowupUntil != nil
-	}, 2*time.Second, 5*time.Millisecond, "追问窗口必须先开启")
+	}, 2*time.Second, 5*time.Millisecond, "值守挂起必须先开启")
 	inst := h.enqueue(t, sess.ID, "把测试补完再停")
 
 	res, ok := <-done
-	require.True(t, ok, "窗口内到达的指令必须唤醒挂起的调用")
+	require.True(t, ok, "挂起期间到达的指令必须唤醒调用")
 	assert.Equal(t, model.HookResponseBlock, res.Response.Kind)
 	encoded, err := model.EncodeHookResponse(res.Response)
 	require.NoError(t, err)
@@ -50,12 +50,20 @@ func TestFollowupWindowInstructionArrives(t *testing.T) {
 	assert.Equal(t, model.InstructionDeliveredViaFollowup, got.DeliveredVia)
 	assert.Equal(t, in.HookEventID, got.DeliveredEventID, "delivered_event_id 记这次入口记录")
 
-	// 关窗、会话回 running。
+	// 关窗、会话回 running；提醒不标等待已结束。
 	row := h.sessionRow(t, sess.ID)
 	assert.Equal(t, model.ClaudeSessionStateRunning, row.State)
 	assert.Nil(t, row.FollowupUntil, "指令到达即关窗")
+	assert.Nil(t, h.noticeRow(t).HoldEndedAt, "指令续做时不标等待已结束")
 
-	// 续做后的结束：不再开窗口、不发提醒；队列空回空回应。
+	// 待发通知已取消。
+	rows := h.outboxRows(t)
+	require.NotEmpty(t, rows)
+	for _, r := range rows {
+		assert.Equal(t, model.OutboxStatusCancelled, r.Status, "指令续做时取消待发通知")
+	}
+
+	// 续做后的结束：不再挂起、不发提醒；队列空回空回应。
 	h.Clock.Advance(time.Minute)
 	next := h.stopInput(sess, func(p *model.StopPayload) { p.StopHookActive = true })
 	nextRes := h.stop(t, next)
@@ -63,18 +71,18 @@ func TestFollowupWindowInstructionArrives(t *testing.T) {
 	assert.Equal(t, model.HookOutcomePassed, nextRes.Outcome)
 	row = h.sessionRow(t, sess.ID)
 	assert.Equal(t, model.ClaudeSessionStateIdle, row.State)
-	assert.Nil(t, row.FollowupUntil, "续做后的结束不再开窗口")
+	assert.Nil(t, row.FollowupUntil, "续做后的结束不再挂起")
 	var notices int64
 	require.NoError(t, h.DB.Model(&model.Notice{}).Count(&notices).Error)
 	assert.Equal(t, int64(1), notices, "不发第二条提醒")
 }
 
-// TestFollowupWindowWrongSessionWakeup 别的会话的指令到达（误唤醒）：
-// 继续等，窗口到点回空回应。
-func TestFollowupWindowWrongSessionWakeup(t *testing.T) {
+// TestWatchHoldWrongSessionWakeup 别的会话的指令到达（误唤醒）：
+// 继续等，挂起到点回空回应并把提醒标为等待已结束。
+func TestWatchHoldWrongSessionWakeup(t *testing.T) {
 	h := start(t)
-	sess := awaySession(t, h, "sess-a")
-	other := awaySession(t, h, "sess-b")
+	sess := registerSession(t, h, "sess-a")
+	other := registerSession(t, h, "sess-b")
 	done := h.stopAsync(h.stopInput(sess, nil))
 	require.Eventually(t, func() bool {
 		return h.sessionRow(t, sess.ID).FollowupUntil != nil
@@ -85,13 +93,14 @@ func TestFollowupWindowWrongSessionWakeup(t *testing.T) {
 	res := drainHold(t, h, done)
 	assert.Equal(t, model.HookResponseEmpty, res.Response.Kind)
 	assert.Equal(t, 1, int(h.queuedCount(t, other.ID)), "别的会话的指令不受影响")
+	require.NotNil(t, h.noticeRow(t).HoldEndedAt, "挂起到点标等待已结束")
 }
 
-// TestFollowupWindowCtxCancel 对端断开（Claude Code 超时或退出）：窗口
-// 随之结束，回空回应，会话落回 idle，followup_until 清空。
-func TestFollowupWindowCtxCancel(t *testing.T) {
+// TestWatchHoldCtxCancel 对端断开（Claude Code 超时或退出）：挂起随之
+// 结束，回空回应，会话落回 idle，待发通知取消，提醒不标等待已结束。
+func TestWatchHoldCtxCancel(t *testing.T) {
 	h := start(t)
-	sess := awaySession(t, h, "sess-cancel")
+	sess := registerSession(t, h, "sess-cancel")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan servicesturns.StopResult, 1)
 	go func() {
@@ -113,32 +122,62 @@ func TestFollowupWindowCtxCancel(t *testing.T) {
 	row := h.sessionRow(t, sess.ID)
 	assert.Equal(t, model.ClaudeSessionStateIdle, row.State)
 	assert.Nil(t, row.FollowupUntil)
+	assert.Nil(t, h.noticeRow(t).HoldEndedAt, "断开收尾不标等待已结束")
+	for _, r := range h.outboxRows(t) {
+		assert.Equal(t, model.OutboxStatusCancelled, r.Status, "断开时取消待发通知")
+	}
 }
 
-// TestFollowupZeroSeconds 用户把 followup_seconds 配成 0：创建提醒但不
-// 挂起，直接放行（§6 取值范围 0 到 300 的边界）。
-func TestFollowupZeroSeconds(t *testing.T) {
+// TestWatchHoldUsesTokenPolicy 挂起时长来自 Token 策略，不再读用户的
+// followup_seconds：把用户设置里的旧列改成 0 也照样挂起 15 秒。
+func TestWatchHoldUsesTokenPolicy(t *testing.T) {
 	h := startWith(t, func(cfg *servicesturns.Config, h *harness) {
 		require.NoError(t, h.DB.Model(&model.UserSettings{}).
 			Where("user_id = ?", h.UserID).
 			Update("followup_seconds", 0).Error)
 	})
-	sess := awaySession(t, h, "sess-zero")
-	res := h.stop(t, h.stopInput(sess, nil))
-	assert.Equal(t, model.HookResponseEmpty, res.Response.Kind)
-	assert.Equal(t, model.HookOutcomePassed, res.Outcome)
-	notice := h.noticeRow(t)
-	assert.Equal(t, "第一轮完成", string(notice.Body), "提醒仍然创建")
-	row := h.sessionRow(t, sess.ID)
-	assert.Equal(t, model.ClaudeSessionStateIdle, row.State)
-	assert.Nil(t, row.FollowupUntil, "零窗口不开窗")
+	sess := registerSession(t, h, "sess-policy")
+	in := h.stopInput(sess, nil)
+	in.Policy.StopHoldSeconds = 15
+	base := h.Clock.Now()
+
+	done := h.stopAsync(in)
+	require.Eventually(t, func() bool {
+		return h.sessionRow(t, sess.ID).FollowupUntil != nil
+	}, 2*time.Second, 5*time.Millisecond)
+	open := h.sessionRow(t, sess.ID)
+	require.NotNil(t, open.FollowupUntil)
+	assert.True(t, open.FollowupUntil.Equal(base.Add(15*time.Second)),
+		"挂起时长取 Token 策略的 15 秒，不取 followup_seconds=0")
+	res := drainHold(t, h, done)
+	assert.Equal(t, model.HookOutcomeHeld, res.Outcome)
 }
 
-// TestTurnsNoticeCreatedOnBus 窗口分支产生提醒时 notice.created 上总线：
-// 先订阅再触发 Stop，事件先于窗口结束到达（验收清单第 1 条的事件一半）。
+// TestTurnsSettingsFallback 读不到用户设置按部署默认值兜底（宽限 15 秒）：
+// 设置读取器置空时不失败，照常挂起并发提醒。
+func TestTurnsSettingsFallback(t *testing.T) {
+	h := startWith(t, func(cfg *servicesturns.Config, h *harness) {
+		cfg.Settings = nil // turns 读不到设置；通知域仍读得到（不受影响）
+	})
+	sess := registerSession(t, h, "sess-fallback")
+	base := h.Clock.Now()
+	done := h.stopAsync(h.stopInput(sess, nil))
+	require.Eventually(t, func() bool {
+		return h.sessionRow(t, sess.ID).FollowupUntil != nil
+	}, 2*time.Second, 5*time.Millisecond, "读不到设置时按部署默认值照常挂起")
+	rows := h.outboxRows(t)
+	require.NotEmpty(t, rows)
+	assert.True(t, rows[0].NotBefore.Equal(base.Add(15*time.Second)),
+		"宽限按部署默认值 15 秒")
+	res := drainHold(t, h, done)
+	assert.Equal(t, model.HookOutcomeHeld, res.Outcome)
+}
+
+// TestTurnsNoticeCreatedOnBus 挂起分支产生提醒时 notice.created 上总线：
+// 先订阅再触发 Stop，事件先于挂起结束到达。
 func TestTurnsNoticeCreatedOnBus(t *testing.T) {
 	h := start(t)
-	sess := awaySession(t, h, "sess-bus")
+	sess := registerSession(t, h, "sess-bus")
 	sub := h.Bus.Subscribe(h.UserID)
 	defer sub.Close()
 
@@ -150,22 +189,6 @@ func TestTurnsNoticeCreatedOnBus(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("notice.created 必须发布到总线")
 	}
-	res := drainHold(t, h, done)
-	assert.Equal(t, model.HookOutcomeHeld, res.Outcome)
-}
-
-// TestTurnsSettingsFallback 读不到设置按部署默认值兜底（presence 300、
-// followup 60）：设置行为空时不失败、照常开窗。
-func TestTurnsSettingsFallback(t *testing.T) {
-	h := startWith(t, func(cfg *servicesturns.Config, h *harness) {
-		// 删掉设置行：GetSettingsByUserID 返回 ErrNotFound。
-		require.NoError(t, h.DB.Where("user_id = ?", h.UserID).Delete(&model.UserSettings{}).Error)
-	})
-	sess := awaySession(t, h, "sess-fallback")
-	done := h.stopAsync(h.stopInput(sess, nil))
-	require.Eventually(t, func() bool {
-		return h.sessionRow(t, sess.ID).FollowupUntil != nil
-	}, 2*time.Second, 5*time.Millisecond, "读不到设置时按部署默认值照常开窗")
 	res := drainHold(t, h, done)
 	assert.Equal(t, model.HookOutcomeHeld, res.Outcome)
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/dbtx"
@@ -13,11 +14,13 @@ import (
 
 // TurnFinishedInput 是创建一轮工作结束提醒的全部输入：标题取项目名
 // （没有项目名用固定文案），正文取 Claude 的最后一条回复并截断。
+// NotBefore 是通知行的最早发出时刻；nil 表示立即（非值守路径）。
 type TurnFinishedInput struct {
 	UserID               string
 	ClaudeSessionID      string
 	ProjectName          string
 	LastAssistantMessage string
+	NotBefore            *time.Time
 }
 
 // CreateTurnFinished 创建一条 turn_finished 提醒（system-design 3.3）：
@@ -43,7 +46,11 @@ func (s *Service) CreateTurnFinished(ctx context.Context, in TurnFinishedInput) 
 			return err
 		}
 		if s.notifications != nil {
-			return s.notifications.EnqueueNoticeNotification(ctx, in.UserID, row.ID)
+			notBefore := now
+			if in.NotBefore != nil {
+				notBefore = *in.NotBefore
+			}
+			return s.notifications.EnqueueNoticeNotificationAt(ctx, in.UserID, row.ID, notBefore)
 		}
 		return nil
 	})

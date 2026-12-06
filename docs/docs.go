@@ -1280,7 +1280,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、created_at。body 是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）。",
+                "description": "分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、hold_ended_at、created_at。body 是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）；hold_ended_at 非空表示值守挂起已因超时结束（ADR-0007）。",
                 "produces": [
                     "application/json"
                 ],
@@ -2912,6 +2912,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "created_at": {
+                    "type": "string"
+                },
+                "hold_ended_at": {
                     "type": "string"
                 },
                 "id": {

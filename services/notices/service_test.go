@@ -199,17 +199,25 @@ type eventsPage struct {
 	Events []eventView
 }
 
-// recordingEnqueuer 记录出站入队调用：票 13 接缝的用例缝。
+// recordingEnqueuer 记录出站入队与取消调用：票 13、票 02 接缝的用例缝。
 type recordingEnqueuer struct {
-	calls []string
-	onErr error
+	calls     []string
+	notBefore []time.Time
+	cancelled []string
+	onErr     error
 }
 
-func (r *recordingEnqueuer) EnqueueNoticeNotification(_ context.Context, _, noticeID string) error {
+func (r *recordingEnqueuer) EnqueueNoticeNotificationAt(_ context.Context, _, noticeID string, notBefore time.Time) error {
 	if r.onErr != nil {
 		return r.onErr
 	}
 	r.calls = append(r.calls, noticeID)
+	r.notBefore = append(r.notBefore, notBefore)
+	return nil
+}
+
+func (r *recordingEnqueuer) CancelNoticeNotification(_ context.Context, _, noticeID, _ string) error {
+	r.cancelled = append(r.cancelled, noticeID)
 	return nil
 }
 

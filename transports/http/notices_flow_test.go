@@ -30,14 +30,25 @@ func boolJSON(b bool) string {
 	return "false"
 }
 
-// awayStopUser 建用户与 Token，登记一个不在电脑前的会话（先提交提示词，
-// 再把假时钟推过 presence 300 秒）。
-func awayStopUser(t *testing.T, k *testkit.Kit, email, sessionKey string) (token, uid, sessionID string) {
+// enableWatch 把 Token 的值守模式打开（含挂起时长）：Stop 才会挂起并发提醒。
+func enableWatch(t *testing.T, k *testkit.Kit, token string, holdSeconds int) {
+	t.Helper()
+	require.NoError(t, k.DB.Model(&model.APIToken{}).
+		Where("id = ?", tokenIDOf(t, k, token)).
+		Updates(map[string]any{"watch_mode": true, "stop_hold_seconds": holdSeconds}).Error)
+}
+
+// watchStopUser 建用户与 Token（值守开启），登记一个会话。
+func watchStopUser(t *testing.T, k *testkit.Kit, email, sessionKey string) (token, uid, sessionID string) {
 	t.Helper()
 	token = hookUser(t, k, email)
+	enableWatch(t, k, token, 60)
+	// 打开邮件渠道：值守提醒才会进入出站表（取消用例要断言它）。
+	status, env := k.DoJSON(http.MethodPatch, "/api/v1/settings", k.Token,
+		map[string]any{"notify_email": true})
+	require.Equal(t, http.StatusOK, status, "%+v", env.Error)
 	uid = getUserIDByEmail(t, k, email)
 	k.PostHookRaw(token, "user-prompt-submit", []byte(`{"session_id":"`+sessionKey+`","cwd":"/x/hermes"}`))
-	k.Clock.Advance(600 * time.Second) // 提示词是 10 分钟前：超出 presence
 	sess, ok := sessionRowOf(t, k, uid, true)
 	require.True(t, ok)
 	return token, uid, sess.ID
@@ -65,15 +76,15 @@ func drainStop(t *testing.T, k *testkit.Kit, done <-chan testkit.HookResult) tes
 // 非属主 404。
 func TestNoticesFlow_ListAndRead(t *testing.T) {
 	k := testkit.New(t)
-	token, uid, _ := awayStopUser(t, k, "notices@example.com", "sess-n1")
+	token, uid, _ := watchStopUser(t, k, "notices@example.com", "sess-n1")
 
-	// 不在电脑前的 Stop：提醒产生，窗口挂起，推进时钟收尾。
+	// 值守开启的 Stop：提醒产生，挂起开始，推进时钟收尾。
 	done := postStopAsync(k, token, stopBody("sess-n1", false))
 	require.Eventually(t, func() bool {
 		var n int64
 		k.DB.Model(&model.Notice{}).Where("user_id = ?", uid).Count(&n)
 		return n == 1
-	}, 2*time.Second, 5*time.Millisecond, "不在电脑前的 Stop 必须产生提醒")
+	}, 2*time.Second, 5*time.Millisecond, "值守开启的 Stop 必须产生提醒")
 	drainStop(t, k, done)
 
 	// 列表：新的在前，正文与摘要字段都在（REST 用 Access Token，不是 API Token）。
@@ -89,6 +100,7 @@ func TestNoticesFlow_ListAndRead(t *testing.T) {
 	assert.Equal(t, "hermes", item["title"], "标题取项目名")
 	assert.Equal(t, "第一轮完成", item["body"], "正文是最后一条回复")
 	assert.Nil(t, item["read_at"])
+	assert.NotNil(t, item["hold_ended_at"], "挂起到点后列表条目带等待已结束时间")
 	assert.NotEmpty(t, item["session_id"])
 	assert.EqualValues(t, 1, env.Meta["total"])
 
@@ -124,12 +136,12 @@ func TestNoticesFlow_ListAndRead(t *testing.T) {
 	assert.Empty(t, data.Items, "别人的列表是空的")
 }
 
-// TestStopFlow_FollowupWindowInstruction 不在电脑前的 Stop 开追问窗口；
-// 窗口内经 REST 提交指令 → 挂起的调用收到带指令续做，会话回 running；
-// 续做后的结束（stop_hook_active）直接放行不再开窗口（验收清单第 2、3 条）。
+// TestStopFlow_FollowupWindowInstruction 值守开启的 Stop 开始挂起；
+// 挂起期间经 REST 提交指令 → 调用收到带指令续做，待发通知取消，会话回
+// running；续做后的结束（stop_hook_active）直接放行不再挂起。
 func TestStopFlow_FollowupWindowInstruction(t *testing.T) {
 	k := testkit.New(t)
-	token, uid, sessionID := awayStopUser(t, k, "followup@example.com", "sess-f1")
+	token, uid, sessionID := watchStopUser(t, k, "followup@example.com", "sess-f1")
 
 	done := postStopAsync(k, token, stopBody("sess-f1", false))
 	require.Eventually(t, func() bool {
@@ -156,6 +168,17 @@ func TestStopFlow_FollowupWindowInstruction(t *testing.T) {
 	require.NoError(t, k.DB.Where("claude_session_id = ?", sessionID).First(&inst).Error)
 	assert.Equal(t, model.InstructionDeliveredViaFollowup, inst.DeliveredVia)
 
+	// 待发通知已取消，提醒不标等待已结束。
+	var outboxRows []model.NotificationOutbox
+	require.NoError(t, k.DB.Where("user_id = ?", uid).Find(&outboxRows).Error)
+	require.NotEmpty(t, outboxRows)
+	for _, row := range outboxRows {
+		assert.Equal(t, model.OutboxStatusCancelled, row.Status)
+	}
+	var notice model.Notice
+	require.NoError(t, k.DB.Where("user_id = ?", uid).First(&notice).Error)
+	assert.Nil(t, notice.HoldEndedAt, "指令续做时不标等待已结束")
+
 	// 续做后的结束：直接放行，不再开窗口、不发第二条提醒。
 	k.Clock.Advance(time.Minute)
 	pass := k.PostHookRaw(token, "stop", stopBody("sess-f1", true))
@@ -169,11 +192,11 @@ func TestStopFlow_FollowupWindowInstruction(t *testing.T) {
 	assert.Equal(t, int64(1), notices)
 }
 
-// TestStopFlow_WindowExpiry 窗口耗完回空回应；提醒可从接口读到；
-// 入口记录记 held（验收清单第 2 条的窗口一半）。
+// TestStopFlow_WindowExpiry 值守挂起耗完回空回应；提醒可从接口读到并
+// 标为等待已结束；入口记录记 held。
 func TestStopFlow_WindowExpiry(t *testing.T) {
 	k := testkit.New(t)
-	token, uid, _ := awayStopUser(t, k, "expiry@example.com", "sess-e1")
+	token, uid, _ := watchStopUser(t, k, "expiry@example.com", "sess-e1")
 
 	done := postStopAsync(k, token, stopBody("sess-e1", false))
 	res := drainStop(t, k, done)
@@ -185,7 +208,11 @@ func TestStopFlow_WindowExpiry(t *testing.T) {
 	assert.Nil(t, sess.FollowupUntil, "窗口结束 followup_until 清空")
 
 	row := hookRowOf(t, k, tokenIDOf(t, k, token), model.HookEventStop)
-	assert.Equal(t, model.HookOutcomeHeld, row.Outcome, "追问窗口的入口记录记 held")
+	assert.Equal(t, model.HookOutcomeHeld, row.Outcome, "值守挂起的入口记录记 held")
+
+	var notice model.Notice
+	require.NoError(t, k.DB.Where("user_id = ?", uid).First(&notice).Error)
+	require.NotNil(t, notice.HoldEndedAt, "挂起到点后提醒标为等待已结束")
 
 	// notice.created 进了事件流（api.md 第 9 节）。REST 用 Access Token。
 	status, env, page := k.GetEvents(k.Token, "cursor=0")
@@ -203,29 +230,30 @@ func TestStopFlow_WindowExpiry(t *testing.T) {
 	assert.True(t, found, "事件流里必须有 notice.created")
 }
 
-// TestStopFlow_PresentOrBackground 在电脑前与后台任务未完都直接放行，
-// 不发提醒、不挂起（验收清单第 1 条的黑盒一半）。
-func TestStopFlow_PresentOrBackground(t *testing.T) {
+// TestStopFlow_WatchOffIsFast 值守关闭（默认）：Stop 立即回 {}，不建提醒、
+// 不发通知；最近的本地活动与后台任务都不改变这个结果（presence 已废除）。
+func TestStopFlow_WatchOffIsFast(t *testing.T) {
 	k := testkit.New(t)
-	token, uid, _ := awayStopUser(t, k, "present@example.com", "sess-p1")
+	token := hookUser(t, k, "watchoff@example.com")
+	uid := getUserIDByEmail(t, k, "watchoff@example.com")
 
-	// 在电脑前：重新提交一次提示词（presence 之内）。
+	// 刚提交过提示词，且后台任务列表非空：旧启发式会直接放行，新行为也是。
 	k.PostHookRaw(token, "user-prompt-submit", []byte(`{"session_id":"sess-p1","cwd":"/x/hermes"}`))
-	res := k.PostHookRaw(token, "stop", stopBody("sess-p1", false))
+	busy := []byte(`{"session_id":"sess-p1","cwd":"/x/hermes","stop_hook_active":false,` +
+		`"last_assistant_message":"等后台","background_tasks":[{"id":"b1"}],"session_crons":[]}`)
+	res := k.PostHookRaw(token, "stop", busy)
 	assert.Equal(t, http.StatusOK, res.Status)
-	assert.Equal(t, "{}", string(res.Body))
+	assert.Equal(t, "{}", string(res.Body), "值守关闭立即放行")
 	row := hookRowOf(t, k, tokenIDOf(t, k, token), model.HookEventStop)
 	assert.Equal(t, model.HookOutcomePassed, row.Outcome)
 
-	// 后台任务未完：不在电脑前但 background_tasks 非空。
-	k.Clock.Advance(600 * time.Second)
-	busy := []byte(`{"session_id":"sess-p1","cwd":"/x/hermes","stop_hook_active":false,` +
-		`"last_assistant_message":"等后台","background_tasks":[{"id":"b1"}],"session_crons":[]}`)
-	res = k.PostHookRaw(token, "stop", busy)
-	assert.Equal(t, "{}", string(res.Body))
-	var notices int64
+	var notices, outbox int64
 	require.NoError(t, k.DB.Model(&model.Notice{}).Where("user_id = ?", uid).Count(&notices).Error)
-	assert.Equal(t, int64(0), notices, "在电脑前与后台未完都不产生提醒")
+	require.NoError(t, k.DB.Model(&model.NotificationOutbox{}).Where("user_id = ?", uid).Count(&outbox).Error)
+	assert.Equal(t, int64(0), notices, "值守关闭不产生提醒")
+	assert.Equal(t, int64(0), outbox, "值守关闭不发通知")
+	sess, _ := sessionRowOf(t, k, uid, true)
+	assert.Equal(t, model.ClaudeSessionStateIdle, sess.State)
 }
 
 // postStopAsync 在后台发一次 Stop（追问窗口分支会把调用挂起）。

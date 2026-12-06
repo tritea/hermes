@@ -16,7 +16,7 @@ vi.mock('@/api/endpoints', () => ({
 const listNotices = vi.mocked(endpoints.listNotices)
 const markNoticeRead = vi.mocked(endpoints.markNoticeRead)
 
-function noticeRow(id: string, title: string, read: boolean): NoticeItem {
+function noticeRow(id: string, title: string, read: boolean, holdEndedAt: string | null = null): NoticeItem {
   return {
     id,
     kind: 'turn_finished',
@@ -25,6 +25,7 @@ function noticeRow(id: string, title: string, read: boolean): NoticeItem {
     read_at: read ? '2026-01-01T00:00:00Z' : null,
     created_at: '2026-01-01T00:00:00Z',
     session_id: 's-1',
+    hold_ended_at: holdEndedAt,
   }
 }
 
@@ -62,6 +63,23 @@ describe('notices store', () => {
     expect(listNotices).toHaveBeenCalledTimes(1)
     await store.load(true)
     expect(listNotices).toHaveBeenCalledTimes(2)
+  })
+
+  it('hold_ended_at 归一成 holdEndedAt：REST 行与事件载荷都认', async () => {
+    listNotices.mockResolvedValue([
+      noticeRow('n1', '到点结束', true, '2026-01-01T00:01:00Z'),
+      noticeRow('n2', '仍有指令', true),
+    ])
+    const store = useNoticesStore()
+    await store.load()
+
+    expect(store.items[0]?.holdEndedAt).toBe('2026-01-01T00:01:00Z')
+    expect(store.items[1]?.holdEndedAt).toBeNull()
+
+    store.applyEvent(noticeEvent(3, 'n3', { title: '事件到点', hold_ended_at: '2026-01-02T00:01:00Z' }))
+    store.applyEvent(noticeEvent(4, 'n4', { title: '事件缺键' }))
+    expect(store.items[0]?.holdEndedAt).toBeNull()
+    expect(store.items[1]?.holdEndedAt).toBe('2026-01-02T00:01:00Z')
   })
 
   it('notice.created 事件插到最前，与 REST 行按 id 去重', async () => {

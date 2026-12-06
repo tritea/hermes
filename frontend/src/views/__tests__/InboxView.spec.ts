@@ -1,0 +1,140 @@
+// 收件箱值守提示条用例（票 03）：存在值守中的 Token 时显示名称与
+// “全部关闭”，没有则隐藏；全部关闭逐个 PATCH。
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import InboxView from '@/views/InboxView.vue'
+import { mountWithApp } from '@/test-utils/mount'
+import * as endpoints from '@/api/endpoints'
+import type { NoticeItem, TokenItem, TokenPolicy } from '@/api/schema'
+
+vi.mock('@/api/endpoints', () => ({
+  listRequests: vi.fn(),
+  listNotices: vi.fn(),
+  listTokens: vi.fn(),
+  patchToken: vi.fn(),
+  markNoticeRead: vi.fn(),
+  submitDecision: vi.fn(),
+}))
+
+const listRequests = vi.mocked(endpoints.listRequests)
+const listNotices = vi.mocked(endpoints.listNotices)
+const listTokens = vi.mocked(endpoints.listTokens)
+const patchToken = vi.mocked(endpoints.patchToken)
+
+const RouterLinkStub = { template: '<a><slot /></a>' }
+
+function policy(overrides: Partial<TokenPolicy> = {}): TokenPolicy {
+  return {
+    watch_mode: false,
+    event_policy: {
+      'permission-request': true,
+      stop: true,
+      'user-prompt-submit': true,
+      'session-end': true,
+    },
+    stop_hold_seconds: 60,
+    ...overrides,
+  }
+}
+
+function tokenRow(id: string, name: string, overrides: Partial<TokenItem> = {}): TokenItem {
+  return {
+    id,
+    name,
+    public_id: `pub-${id}`,
+    created_at: '2026-01-01T00:00:00Z',
+    last_used_at: null,
+    revoked_at: null,
+    ...policy(),
+    ...overrides,
+  }
+}
+
+async function flush(times = 4): Promise<void> {
+  for (let i = 0; i < times; i++) await vi.dynamicImportSettled?.()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+function noticeRow(id: string, holdEndedAt: string | null): NoticeItem {
+  return {
+    id,
+    kind: 'turn_finished',
+    title: '一轮结束',
+    body: '第一轮的输出',
+    read_at: null,
+    created_at: '2026-01-01T00:00:00Z',
+    session_id: 's-1',
+    hold_ended_at: holdEndedAt,
+  }
+}
+
+function mountInbox(): VueWrapper {
+  return mountWithApp(InboxView, { global: { stubs: { RouterLink: RouterLinkStub } } }) as VueWrapper
+}
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  listRequests.mockReset()
+  listNotices.mockReset()
+  listTokens.mockReset()
+  patchToken.mockReset()
+  listRequests.mockResolvedValue([])
+  listNotices.mockResolvedValue([])
+  listTokens.mockResolvedValue([])
+})
+
+describe('InboxView 提醒“等待已结束”', () => {
+  it('hold_ended_at 非空的提醒带“等待已结束”标签，其余不带', async () => {
+    listNotices.mockResolvedValue([
+      noticeRow('n1', '2026-01-01T00:01:00Z'),
+      noticeRow('n2', null),
+    ])
+    const wrapper = mountInbox()
+    await flush()
+
+    const rows = wrapper.findAll('[data-testid="inbox-notice"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]?.find('[data-testid="inbox-notice-hold-ended"]').text()).toBe('等待已结束')
+    expect(rows[1]?.find('[data-testid="inbox-notice-hold-ended"]').exists()).toBe(false)
+  })
+})
+
+describe('InboxView 值守提示条', () => {
+  it('有值守中的 Token 时显示名称', async () => {
+    listTokens.mockResolvedValue([tokenRow('t1', '工作笔记本', { watch_mode: true }), tokenRow('t2', '家里')])
+    const wrapper = mountInbox()
+    await flush()
+
+    const banner = wrapper.find('[data-testid="inbox-watch-banner"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('值守中：工作笔记本')
+    expect(banner.text()).not.toContain('家里')
+  })
+
+  it('没有值守中的 Token 时不显示', async () => {
+    listTokens.mockResolvedValue([tokenRow('t1', '工作笔记本')])
+    const wrapper = mountInbox()
+    await flush()
+
+    expect(wrapper.find('[data-testid="inbox-watch-banner"]').exists()).toBe(false)
+  })
+
+  it('“全部关闭”逐个 PATCH 关闭并隐藏提示条', async () => {
+    listTokens.mockResolvedValue([
+      tokenRow('t1', '工作笔记本', { watch_mode: true }),
+      tokenRow('t2', '家里', { watch_mode: true }),
+    ])
+    patchToken.mockImplementation((id) => Promise.resolve(tokenRow(id, id, { watch_mode: false })))
+    const wrapper = mountInbox()
+    await flush()
+
+    await wrapper.find('[data-testid="inbox-watch-disable-all"]').trigger('click')
+    await flush()
+
+    expect(patchToken).toHaveBeenCalledTimes(2)
+    expect(patchToken).toHaveBeenCalledWith('t1', { watch_mode: false })
+    expect(patchToken).toHaveBeenCalledWith('t2', { watch_mode: false })
+    expect(wrapper.find('[data-testid="inbox-watch-banner"]').exists()).toBe(false)
+  })
+})
