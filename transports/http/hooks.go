@@ -74,20 +74,20 @@ type hookHandlers struct {
 
 // report 接收一条 hook 上报。回应一律 200，响应体是服务端构造的封闭回应。
 //
-// @Summary     hook 接收
-// @Description 接收 Claude Code 上报的一条 Hook 事件（api.md 第 4 节）。请求头带 API Token（Authorization: Bearer hermes_…），请求体是 hook 的原始 JSON，上限 256 KiB 且在鉴权之前检查。
-// @Description 处理成功一律 HTTP 200，响应体是服务端构造的封闭回应，不带回决定就是空对象 {}。UserPromptSubmit 记录本地活动并立即返回；PermissionRequest 创建请求并挂起这次调用，直到远程决策、等待窗口结束或对端断开，回应按决策构造（ADR-0004）；同会话的下一个入口事件到达时，之前挂起的请求按“已在本地处理”收尾（回空回应）。Stop、SessionEnd 登记会话与入口后立即回空回应。PreToolUse、SessionStart、Notification 等其它事件只回空回应，不处理、不存储；载荷无法处理（畸形 JSON、缺 session_id）也回 200 和 {}。
-// @Description 鉴权失败 401；每个 Token 每分钟 120 次，超限 429 并给出 retry_after。
-// @Tags        Hook 接收
-// @Accept      json
-// @Produce     json
-// @Security    BearerAuth
-// @Param       event path     string               true "事件路径键：user-prompt-submit、permission-request、stop、session-end；其它事件按未处理接受"
-// @Success     200   {object} http.HookResponseDoc "封闭回应：空对象 {} 或按决策构造的回应"
-// @Failure     401   {object} httpx.Envelope       "unauthorized：凭证缺失、不是 hermes_ 前缀或校验未通过"
-// @Failure     413   {object} httpx.Envelope       "payload_too_large：请求体超过 256 KiB"
-// @Failure     429   {object} httpx.Envelope       "rate_limited：超过每 Token 每分钟 120 次，meta.retry_after 给出秒数"
-// @Router      /api/v1/hooks/{event} [post]
+//	@Summary		hook 接收
+//	@Description	接收 Claude Code 上报的一条 Hook 事件（api.md 第 4 节）。请求头带 API Token（Authorization: Bearer hermes_…），请求体是 hook 的原始 JSON，上限 256 KiB 且在鉴权之前检查。
+//	@Description	处理成功一律 HTTP 200，响应体是服务端构造的封闭回应，不带回决定就是空对象 {}。UserPromptSubmit 记录本地活动并立即返回；PermissionRequest 创建请求并挂起这次调用，直到远程决策、等待窗口结束或对端断开，回应按决策构造（ADR-0004）；同会话的下一个入口事件到达时，之前挂起的请求按“已在本地处理”收尾（回空回应）。Stop、SessionEnd 登记会话与入口后立即回空回应。PreToolUse、SessionStart、Notification 等其它事件只回空回应，不处理、不存储；载荷无法处理（畸形 JSON、缺 session_id）也回 200 和 {}。
+//	@Description	鉴权失败 401；每个 Token 每分钟 120 次，超限 429 并给出 retry_after。
+//	@Tags			Hook 接收
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			event	path		string					true	"事件路径键：user-prompt-submit、permission-request、stop、session-end；其它事件按未处理接受"
+//	@Success		200		{object}	http.HookResponseDoc	"封闭回应：空对象 {} 或按决策构造的回应"
+//	@Failure		401		{object}	httpx.Envelope			"unauthorized：凭证缺失、不是 hermes_ 前缀或校验未通过"
+//	@Failure		413		{object}	httpx.Envelope			"payload_too_large：请求体超过 256 KiB"
+//	@Failure		429		{object}	httpx.Envelope			"rate_limited：超过每 Token 每分钟 120 次，meta.retry_after 给出秒数"
+//	@Router			/api/v1/hooks/{event} [post]
 func (h *hookHandlers) report(c *gin.Context) {
 	tok := hookTokenOf(c)
 	if err := h.ingest.AllowReport(tok.ID); err != nil {

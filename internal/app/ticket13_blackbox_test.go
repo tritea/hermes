@@ -28,6 +28,10 @@ func notifyUser(t *testing.T, k *testkit.Kit, email string) (apiToken, userID st
 		map[string]any{"notify_email": true, "notify_push": true})
 	require.Equal(t, http.StatusOK, status, "%+v", env.Error)
 	apiToken = k.CreateAPIToken(email + " machine")
+	// ADR-0007：Stop 只有在 Token 值守开启时才产生提醒与通知。
+	require.NoError(t, k.DB.Model(&model.APIToken{}).
+		Where("public_id = ?", apiToken[len("hermes_"):][:12]).
+		Updates(map[string]any{"watch_mode": true, "stop_hold_seconds": 60}).Error)
 	k.Mail.Reset()
 	k.Push.Reset()
 	return apiToken, uid
@@ -151,8 +155,8 @@ func TestTicket13_RequestResolvedWithinGraceCancelled(t *testing.T) {
 }
 
 func TestTicket13_NoticeEmailAndPush(t *testing.T) {
-	// 挂起的 Stop 要等假时钟走完追问窗口：真实超时放宽到 30 秒，
-	// 窗口计时只由假时钟驱动。
+	// 挂起的 Stop 要等假时钟走完值守挂起：真实超时放宽到 30 秒，
+	// 挂起计时只由假时钟驱动。
 	k := testkit.New(t, testkit.Options{ClientTimeout: 30 * time.Second})
 	apiToken, uid := notifyUser(t, k, "t13-notice@example.com")
 	// 登记推送订阅（真实接口路径：SW 订阅后交给服务端）。
@@ -161,9 +165,8 @@ func TestTicket13_NoticeEmailAndPush(t *testing.T) {
 			"p256dh": "BP01234567890123456789012345678901234567890", "auth": "auth-16-bytes-ok"}})
 	require.Equal(t, http.StatusCreated, status, "%+v", env.Error)
 
-	// 不在电脑前的一轮结束：提醒 + 出站行（邮件与推送）。
+	// 值守开启的一轮结束：提醒 + 出站行（邮件与推送）。
 	k.PostHookRaw(apiToken, "user-prompt-submit", []byte(`{"session_id":"t13-s3","cwd":"/x/hermes"}`))
-	k.Clock.Advance(600 * time.Second)
 	done := make(chan testkit.HookResult, 1)
 	go func() {
 		done <- k.PostHookRaw(apiToken, "stop", []byte(
@@ -180,8 +183,8 @@ func TestTicket13_NoticeEmailAndPush(t *testing.T) {
 		return len(rows) == 2
 	}, 2*time.Second, 5*time.Millisecond, "提醒应入队两个渠道")
 
-	// 分发：提醒的 not_before 是创建时刻，推进一个轮询周期即送出。
-	k.Clock.Advance(6 * time.Second)
+	// 分发：提醒的 not_before 是宽限结束时刻（15 秒），推进过它即送出。
+	k.Clock.Advance(20 * time.Second)
 	sentRows := []model.NotificationOutbox{}
 	require.Eventually(t, func() bool {
 		k.DB.Where("user_id = ? AND status = ?", uid, model.OutboxStatusSent).Find(&sentRows)
@@ -205,7 +208,7 @@ func TestTicket13_NoticeEmailAndPush(t *testing.T) {
 	assert.Equal(t, "/", payload["url"])
 	assert.NotContains(t, string(calls[0].Payload), "第一轮完成", "推送不得携带提醒正文")
 
-	// 收尾：追问窗口走完，挂起的 Stop 回空回应。
+	// 收尾：值守挂起走完，挂起的 Stop 回空回应。
 	for range 40 {
 		select {
 		case <-done:

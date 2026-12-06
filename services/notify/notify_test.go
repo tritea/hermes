@@ -75,6 +75,22 @@ func (f *fakeOutbox) MarkCancelled(_ context.Context, id, reason string) (bool, 
 	return false, nil
 }
 
+func (f *fakeOutbox) CancelPendingByRef(_ context.Context, userID, refType, refID, reason string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var n int64
+	for i := range f.rows {
+		row := &f.rows[i]
+		if row.UserID == userID && row.RefType == refType && row.RefID == refID &&
+			row.Status == model.OutboxStatusPending {
+			row.Status = model.OutboxStatusCancelled
+			row.LastError = reason
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (f *fakeOutbox) MarkSendFailed(_ context.Context, id, errMsg string, maxAttempts int, retryAt time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

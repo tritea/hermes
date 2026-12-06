@@ -7,8 +7,11 @@ import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { createToken } from '@/api/endpoints'
+import { defaultTokenPolicy } from '@/api/schema'
+import type { TokenPolicy } from '@/api/schema'
 import { useTokenDraftStore } from '@/stores/tokenDraft'
 import AppHeader from '@/components/AppHeader.vue'
+import TokenPolicyForm from '@/components/TokenPolicyForm.vue'
 
 const NAME_MAX = 64
 
@@ -18,6 +21,8 @@ const draft = useTokenDraftStore()
 
 const name = ref('')
 const submitting = ref(false)
+// 策略随创建一起提交：缺省值守关闭、全部事件接入、挂起 60 秒（ADR-0007）。
+const policy = ref<TokenPolicy>(defaultTokenPolicy())
 
 const nameValid = computed<boolean>(() => {
   const trimmed = name.value.trim()
@@ -32,7 +37,7 @@ async function submit(): Promise<void> {
   }
   submitting.value = true
   try {
-    const created = await createToken(name.value.trim())
+    const created = await createToken(name.value.trim(), policy.value)
     draft.set(created)
     await router.replace(`/tokens/${created.id}/done`)
   } catch (err) {
@@ -68,6 +73,12 @@ function goBack(): void {
             data-testid="token-name"
           />
         </van-cell-group>
+
+        <div class="token-new__policy">
+          <h2 class="section-title">{{ t('tokens.policy') }}</h2>
+          <TokenPolicyForm v-model="policy" :busy="submitting" />
+        </div>
+
         <div class="token-new__actions">
           <van-button round block type="primary" size="large" native-type="submit" :loading="submitting" data-testid="token-create">
             {{ t('tokens.createBtn') }}
@@ -116,6 +127,10 @@ function goBack(): void {
     line-height: 1.5;
     color: var(--ink-3);
     margin: 0;
+  }
+
+  &__policy {
+    margin-top: var(--sp-5);
   }
 
   &__actions {

@@ -74,13 +74,13 @@ func (s *Service) dispatchRow(ctx context.Context, row model.NotificationOutbox,
 			s.cancel(ctx, row, result, "request already resolved")
 			return
 		}
-		if s.throttleCheck(ctx, row, now, result) {
+		if s.throttleCheck(ctx, row, now, result, st) {
 			return
 		}
 		s.sendRow(ctx, row, meta, now, result)
 		return
 	}
-	if s.throttleCheck(ctx, row, now, result) {
+	if s.throttleCheck(ctx, row, now, result, st) {
 		return
 	}
 	s.sendNoticeRow(ctx, row, now, result)
@@ -97,20 +97,33 @@ func (s *Service) channelConfigured(channel string) bool {
 	return false
 }
 
-// throttleCheck 是节流闸（system-design 第 4 节：每用户每渠道每小时
-// 30 条）：超限的行取消并写审计 notification.suppressed。返回 true
-// 表示本轮到此为止（行留在 pending 或已写终态）。
-func (s *Service) throttleCheck(ctx context.Context, row model.NotificationOutbox, now time.Time, result *DispatchResult) bool {
+// throttleCheck 是节流闸（system-design 第 4 节；上限按用户设置
+// notify_hourly_cap，默认 30）：超限的行取消并写审计
+// notification.suppressed。返回 true 表示本轮到此为止（行留在 pending
+// 或已写终态）。
+func (s *Service) throttleCheck(ctx context.Context, row model.NotificationOutbox, now time.Time, result *DispatchResult, st *model.UserSettings) bool {
+	cap := hourlyCapOf(st)
 	sent, err := s.outbox.CountSentSince(ctx, row.UserID, row.Channel, now.Add(-time.Hour))
 	if err != nil {
 		s.log.Warn("failed to count sent notifications", "outbox_id", row.ID, "err", err)
 		return true
 	}
-	if sent >= model.NotificationThrottlePerHour {
-		s.cancelWithAudit(ctx, row, result, "throttled: 30 per user per channel per hour")
+	if sent >= int64(cap) {
+		s.cancelWithAudit(ctx, row, result,
+			fmt.Sprintf("throttled: %d per user per channel per hour", cap))
 		return true
 	}
 	return false
+}
+
+// hourlyCapOf 取用户的通知节流上限：缺省、0（旧设置行或测试假行）或越界
+// 时回落到默认 30。写入口已按 10 到 200 校验，这里的回落只防坏数据。
+func hourlyCapOf(st *model.UserSettings) int {
+	if st == nil || st.NotifyHourlyCap < model.NotifyHourlyCapMin ||
+		st.NotifyHourlyCap > model.NotifyHourlyCapMax {
+		return model.NotificationThrottlePerHour
+	}
+	return st.NotifyHourlyCap
 }
 
 // sendRow 送出一行请求类通知（邮件或推送），按结果写回终态。

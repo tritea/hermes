@@ -3,6 +3,10 @@ definitions:
     properties:
       created_at:
         type: string
+      event_policy:
+        additionalProperties:
+          type: boolean
+        type: object
       id:
         type: string
       last_used_at:
@@ -14,6 +18,11 @@ definitions:
         type: string
       revoked_at:
         type: string
+      stop_hold_seconds:
+        example: 60
+        type: integer
+      watch_mode:
+        type: boolean
     type: object
   http.AdminAuditItemDoc:
     properties:
@@ -124,8 +133,17 @@ definitions:
     type: object
   http.CreateTokenRequest:
     properties:
+      event_policy:
+        additionalProperties:
+          type: boolean
+        type: object
       name:
         type: string
+      stop_hold_seconds:
+        example: 60
+        type: integer
+      watch_mode:
+        type: boolean
     type: object
   http.CreateTokenResponse:
     properties:
@@ -260,6 +278,8 @@ definitions:
         type: string
       created_at:
         type: string
+      hold_ended_at:
+        type: string
       id:
         type: string
       kind:
@@ -302,11 +322,11 @@ definitions:
         type: string
       notify_email:
         type: boolean
+      notify_hourly_cap:
+        example: 30
+        type: integer
       notify_push:
         type: boolean
-      presence_seconds:
-        example: 300
-        type: integer
       wait_seconds:
         example: 300
         type: integer
@@ -549,11 +569,11 @@ definitions:
         type: string
       notify_email:
         type: boolean
+      notify_hourly_cap:
+        example: 30
+        type: integer
       notify_push:
         type: boolean
-      presence_seconds:
-        example: 300
-        type: integer
       wait_seconds:
         example: 300
         type: integer
@@ -586,6 +606,18 @@ definitions:
     properties:
       endpoint:
         type: string
+    type: object
+  http.UpdateTokenPolicyRequest:
+    properties:
+      event_policy:
+        additionalProperties:
+          type: boolean
+        type: object
+      stop_hold_seconds:
+        example: 60
+        type: integer
+      watch_mode:
+        type: boolean
     type: object
   http.UserPayload:
     properties:
@@ -679,6 +711,8 @@ definitions:
         type: object
       instructions:
         $ref: '#/definitions/model.HookConfigInstructions'
+      note:
+        type: string
       public_url:
         type: string
       timeouts:
@@ -1528,8 +1562,8 @@ paths:
       - 会话与指令
   /api/v1/notices:
     get:
-      description: 分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、created_at。body
-        是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）。
+      description: 分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、hold_ended_at、created_at。body
+        是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）；hold_ended_at 非空表示值守挂起已因超时结束（ADR-0007）。
       parameters:
       - description: 页码，默认 1
         in: query
@@ -2008,8 +2042,8 @@ paths:
       - 会话与指令
   /api/v1/settings:
     get:
-      description: 返回当前用户的设置：通知渠道开关（notify_email、notify_push）与等待参数（grace_seconds、wait_seconds、presence_seconds、followup_seconds、instruction_ttl_hours）、超时拒绝、语言（api.md
-        第 10 节）。
+      description: 返回当前用户的设置：通知渠道开关（notify_email、notify_push）与每渠道每小时通知上限（notify_hourly_cap）、等待参数（grace_seconds、wait_seconds、followup_seconds、instruction_ttl_hours）、超时拒绝、语言（api.md
+        第 10 节）。presence_seconds 已随 ADR-0007 移除，不再返回。
       produces:
       - application/json
       responses:
@@ -2038,10 +2072,10 @@ paths:
     patch:
       consumes:
       - application/json
-      description: 部分更新当前用户的设置，返回更新后的完整设置。逐项校验取值范围：grace_seconds 0-120、wait_seconds
-        10-540、presence_seconds 0-3600、followup_seconds 0-300、instruction_ttl_hours
-        1-720、deny_message 最多 500 字符、locale zh-CN 或 en-US（system-design 第 6 节）。非法值
-        400 validation_failed，details 列出字段。
+      description: 部分更新当前用户的设置，返回更新后的完整设置。逐项校验取值范围：notify_hourly_cap 10-200、grace_seconds
+        0-120、wait_seconds 10-540、followup_seconds 0-300、instruction_ttl_hours 1-720、deny_message
+        最多 500 字符、locale zh-CN 或 en-US（system-design 第 6 节）。presence_seconds 已随 ADR-0007
+        移除，传入即返回 400 validation_failed。非法值 400 validation_failed，details 列出字段。
       parameters:
       - description: 要更新的字段，至少一个
         in: body
@@ -2080,8 +2114,8 @@ paths:
       - 设置
   /api/v1/tokens:
     get:
-      description: 列出属主的全部 Token：id、名称、public_id 与时间；永远没有明文。已吊销的也在列表里，带 revoked_at（api.md
-        第 6 节）。
+      description: 列出属主的全部 Token：id、名称、public_id、时间与值守策略（watch_mode、event_policy、stop_hold_seconds）；永远没有明文。event_policy
+        总是补齐四个事件键，缺省视为接入。已吊销的也在列表里，带 revoked_at（api.md 第 6 节）。
       produces:
       - application/json
       responses:
@@ -2113,9 +2147,11 @@ paths:
       consumes:
       - application/json
       description: 为当前用户创建一条命名的 API Token。`token` 是明文 hermes_<public_id>_<secret>，只在这次回应里出现，服务端只存散列（api.md
-        第 6 节）。每个用户最多 20 个有效 Token，超出返回 409。
+        第 6 节）。可选值守策略：watch_mode 默认 false；event_policy 是四个事件键（permission-request、stop、user-prompt-submit、session-end）到
+        bool 的映射，缺省键视为接入，未知键 400；stop_hold_seconds 默认 60，范围 15-600。每个用户最多 20 个有效 Token，超出返回
+        409。
       parameters:
-      - description: 名称，1 到 64 个字符
+      - description: 名称与可选值守策略
         in: body
         name: body
         required: true
@@ -2134,7 +2170,7 @@ paths:
                   $ref: '#/definitions/http.CreateTokenResponse'
               type: object
         "400":
-          description: validation_failed：名称不合法
+          description: validation_failed：名称或值守策略不合法
           schema:
             $ref: '#/definitions/httpx.Envelope'
         "401":
@@ -2186,11 +2222,69 @@ paths:
       summary: 吊销 API Token
       tags:
       - API Token
+    patch:
+      consumes:
+      - application/json
+      description: 部分更新属主一条 Token 的值守策略，返回更新后的 Token（字段与列表条目一致）。watch_mode 是值守开关；event_policy
+        是四个事件键（permission-request、stop、user-prompt-submit、session-end）到 bool 的映射，缺省键视为接入，出现未知键返回
+        400；stop_hold_seconds 范围 15-600。修改立即生效，不需要重启 Claude Code。目标不存在或不属于当前用户返回 404（api.md
+        第 1、6 节）。
+      parameters:
+      - description: Token ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 要更新的策略字段，至少一个
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.UpdateTokenPolicyRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.APITokenItem'
+              type: object
+        "400":
+          description: validation_failed：取值超出范围、事件键未知或没有任何字段
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：Token 不存在，或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 更新 API Token 值守策略
+      tags:
+      - API Token
   /api/v1/tokens/hook-config:
     get:
-      description: 返回四组事件（UserPromptSubmit、PermissionRequest、Stop、SessionEnd）的 hook
-        配置模板与说明。模板里的 Authorization 是占位符 Bearer __TOKEN__，由页面用创建时拿到的明文替换；服务端不保存明文，事后无法再生成带
-        Token 的配置（api.md 第 6 节）。超时值按属主自己的等待窗口与追问窗口计算。
+      description: 返回 hook 配置模板与说明（api.md 第 4、6 节）。指定 token_id 时只包含该 Token 接入的事件——未接入的事件不会出现在模板里；值守开启时
+        Stop 的超时按 stop_hold_seconds 加 30 秒计算。未指定 token_id 时返回全部事件，并在 note 里说明如何按 Token
+        过滤。模板里的 Authorization 是占位符 Bearer __TOKEN__，由页面用创建时拿到的明文替换；服务端不保存明文，事后无法再生成带
+        Token 的配置。
+      parameters:
+      - description: Token ID；给出时按该 Token 的事件接入策略过滤模板
+        in: query
+        name: token_id
+        type: string
       produces:
       - application/json
       responses:
@@ -2209,6 +2303,10 @@ paths:
             $ref: '#/definitions/httpx.Envelope'
         "403":
           description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：Token 不存在，或不属于当前用户
           schema:
             $ref: '#/definitions/httpx.Envelope'
       security:
@@ -2248,7 +2346,9 @@ paths:
       - 系统
 securityDefinitions:
   BearerAuth:
-    description: Swagger 2.0 用 apiKey 表达 Bearer 头；客户端按 api.md 第 3 节传凭证。
+    description: |-
+      登录后拿到的 Access Token（JWT）。请求头形态：`Authorization: Bearer <access_token>`。
+      Swagger 2.0 用 apiKey 表达 Bearer 头；客户端按 api.md 第 3 节传凭证。
     in: header
     name: Authorization
     type: apiKey

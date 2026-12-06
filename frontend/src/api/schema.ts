@@ -52,9 +52,9 @@ export const StreamEventType = {
 export const userSettingsSchema = z.object({
   notify_email: z.boolean(),
   notify_push: z.boolean(),
+  notify_hourly_cap: z.number(),
   grace_seconds: z.number(),
   wait_seconds: z.number(),
-  presence_seconds: z.number(),
   followup_seconds: z.number(),
   deny_on_timeout: z.boolean(),
   deny_message: z.string(),
@@ -160,10 +160,25 @@ export const planContentSchema = z.object({
 
 // —— API Token 与 hook 配置（api.md 第 6 节） ——
 
+// 事件接入（ADR-0007）：四个固定的 Hook 事件键，回应里总是齐全。
+export const eventKeys = ['permission-request', 'stop', 'user-prompt-submit', 'session-end'] as const
+export type EventKey = (typeof eventKeys)[number]
+
+export const eventPolicySchema = z.object({
+  'permission-request': z.boolean(),
+  stop: z.boolean(),
+  'user-prompt-submit': z.boolean(),
+  'session-end': z.boolean(),
+})
+export type EventPolicy = z.infer<typeof eventPolicySchema>
+
 export const tokenItemSchema = z.object({
   id: z.string(),
   name: z.string(),
   public_id: z.string(),
+  watch_mode: z.boolean(),
+  event_policy: eventPolicySchema,
+  stop_hold_seconds: z.number(),
   created_at: z.iso.datetime(),
   last_used_at: z.iso.datetime().nullable(),
   revoked_at: z.iso.datetime().nullable(),
@@ -302,6 +317,8 @@ export const noticePayloadSchema = z.object({
   title: z.string().optional(),
   body: z.string().optional(),
   session_id: z.string().optional(),
+  // 值守挂起因超时结束时非空（ADR-0007、票 02）；旧载荷缺键按空收。
+  hold_ended_at: z.string().nullable().optional(),
   created_at: z.string().optional(),
 })
 
@@ -317,6 +334,38 @@ export type QuestionOption = z.infer<typeof questionOptionSchema>
 export type PlanContent = z.infer<typeof planContentSchema>
 export type TokenItem = z.infer<typeof tokenItemSchema>
 export type TokenCreated = z.infer<typeof tokenCreatedSchema>
+
+// TokenPolicy 是前端编辑用的可写策略视图；PATCH 时只带改动的字段。
+export interface TokenPolicy {
+  watch_mode: boolean
+  event_policy: EventPolicy
+  stop_hold_seconds: number
+}
+export type TokenPolicyPatch = Partial<TokenPolicy>
+
+// defaultTokenPolicy 与创建接口的缺省一致（ADR-0007）：值守关闭、全部
+// 事件接入、挂起 60 秒。
+export function defaultTokenPolicy(): TokenPolicy {
+  return {
+    watch_mode: false,
+    event_policy: {
+      'permission-request': true,
+      stop: true,
+      'user-prompt-submit': true,
+      'session-end': true,
+    },
+    stop_hold_seconds: 60,
+  }
+}
+
+// tokenPolicyOf 从列表条目取出可编辑副本，避免编辑面板直接改 store 行。
+export function tokenPolicyOf(item: TokenItem): TokenPolicy {
+  return {
+    watch_mode: item.watch_mode,
+    event_policy: { ...item.event_policy },
+    stop_hold_seconds: item.stop_hold_seconds,
+  }
+}
 export type HookConfig = z.infer<typeof hookConfigSchema>
 export type Instruction = z.infer<typeof instructionSchema>
 export type SessionSummary = z.infer<typeof sessionSummarySchema>
@@ -339,6 +388,8 @@ export const noticeItemSchema = z.object({
   read_at: z.string().nullable(),
   created_at: z.string(),
   session_id: z.string(),
+  // 非空表示这次值守挂起因超时结束（“等待已结束”）；旧响应缺键按空收。
+  hold_ended_at: z.string().nullable().optional(),
 })
 
 export const noticesListSchema = z.object({

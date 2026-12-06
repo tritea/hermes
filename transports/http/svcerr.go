@@ -65,9 +65,9 @@ func settingsPayload(s model.UserSettings) gin.H {
 	return gin.H{
 		"notify_email":          s.NotifyEmail,
 		"notify_push":           s.NotifyPush,
+		"notify_hourly_cap":     s.NotifyHourlyCap,
 		"grace_seconds":         s.GraceSeconds,
 		"wait_seconds":          s.WaitSeconds,
-		"presence_seconds":      s.PresenceSeconds,
 		"followup_seconds":      s.FollowupSeconds,
 		"deny_on_timeout":       s.DenyOnTimeout,
 		"deny_message":          s.DenyMessage,

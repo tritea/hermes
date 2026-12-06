@@ -10,6 +10,7 @@ import (
 
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/crypto"
+	servicestoken "git.podcode.net/podcode/hermes/services/token"
 )
 
 func TestCreate_PlaintextShownOnce(t *testing.T) {
@@ -77,9 +78,9 @@ func TestCreate_NameValidation(t *testing.T) {
 	require.Equal(t, 400, statusOf(t, err))
 
 	// 边界值合法：1 个与 64 个字符。
-	_, err = h.Svc.Create(ctxIP(), uid, "a")
+	_, err = h.Svc.Create(ctxIP(), uid, servicestoken.CreateInput{Name: "a"})
 	require.NoError(t, err)
-	_, err = h.Svc.Create(ctxIP(), uid, strings.Repeat("长", 64))
+	_, err = h.Svc.Create(ctxIP(), uid, servicestoken.CreateInput{Name: strings.Repeat("长", 64)})
 	require.NoError(t, err)
 }
 
@@ -88,7 +89,7 @@ func TestCreate_QuotaGuardAtTwenty(t *testing.T) {
 	uid := h.seedUser(t, "u@example.com", "user", model.UserStatusActive, nil)
 
 	for i := 0; i < model.APITokenMaxPerUser; i++ {
-		_, err := h.Svc.Create(ctxIP(), uid, fmt.Sprintf("名称%d", i))
+		_, err := h.Svc.Create(ctxIP(), uid, servicestoken.CreateInput{Name: fmt.Sprintf("名称%d", i)})
 		require.NoError(t, err)
 	}
 	// 第 21 个被拒：409 conflict。
@@ -101,7 +102,7 @@ func TestCreate_QuotaGuardAtTwenty(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, model.APITokenMaxPerUser)
 	require.NoError(t, h.Svc.Revoke(ctxIP(), uid, items[0].ID))
-	_, err = h.Svc.Create(ctxIP(), uid, "腾出名额后再建")
+	_, err = h.Svc.Create(ctxIP(), uid, servicestoken.CreateInput{Name: "腾出名额后再建"})
 	require.NoError(t, err)
 }
 
@@ -110,7 +111,7 @@ func TestCreate_PerUserQuotaOverride(t *testing.T) {
 	quota := 1
 	uid := h.seedUser(t, "quota@example.com", "user", model.UserStatusActive, &quota)
 
-	_, err := h.Svc.Create(ctxIP(), uid, "第一条")
+	_, err := h.Svc.Create(ctxIP(), uid, servicestoken.CreateInput{Name: "第一条"})
 	require.NoError(t, err)
 	err = createErr(h, uid, "第二条")
 	require.Equal(t, 409, statusOf(t, err), "管理员把额度调到 1 后第二个就被拒")
@@ -118,6 +119,6 @@ func TestCreate_PerUserQuotaOverride(t *testing.T) {
 
 // createErr 只取创建错误。
 func createErr(h *harness, userID, name string) error {
-	_, err := h.Svc.Create(ctxIP(), userID, name)
+	_, err := h.Svc.Create(ctxIP(), userID, servicestoken.CreateInput{Name: name})
 	return err
 }

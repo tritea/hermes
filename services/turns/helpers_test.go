@@ -62,6 +62,13 @@ func (h *harness) stopInput(sess model.ClaudeSession, mutate func(p *model.StopP
 		Session:     sess,
 		Payload:     payload,
 		HookEventID: newTurnID(),
+		// 默认值守开启、挂起 60 秒：追问窗口用例要这条路径；关闭值守的
+		// 用例在拿到输入后覆盖 Policy。
+		Policy: model.APITokenPolicy{
+			WatchMode:       true,
+			StopHoldSeconds: 60,
+			EventPolicy:     model.ResolveAPITokenEventPolicy(nil),
+		},
 	}
 }
 
@@ -123,6 +130,14 @@ func (h *harness) noticeRow(t *testing.T) model.Notice {
 	row, err := store.GetNoticeByID(context.Background(), h.UserID, raw.ID)
 	require.NoError(t, err)
 	return *row
+}
+
+// outboxRows 取属主的全部出站行（值守提醒的通知断言用）。
+func (h *harness) outboxRows(t *testing.T) []model.NotificationOutbox {
+	t.Helper()
+	var rows []model.NotificationOutbox
+	require.NoError(t, h.DB.Where("user_id = ?", h.UserID).Order("created_at ASC").Find(&rows).Error)
+	return rows
 }
 
 // drainHold 推进假时钟直到窗口分支的调用返回：计时器注册晚于断言点，

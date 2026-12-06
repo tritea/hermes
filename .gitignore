@@ -11,3 +11,6 @@ web/dist/*
 
 # 本机运行时配置：含真实密钥，绝不提交（样例是 etc/*.example）
 etc/config.yaml
+
+# 构建备份文件
+/hermes.exe~

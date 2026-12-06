@@ -31,6 +31,7 @@ type TokenStore interface {
 	GetAPITokenByID(ctx context.Context, userID, tokenID string) (*model.APIToken, error)
 	GetAPITokenByPublicID(ctx context.Context, publicID string) (*model.APIToken, error)
 	ListAPITokensByUser(ctx context.Context, userID string) ([]model.APIToken, error)
+	UpdateAPITokenPolicy(ctx context.Context, userID, tokenID string, patch model.APITokenPolicyPatch) (*model.APIToken, error)
 	CountValidAPITokensByUser(ctx context.Context, userID string, at time.Time) (int64, error)
 	RevokeAPITokenByID(ctx context.Context, userID, tokenID string, at time.Time) (bool, error)
 	TouchAPITokenUsage(ctx context.Context, userID, tokenID string, at time.Time, ip string) error

@@ -31,9 +31,10 @@ func TestSettingsFlow_Defaults(t *testing.T) {
 	s := settingsOf(t, k)
 	assert.Equal(t, false, s["notify_email"])
 	assert.Equal(t, false, s["notify_push"])
+	assert.Equal(t, float64(30), s["notify_hourly_cap"])
 	assert.Equal(t, float64(15), s["grace_seconds"])
 	assert.Equal(t, float64(300), s["wait_seconds"])
-	assert.Equal(t, float64(300), s["presence_seconds"])
+	assert.NotContains(t, s, "presence_seconds", "presence_seconds 已随 ADR-0007 移除")
 	assert.Equal(t, float64(60), s["followup_seconds"])
 	assert.Equal(t, float64(72), s["instruction_ttl_hours"])
 	assert.Equal(t, "zh-CN", s["locale"])
@@ -48,7 +49,7 @@ func TestSettingsFlow_PartialPatch(t *testing.T) {
 	s := settingsOf(t, k)
 	assert.Equal(t, true, s["notify_email"])
 	assert.Equal(t, float64(120), s["wait_seconds"])
-	assert.Equal(t, float64(300), s["presence_seconds"], "未给出的字段不动")
+	assert.Equal(t, float64(30), s["notify_hourly_cap"], "未给出的字段不动")
 
 	// 审计：settings.updated 一条，meta 带字段清单。
 	var entries []model.AuditEntry
@@ -63,9 +64,9 @@ func TestSettingsFlow_RangeValidationAllFields(t *testing.T) {
 	k := testkit.New(t)
 	k.NewUser("settings-range@example.com", "password-123")
 	status, env := k.DoJSON("PATCH", "/api/v1/settings", k.Token, map[string]any{
+		"notify_hourly_cap":     201,
 		"grace_seconds":         121,
 		"wait_seconds":          9,
-		"presence_seconds":      3601,
 		"followup_seconds":      301,
 		"instruction_ttl_hours": 0,
 		"locale":                "fr-FR",
@@ -78,9 +79,23 @@ func TestSettingsFlow_RangeValidationAllFields(t *testing.T) {
 	for _, d := range env.Error.Details {
 		fields[d.Field] = true
 	}
-	for _, want := range []string{"grace_seconds", "wait_seconds", "presence_seconds", "followup_seconds", "instruction_ttl_hours", "locale"} {
+	for _, want := range []string{"notify_hourly_cap", "grace_seconds", "wait_seconds", "followup_seconds", "instruction_ttl_hours", "locale"} {
 		assert.True(t, fields[want], "缺字段 %s: %+v", want, env.Error.Details)
 	}
+}
+
+// TestSettingsFlow_PresenceRemoved PATCH 传 presence_seconds 一律 400，
+// 不再静默忽略（ADR-0007）。
+func TestSettingsFlow_PresenceRemoved(t *testing.T) {
+	k := testkit.New(t)
+	k.NewUser("settings-presence@example.com", "password-123")
+	status, env := k.DoJSON("PATCH", "/api/v1/settings", k.Token,
+		map[string]any{"presence_seconds": 300, "wait_seconds": 120})
+	require.Equal(t, http.StatusBadRequest, status)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, "validation_failed", env.Error.Code)
+	require.Len(t, env.Error.Details, 1)
+	assert.Equal(t, "presence_seconds", env.Error.Details[0].Field)
 }
 
 func TestSettingsFlow_EmptyPatchRejected(t *testing.T) {
@@ -95,9 +110,9 @@ func TestSettingsFlow_BoundariesAccepted(t *testing.T) {
 	k := testkit.New(t)
 	k.NewUser("settings-bounds@example.com", "password-123")
 	status, env := k.DoJSON("PATCH", "/api/v1/settings", k.Token, map[string]any{
+		"notify_hourly_cap":     200,
 		"grace_seconds":         0,
 		"wait_seconds":          10,
-		"presence_seconds":      3600,
 		"followup_seconds":      300,
 		"instruction_ttl_hours": 720,
 		"locale":                "en-US",

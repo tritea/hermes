@@ -92,6 +92,30 @@ func (s *Store) CountValidAPITokensByUser(ctx context.Context, userID string, at
 	return count, nil
 }
 
+// UpdateAPITokenPolicy 更新属主一条 Token 的值守策略，返回更新后的完整行。
+// 只动属主的记录；行不存在或不属于该用户时返回 model.ErrNotFound。
+// 字段按 patch 的非 nil 项落库，event_policy 由调用方编码成 JSON 文本。
+func (s *Store) UpdateAPITokenPolicy(ctx context.Context, userID, tokenID string, patch model.APITokenPolicyPatch) (*model.APIToken, error) {
+	fields := map[string]any{}
+	if patch.WatchMode != nil {
+		fields["watch_mode"] = *patch.WatchMode
+	}
+	if patch.EventPolicy != nil {
+		fields["event_policy"] = *patch.EventPolicy
+	}
+	if patch.StopHoldSeconds != nil {
+		fields["stop_hold_seconds"] = *patch.StopHoldSeconds
+	}
+	if len(fields) > 0 {
+		if err := dbtx.From(ctx, s.db).Model(&model.APIToken{}).
+			Where("id = ? AND user_id = ?", tokenID, userID).
+			Updates(fields).Error; err != nil {
+			return nil, fmt.Errorf("failed to update api token policy: %w", err)
+		}
+	}
+	return s.GetAPITokenByID(ctx, userID, tokenID)
+}
+
 // RevokeAPITokenByID 吊销属主的一条未吊销 Token：带条件更新，只对
 // revoked_at IS NULL 的行生效。命中返回 true；行不存在、不属于该属主
 // 或已吊销返回 false。

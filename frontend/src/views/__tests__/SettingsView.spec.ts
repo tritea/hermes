@@ -32,7 +32,7 @@ function settingsRow(overrides: Partial<UserSettings> = {}): UserSettings {
     notify_push: false,
     grace_seconds: 15,
     wait_seconds: 300,
-    presence_seconds: 300,
+    notify_hourly_cap: 30,
     followup_seconds: 60,
     deny_on_timeout: false,
     deny_message: '',
@@ -150,6 +150,43 @@ describe('SettingsView 通知渠道', () => {
     await toggle(wrapper, 'settings-email-toggle').trigger('click')
     await flush()
     expect(toggle(wrapper, 'settings-email-toggle').attributes('aria-checked')).toBe('false')
+  })
+
+  it('移除“在电脑前判定”，新增通知节流上限（10–200）', async () => {
+    getSettings.mockResolvedValue(settingsRow())
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    expect(wrapper.find('[data-testid="settings-presence_seconds"]').exists()).toBe(false)
+    const cap = wrapper.find('[data-testid="settings-notify_hourly_cap"]')
+    expect(cap.exists()).toBe(true)
+    expect((cap.find('input').element as HTMLInputElement).value).toBe('30')
+  })
+
+  it('通知节流上限失焦即 PATCH notify_hourly_cap', async () => {
+    getSettings.mockResolvedValue(settingsRow())
+    patchSettings.mockImplementation((update) => Promise.resolve(settingsRow(update)))
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    const input = wrapper.find('[data-testid="settings-notify_hourly_cap"] input')
+    await input.setValue('45')
+    await input.trigger('blur')
+    await flush()
+    expect(patchSettings).toHaveBeenCalledWith({ notify_hourly_cap: 45 })
+  })
+
+  it('通知节流上限越界不提交并提示范围', async () => {
+    getSettings.mockResolvedValue(settingsRow())
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    const input = wrapper.find('[data-testid="settings-notify_hourly_cap"] input')
+    await input.setValue('5')
+    await input.trigger('blur')
+    await flush()
+    expect(patchSettings).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('请输入 10 到 200 之间的整数')
   })
 
   it('关闭推送开关走撤销', async () => {

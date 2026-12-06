@@ -1,4 +1,4 @@
-// stop.go：HandleStop——§3.3 决策树的落地与追问窗口的挂起循环。
+// stop.go：HandleStop——ADR-0007 的值守分派与挂起循环。
 package turns
 
 import (
@@ -6,41 +6,58 @@ import (
 	"time"
 
 	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/realtime"
 	"git.podcode.net/podcode/hermes/services/instructions"
 	"git.podcode.net/podcode/hermes/services/notices"
 )
 
 // StopInput 是一次 Stop 上报交给服务的全部信息：登记后的会话行（含唯一键，
-// 状态改动按它写回）、解码后的载荷与入口记录 ID（指令的 delivered_event_id
-// 记它——送达记录显示是哪次事件带走的）。
+// 状态改动按它写回）、解码后的载荷、入口记录 ID（指令的 delivered_event_id
+// 记它——送达记录显示是哪次事件带走的）与这条上报所用 Token 的值守策略。
 type StopInput struct {
 	UserID      string
 	Session     model.ClaudeSession
 	Payload     model.StopPayload
 	HookEventID string
+	Policy      model.APITokenPolicy
 }
 
-// StopResult 是决策树的分派结果：封闭回应与入口记录的 outcome 词汇
-// （held：这次调用被追问窗口挂起；passed：立即放行）。
+// StopResult 是分派结果：封闭回应与入口记录的 outcome 词汇
+// （held：这次调用被值守挂起；passed：立即放行）。
 type StopResult struct {
 	Response model.HookResponse
 	Outcome  string
 }
 
-// HandleStop 处理一轮工作结束（system-design 3.3，从上到下）：
-//  1. 队列里有指令（任何 Stop）：认领（via=turn_end）并带指令续做，
-//     不开追问窗口；会话回到 running。
-//  2. stop_hook_active 为真且队列空：回空回应，不开窗口、不发提醒
+// 取消待发通知的原因（写进出站行的 last_error，排障可见）。
+const (
+	cancelReasonInstruction = "instruction continued the turn during stop hold"
+	cancelReasonDisconnect  = "client disconnected during stop hold"
+)
+
+// HandleStop 处理一轮工作结束（ADR-0007）：
+//  1. 值守关闭（默认）：立即回空回应，不建提醒、不发通知、不认领队列；
+//     会话置 idle，排队指令留到下一次 UserPromptSubmit 送达。
+//  2. 值守开启且队列里有指令：认领（via=turn_end）并带指令续做，
+//     不开挂起窗口；会话回到 running。
+//  3. stop_hook_active 为真且队列空：回空回应，不挂起、不发提醒
 //     （这次结束紧接在带指令续做之后，spike FINDINGS S5）。
-//  3. 在电脑前或后台任务未完：回空回应，不发提醒；会话置 idle。
-//  4. 其它：创建 turn_finished 提醒（带最后一条回复）并开追问窗口，
-//     挂起这次调用等待指令到达或窗口结束。
+//  4. 值守开启且队列空：创建 turn_finished 提醒（带最后一条回复），通知
+//     按宽限入队（挂起时长小于宽限时取挂起结束时刻），然后把这次调用挂起
+//     最多 stop_hold_seconds 秒。期间到达的指令认领（via=followup）、取消
+//     待发通知并带指令续做；到点回空回应并把提醒标为“等待已结束”；
+//     对端断开则取消待发通知后回空回应。
 //
 // 任何环节失败都不改变“回 200 空回应”的承诺：失败即退回（architecture.md
-// 第 1 节），并尽量把会话停在 idle（一轮工作结束且不在追问窗口内）。
+// 第 1 节），并尽量把会话停在 idle。
 func (s *Service) HandleStop(ctx context.Context, in StopInput) (StopResult, error) {
-	params := s.paramsFor(ctx, in.UserID)
-	// 第 1 步的认领覆盖 stop_hook_active 与普通 Stop 两种情形：决策树
+	// ADR-0007：值守关闭时 Stop 立即放行，不建提醒、不发通知，也不认领
+	// 队列——排队指令留到下一次 UserPromptSubmit。presence 启发式已废除。
+	if !in.Policy.WatchMode {
+		s.patchSession(ctx, &in.Session, idlePatch())
+		return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomePassed}, nil
+	}
+	// 值守开启时，认领覆盖 stop_hook_active 与普通 Stop 两种情形：决策树
 	// 的前两支合并为“认领到指令就续做”。认领失败按空队列继续（失败即
 	// 退回：降级为放行，绝不让 Claude Code 卡在结束上）。
 	claimed := s.claim(ctx, in.UserID, in.Session.ID, model.InstructionDeliveredViaTurnEnd, in.HookEventID)
@@ -49,79 +66,97 @@ func (s *Service) HandleStop(ctx context.Context, in StopInput) (StopResult, err
 		return StopResult{Response: model.BlockHookResponse(claimed.Context), Outcome: model.HookOutcomeHeld}, nil
 	}
 	if in.Payload.StopHookActive {
-		// 续做后的结束：不再开窗口、不发提醒（票 11 验收清单第 3 条）。
+		// 续做后的结束：不再挂起、不发提醒（票 11 验收清单第 3 条）。
 		s.patchSession(ctx, &in.Session, idlePatch())
 		return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomePassed}, nil
 	}
-	if model.ClaudeSessionPresent(in.Session.LastLocalPromptAt, s.clock.Now(), params.presence) || in.Payload.BackgroundBusy() {
-		// 在电脑前，或只是暂停等后台任务：直接放行，不发提醒。
-		s.patchSession(ctx, &in.Session, idlePatch())
-		return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomePassed}, nil
+	return s.holdStop(ctx, in)
+}
+
+// holdStop 是值守开启的 Stop 路径：创建提醒、按宽限入队通知，然后挂起
+// 调用等待指令到达、挂起到点或对端断开。
+func (s *Service) holdStop(ctx context.Context, in StopInput) (StopResult, error) {
+	params := s.stopParamsFor(ctx, in.UserID)
+	// 时长按 Token 策略的取值范围收紧（15–600，默认 60）：HTTP 路径已由
+	// APIToken.Policy() 归一化，这里再兜一层直接调用方。
+	holdSeconds := in.Policy.StopHoldSeconds
+	if holdSeconds < model.APITokenStopHoldMinSeconds || holdSeconds > model.APITokenStopHoldMaxSeconds {
+		holdSeconds = model.APITokenStopHoldDefaultSeconds
 	}
-	// 第 4 步：创建提醒。创建失败降级为放行（失败即退回）。
-	if _, err := s.notices.CreateTurnFinished(ctx, notices.TurnFinishedInput{
+	hold := time.Duration(holdSeconds) * time.Second
+	now := s.clock.Now()
+	// 通知在宽限后发出；挂起时长比宽限短时，等挂起结束再发（否则通知
+	// 会在还能续做的时候打扰用户）。
+	notBefore := now.Add(params.grace)
+	if hold < params.grace {
+		notBefore = now.Add(hold)
+	}
+	// 订阅先于写库：指令“落库 → 发布总线”发生在行可见之后，先订阅保证
+	// 唤醒事件不会丢（丢事件的兜底是挂起计时器）。总线不可用时只等计时器。
+	var sub *realtime.Subscription
+	var subC <-chan realtime.Event
+	if s.bus != nil {
+		sub = s.bus.Subscribe(in.UserID)
+		defer sub.Close()
+		subC = sub.C
+	}
+	notice, err := s.notices.CreateTurnFinished(ctx, notices.TurnFinishedInput{
 		UserID:               in.UserID,
 		ClaudeSessionID:      in.Session.ID,
 		ProjectName:          in.Session.ProjectName,
 		LastAssistantMessage: in.Payload.LastAssistantMessage,
-	}); err != nil {
+		NotBefore:            &notBefore,
+	})
+	if err != nil {
+		// 提醒创建失败降级为放行（失败即退回）。
 		s.log.Warn("failed to create turn-finished notice", "session_id", in.Session.ID, "err", err)
 		s.patchSession(ctx, &in.Session, idlePatch())
 		return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomePassed}, nil
 	}
-	return s.holdFollowup(ctx, in, params)
-}
-
-// holdFollowup 开追问窗口并挂起这次调用（system-design 3.3 其它分支）：
-// 等待三件事中最早的一件——指令到达（认领 via=followup 并续做）、窗口
-// 结束、对端断开。窗口参数为 0（用户把 followup_seconds 配成 0）或总线
-// 不可用时降级为不挂起：直接放行，窗口不开启。
-func (s *Service) holdFollowup(ctx context.Context, in StopInput, params turnParams) (StopResult, error) {
-	if params.followup <= 0 || s.bus == nil {
-		s.patchSession(ctx, &in.Session, idlePatch())
-		return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomePassed}, nil
-	}
-	now := s.clock.Now()
-	// 状态登记不能跟着请求 context 一起死：对端在开窗的写库途中断开时
-	// （票 16 之前 TestFollowupWindowCtxCancel 的确定性缺陷：UPDATE 已
-	// 提交、收尾重读被取消，窗口留在行上没人收），登记用不受取消影响的
-	// context；取消信号只留在下面的 select 里。
+	// 状态登记不能跟着请求 context 一起死：对端在挂起途中断开时，登记用
+	// 不受取消影响的 context；取消信号只留在下面的 select 里。
 	dbCtx := context.WithoutCancel(ctx)
-	// 开窗：followup_until = now + followup_seconds。窗口期间会话保持
-	// running——§2.3 的 idle 定义是“一轮工作结束且不在追问窗口内”，
-	// 窗口结束（或断开）时由本循环落回 idle。
-	until := now.Add(params.followup)
-	if !s.patchSession(dbCtx, &in.Session, openWindowPatch(until)) {
-		// 开窗失败：放行，不开窗口（失败即退回）。
-		return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomePassed}, nil
-	}
-	// 订阅先于计时：指令“落库 → 发布总线”发生在行可见之后，先订阅保证
-	// 唤醒事件不会丢（丢事件的兜底是窗口计时器）。
-	sub := s.bus.Subscribe(in.UserID)
-	defer sub.Close()
-	timer := s.clock.After(params.followup)
+	// 挂起期间会话保持 running（§2.3 的 idle 是“一轮工作结束且不在追问
+	// 窗口内”），followup_until 记挂起结束时刻；登记失败不影响继续等待。
+	_ = s.patchSession(dbCtx, &in.Session, openWindowPatch(now.Add(hold)))
+	timer := s.clock.After(hold)
 	for {
 		select {
 		case <-timer:
-			// 窗口结束，没有指令：回空回应，会话落回 idle。
+			// 挂起到点，没有指令：回空回应，提醒标为“等待已结束”，
+			// 已排定的通知照常发出。
 			s.patchSession(dbCtx, &in.Session, idlePatch())
+			if err := s.notices.MarkHoldEnded(dbCtx, in.UserID, notice.ID); err != nil {
+				s.log.Warn("failed to mark notice hold ended",
+					"session_id", in.Session.ID, "notice_id", notice.ID, "err", err)
+			}
 			return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomeHeld}, nil
 		case <-ctx.Done():
-			// 对端断开（Claude Code 超时或退出）：窗口随之结束，回空
+			// 对端断开（Claude Code 超时或退出）：取消待发通知，回空
 			// 回应（写不写出都一样），会话落回 idle。
 			s.patchSession(dbCtx, &in.Session, idlePatch())
+			s.cancelNotice(dbCtx, in.UserID, notice.ID, cancelReasonDisconnect)
 			return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomeHeld}, nil
-		case <-sub.C:
+		case <-subC:
 			// 任何总线事件都可能是本会话的指令到达：认领（via=followup）
 			// 以数据库为准，认领不到（别人的指令、误唤醒）就继续等。
 			claimed := s.claim(dbCtx, in.UserID, in.Session.ID, model.InstructionDeliveredViaFollowup, in.HookEventID)
 			if claimed.Context == "" {
 				continue
 			}
-			// 指令已认领：关窗、会话回到 running，带指令续做。
+			// 指令已认领：关窗、会话回到 running、取消待发通知，带指令续做。
 			s.patchSession(dbCtx, &in.Session, runningPatch())
+			s.cancelNotice(dbCtx, in.UserID, notice.ID, cancelReasonInstruction)
 			return StopResult{Response: model.BlockHookResponse(claimed.Context), Outcome: model.HookOutcomeHeld}, nil
 		}
+	}
+}
+
+// cancelNotice 取消提醒还没发出的通知；失败只进日志——收尾路径不能让
+// 一次上报失败，宁可多一条通知也不卡住 Claude Code。
+func (s *Service) cancelNotice(ctx context.Context, userID, noticeID, reason string) {
+	if err := s.notices.CancelNotification(ctx, userID, noticeID, reason); err != nil {
+		s.log.Warn("failed to cancel notice notification", "notice_id", noticeID, "err", err)
 	}
 }
 
@@ -141,7 +176,7 @@ func (s *Service) claim(ctx context.Context, userID, sessionID, via, hookEventID
 
 // patchSession 把状态改动落到会话行上：复用登记行的唯一键，patch 按键
 // 翻译成 UPDATE。失败只进日志：状态改动不改“回 200 空回应”的承诺。
-// 返回是否成功，供开窗失败时降级判断。
+// 返回是否成功。
 func (s *Service) patchSession(ctx context.Context, sess *model.ClaudeSession, patch model.ClaudeSessionPatch) bool {
 	fresh := *sess
 	if _, _, err := s.sessions.UpsertClaudeSessionByKey(ctx, &fresh, patch); err != nil {
@@ -167,8 +202,8 @@ func idlePatch() model.ClaudeSessionPatch {
 	}
 }
 
-// openWindowPatch 开追问窗口的会话改动：窗口期间会话保持 running
-// （§2.3 的 idle 是“不在追问窗口内”），到期或指令到达时再改。
+// openWindowPatch 挂起期间的会话改动：会话保持 running，followup_until
+// 记挂起结束时刻；到期、指令到达或断开时再改。
 func openWindowPatch(until time.Time) model.ClaudeSessionPatch {
 	return model.ClaudeSessionPatch{
 		State:      model.ClaudeSessionStateRunning,

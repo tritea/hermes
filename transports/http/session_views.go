@@ -31,18 +31,18 @@ type sessionViewHandlers struct {
 
 // list 处理 GET /sessions?state=&page&limit（api.md 第 8 节）。
 //
-// @Summary     会话列表
-// @Description 分页返回当前用户的会话（api.md 第 8 节）：状态、来源 Token、项目目录与最近活动，最近活动的在前。
-// @Tags        会话
-// @Produce     json
-// @Security    BearerAuth
-// @Param       state query    string false "running、waiting、idle 或 ended"
-// @Param       page  query    int    false "页码，默认 1"
-// @Param       limit query    int    false "每页条数，默认 20，最大 100"
-// @Success     200   {object} http.SessionsPageDoc
-// @Failure     400   {object} httpx.Envelope "validation_failed：state 不合法"
-// @Failure     401   {object} httpx.Envelope "unauthorized：请先登录"
-// @Router      /api/v1/sessions [get]
+//	@Summary		会话列表
+//	@Description	分页返回当前用户的会话（api.md 第 8 节）：状态、来源 Token、项目目录与最近活动，最近活动的在前。
+//	@Tags			会话
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			state	query		string	false	"running、waiting、idle 或 ended"
+//	@Param			page	query		int		false	"页码，默认 1"
+//	@Param			limit	query		int		false	"每页条数，默认 20，最大 100"
+//	@Success		200		{object}	http.SessionsPageDoc
+//	@Failure		400		{object}	httpx.Envelope	"validation_failed：state 不合法"
+//	@Failure		401		{object}	httpx.Envelope	"unauthorized：请先登录"
+//	@Router			/api/v1/sessions [get]
 func (h *sessionViewHandlers) list(c *gin.Context) {
 	page, limit, ok := pageParams(c)
 	if !ok {
@@ -68,16 +68,16 @@ func (h *sessionViewHandlers) list(c *gin.Context) {
 
 // detail 处理 GET /sessions/{id}（api.md 第 8 节）：会话摘要加排队指令数。
 //
-// @Summary     会话详情
-// @Description 返回当前用户的一条会话：摘要与排队中的指令数（api.md 第 8 节）。未知或不属于当前用户按 404（api.md 第 2 节）。
-// @Tags        会话
-// @Produce     json
-// @Security    BearerAuth
-// @Param       id  path     string true "会话 ID"
-// @Success     200 {object} http.SessionDetailDoc
-// @Failure     401 {object} httpx.Envelope "unauthorized"
-// @Failure     404 {object} httpx.Envelope "not_found：不存在或不属于当前用户"
-// @Router      /api/v1/sessions/{id} [get]
+//	@Summary		会话详情
+//	@Description	返回当前用户的一条会话：摘要与排队中的指令数（api.md 第 8 节）。未知或不属于当前用户按 404（api.md 第 2 节）。
+//	@Tags			会话
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"会话 ID"
+//	@Success		200	{object}	http.SessionDetailDoc
+//	@Failure		401	{object}	httpx.Envelope	"unauthorized"
+//	@Failure		404	{object}	httpx.Envelope	"not_found：不存在或不属于当前用户"
+//	@Router			/api/v1/sessions/{id} [get]
 func (h *sessionViewHandlers) detail(c *gin.Context) {
 	view, queued, err := h.sessions.Get(c.Request.Context(), userIDOf(c), c.Param("id"))
 	if err != nil {
@@ -89,18 +89,18 @@ func (h *sessionViewHandlers) detail(c *gin.Context) {
 
 // events 处理 GET /sessions/{id}/events?page&limit：只含元数据。
 //
-// @Summary     会话事件时间线
-// @Description 分页返回该会话的入口记录（api.md 第 8 节）：只含元数据——事件名、处理结果、HTTP 状态、延迟与请求 ID，不含载荷内容。
-// @Tags        会话
-// @Produce     json
-// @Security    BearerAuth
-// @Param       id    path     string true  "会话 ID"
-// @Param       page  query    int    false "页码，默认 1"
-// @Param       limit query    int    false "每页条数，默认 20，最大 100"
-// @Success     200   {object} http.SessionEventsPageDoc
-// @Failure     401   {object} httpx.Envelope "unauthorized"
-// @Failure     404   {object} httpx.Envelope "not_found：不存在或不属于当前用户"
-// @Router      /api/v1/sessions/{id}/events [get]
+//	@Summary		会话事件时间线
+//	@Description	分页返回该会话的入口记录（api.md 第 8 节）：只含元数据——事件名、处理结果、HTTP 状态、延迟与请求 ID，不含载荷内容。
+//	@Tags			会话
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		string	true	"会话 ID"
+//	@Param			page	query		int		false	"页码，默认 1"
+//	@Param			limit	query		int		false	"每页条数，默认 20，最大 100"
+//	@Success		200		{object}	http.SessionEventsPageDoc
+//	@Failure		401		{object}	httpx.Envelope	"unauthorized"
+//	@Failure		404		{object}	httpx.Envelope	"not_found：不存在或不属于当前用户"
+//	@Router			/api/v1/sessions/{id}/events [get]
 func (h *sessionViewHandlers) events(c *gin.Context) {
 	page, limit, ok := pageParams(c)
 	if !ok {

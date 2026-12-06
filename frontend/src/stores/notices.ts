@@ -16,6 +16,8 @@ export interface NoticesEntry {
   readAt: string | null
   createdAt: string
   sessionId: string
+  // holdEndedAt 非空表示值守挂起因超时结束（“等待已结束”，ADR-0007）。
+  holdEndedAt: string | null
   // seq 保序用：REST 来的行没有序号，记 -1（增量事件在前面插入）。
   seq: number
 }
@@ -63,6 +65,7 @@ export const useNoticesStore = defineStore('notices', {
         readAt: null,
         createdAt: notice.created_at ?? ev.created_at,
         sessionId: notice.session_id ?? '',
+        holdEndedAt: notice.hold_ended_at ?? null,
         seq: ev.seq,
       }
       this.items = [entry, ...this.items.filter((it) => it.id !== ev.ref_id)].slice(0, noticeCap)
@@ -98,6 +101,7 @@ function noticeEntryOf(row: NoticeItem): NoticesEntry {
     readAt: row.read_at,
     createdAt: row.created_at,
     sessionId: row.session_id,
+    holdEndedAt: row.hold_ended_at ?? null,
     seq: -1,
   }
 }

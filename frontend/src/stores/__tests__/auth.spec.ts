@@ -36,7 +36,7 @@ const user = {
     notify_push: false,
     grace_seconds: 15,
     wait_seconds: 300,
-    presence_seconds: 300,
+    notify_hourly_cap: 30,
     followup_seconds: 60,
     deny_on_timeout: false,
     deny_message: '',

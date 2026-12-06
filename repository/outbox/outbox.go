@@ -84,6 +84,23 @@ func (s *Store) MarkCancelled(ctx context.Context, id, reason string) (bool, err
 	return result.RowsAffected > 0, nil
 }
 
+// CancelPendingByRef 取消一个源对象全部还没发出的行（票 02）：值守
+// 挂起被指令续做或对端断开打断时，提醒的通知不应再发。返回取消的行数；
+// 终态行不动（status='pending' 守卫）。
+func (s *Store) CancelPendingByRef(ctx context.Context, userID, refType, refID, reason string) (int64, error) {
+	result := dbtx.From(ctx, s.db).Model(&model.NotificationOutbox{}).
+		Where("user_id = ? AND ref_type = ? AND ref_id = ? AND status = ?",
+			userID, refType, refID, model.OutboxStatusPending).
+		Updates(map[string]any{
+			"status":     model.OutboxStatusCancelled,
+			"last_error": reason,
+		})
+	if result.Error != nil {
+		return 0, fmt.Errorf("failed to cancel pending notifications: %w", result.Error)
+	}
+	return result.RowsAffected, nil
+}
+
 // MarkSendFailed 记一次发送失败：attempts 加一、last_error 记原因。
 // 重试次数未到上限时行保持 pending 并把 not_before 推到下一次重试时刻
 // （持久队列的重试：不丢），到上限时标为 failed（终态）。

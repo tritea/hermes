@@ -118,6 +118,7 @@ func defaultSettings(userID string, now time.Time) *model.UserSettings {
 		UserID:              userID,
 		NotifyEmail:         false,
 		NotifyPush:          false,
+		NotifyHourlyCap:     model.NotifyHourlyCapDefault,
 		GraceSeconds:        15,
 		WaitSeconds:         300,
 		PresenceSeconds:     300,

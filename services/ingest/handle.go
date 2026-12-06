@@ -24,8 +24,10 @@ type Input struct {
 // 返回封闭回应。返回值永远是一个合法回应（本票只有空回应），第二个值是
 // 落库的入口记录；error 只在防御性兜底路径上出现，调用方对它也回空回应。
 //
-// 结果与入口记录的对应关系（api.md 第 4 节、system-design 1.2）：
-//   - 四个已知事件、载荷可用：登记会话，outcome=passed；
+// 结果与入口记录的对应关系（api.md 第 4 节、system-design 1.2、ADR-0007）：
+//   - 四个已知事件、Token 接入了该事件、载荷可用：登记会话，outcome=passed
+//     （Stop 的值守分支记 held）；
+//   - 四个已知事件、Token 未接入：只回空回应，不登记会话，outcome=unhandled；
 //   - 四个已知事件、载荷无法处理（畸形 JSON、缺 session_id）：不登记会话，
 //     outcome=failed；
 //   - 其它事件（PreToolUse、SessionStart、Notification…）：只回空回应，
@@ -35,6 +37,14 @@ func (s *Service) Ingest(ctx context.Context, in Input) (model.HookResponse, mod
 	eventName, known := model.HookEventFromPath(in.EventPath)
 	if !known {
 		return s.finish(ctx, in, in.EventPath, model.HookOutcomeUnhandled, "", start, model.EmptyHookResponse())
+	}
+	// 事件接入策略（ADR-0007）：这条 Token 没接入的事件一律回空丢回本机，
+	// 只记一条 unhandled 入口记录——不登记会话、不建请求/提醒、不存储。
+	policy := in.Token.Policy()
+	if !policy.EventPolicy[in.EventPath] {
+		s.log.Info("hook event not connected for token",
+			"event", in.EventPath, "token_id", in.Token.ID)
+		return s.finish(ctx, in, eventName, model.HookOutcomeUnhandled, "", start, model.EmptyHookResponse())
 	}
 	fresh, patch, err := planSession(eventName, in, start)
 	if err != nil {
@@ -61,7 +71,7 @@ func (s *Service) Ingest(ctx context.Context, in Input) (model.HookResponse, mod
 	// 这次调用多挂一个追问窗口。会话登记失败（sess 为 nil）或编排不可用
 	// （nil）按降级处理：立即回空回应。
 	if eventName == model.HookEventStop && s.turns != nil && sess != nil {
-		return s.handleStop(ctx, in, sess, start)
+		return s.handleStop(ctx, in, sess, start, policy)
 	}
 	return s.finish(ctx, in, eventName, model.HookOutcomePassed, sessionIDOf(sess), start, model.EmptyHookResponse())
 }
@@ -74,11 +84,11 @@ func sessionIDOf(sess *model.ClaudeSession) string {
 	return sess.ID
 }
 
-// handleStop 处理一轮工作结束（system-design 3.3）：把登记后的会话行与
-// 载荷交给 turns 编排，入口记录按分派结果记 held（追问窗口挂起）或
+// handleStop 处理一轮工作结束（ADR-0007）：把登记后的会话行、载荷与
+// Token 值守策略交给 turns 编排，入口记录按分派结果记 held（值守挂起）或
 // passed（立即放行）。编排返回错误按降级收尾：回空回应（失败即退回）。
 // eventID 先生成：turn_end 与 followup 送达的 delivered_event_id 记它。
-func (s *Service) handleStop(ctx context.Context, in Input, sess *model.ClaudeSession, start time.Time) (model.HookResponse, model.HookEvent, error) {
+func (s *Service) handleStop(ctx context.Context, in Input, sess *model.ClaudeSession, start time.Time, policy model.APITokenPolicy) (model.HookResponse, model.HookEvent, error) {
 	payload, err := model.DecodeStop(in.Body)
 	if err != nil {
 		return s.finish(ctx, in, model.HookEventStop, model.HookOutcomeFailed, sess.ID, start, model.EmptyHookResponse())
@@ -91,6 +101,7 @@ func (s *Service) handleStop(ctx context.Context, in Input, sess *model.ClaudeSe
 		Session:     *sess,
 		Payload:     payload,
 		HookEventID: eventID,
+		Policy:      policy,
 	})
 	if err != nil {
 		s.log.Error("turn coordination failed", "session_id", sess.ID, "err", err)

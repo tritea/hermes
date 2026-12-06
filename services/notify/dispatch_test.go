@@ -215,3 +215,57 @@ func TestDispatch_ThrottleSuppressedWithAudit(t *testing.T) {
 }
 
 func oidN(i int) string { return "out-" + string(rune('a'+i%26)) + time.Duration(i).String() }
+
+// TestDispatch_ThrottleHonorsUserCap 节流阈值读用户设置 notify_hourly_cap：
+// 调到 10 时第 11 条被取消，调到 100 时已有 30 条仍照常发送（ADR-0007）。
+func TestDispatch_ThrottleHonorsUserCap(t *testing.T) {
+	seedSent := func(h *harness, n int) {
+		now := h.clk.Now()
+		for i := 0; i < n; i++ {
+			at := now.Add(-time.Duration(i+1) * time.Minute)
+			h.outbox.rows = append(h.outbox.rows, model.NotificationOutbox{
+				ID: oidN(i), UserID: testUser, Channel: model.OutboxChannelEmail,
+				Kind: model.OutboxKindRequestPending, Status: model.OutboxStatusSent,
+				SentAt: &at, NotBefore: at, CreatedAt: at,
+			})
+		}
+	}
+
+	t.Run("custom lower cap suppresses", func(t *testing.T) {
+		h := newHarness(t)
+		h.set.byUser[testUser].NotifyHourlyCap = 10
+		seedSent(h, 10)
+		h.clk.Advance(time.Second)
+		requireNoErr(t, h.svc.EnqueueRequestNotification(context.Background(), testUser, testReq, h.clk.Now()))
+		h.clk.Advance(5 * time.Second)
+		res, err := h.svc.DispatchOnce(context.Background())
+		requireNoErr(t, err)
+		if res.Cancelled != 1 || len(h.mail.messages) != 0 {
+			t.Fatalf("上限 10 时第 11 条应被取消: %+v mail=%d", res, len(h.mail.messages))
+		}
+		if got := h.audit.entries[0].Meta["reason"]; got == nil {
+			t.Fatalf("取消应带原因: %+v", h.audit.entries)
+		}
+	})
+
+	t.Run("custom higher cap allows", func(t *testing.T) {
+		h := newHarness(t)
+		h.set.byUser[testUser].NotifyHourlyCap = 100
+		seedSent(h, model.NotificationThrottlePerHour)
+		h.clk.Advance(time.Second)
+		requireNoErr(t, h.svc.EnqueueRequestNotification(context.Background(), testUser, testReq, h.clk.Now()))
+		h.clk.Advance(5 * time.Second)
+		res, err := h.svc.DispatchOnce(context.Background())
+		requireNoErr(t, err)
+		if res.Sent != 1 || len(h.mail.messages) != 1 {
+			t.Fatalf("上限 100 时第 31 条应发送: %+v mail=%d", res, len(h.mail.messages))
+		}
+	})
+}
+
+func requireNoErr(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("意外错误: %v", err)
+	}
+}

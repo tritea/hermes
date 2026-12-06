@@ -7,17 +7,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"git.podcode.net/podcode/hermes/model"
+	servicestoken "git.podcode.net/podcode/hermes/services/token"
 )
 
 func TestHookConfig_MatchesAPISpec(t *testing.T) {
 	h := start(t)
 	uid := h.seedUser(t, "u@example.com", "user", model.UserStatusActive, nil)
 
-	cfg, err := h.Svc.HookConfig(ctxIP(), uid)
+	cfg, err := h.Svc.HookConfig(ctxIP(), uid, "")
 	require.NoError(t, err)
 
-	// public_url 来自配置。
+	// public_url 来自配置；未指定 token_id 时带说明。
 	assert.Equal(t, testPublicURL, cfg.PublicURL)
+	assert.NotEmpty(t, cfg.Note, "未指定 token_id 应带说明")
 
 	// 四组事件（api.md 第 4 节模板的顺序）。
 	require.Len(t, cfg.Events, 4)
@@ -64,10 +66,47 @@ func TestHookConfig_TimeoutsFollowSettings(t *testing.T) {
 		Where("user_id = ?", uid).
 		Updates(map[string]any{"wait_seconds": 10, "followup_seconds": 0}).Error)
 
-	cfg, err := h.Svc.HookConfig(ctxIP(), uid)
+	cfg, err := h.Svc.HookConfig(ctxIP(), uid, "")
 	require.NoError(t, err)
 	assert.Equal(t, 40, cfg.Timeouts["permission-request"], "等待窗口 10 + 30")
 	assert.Equal(t, 30, cfg.Timeouts["stop"], "追问窗口 0 + 30")
 	assert.Equal(t, 25, cfg.Timeouts["user-prompt-submit"])
 	assert.Equal(t, 5, cfg.Timeouts["session-end"])
+}
+
+// TestHookConfig_FiltersByTokenPolicy 未接入的事件不出现在模板里；指定
+// token_id 时不带“未指定”的说明。
+func TestHookConfig_FiltersByTokenPolicy(t *testing.T) {
+	h := start(t)
+	uid := h.seedUser(t, "filter@example.com", "user", model.UserStatusActive, nil)
+	issued, err := h.Svc.Create(ctxIP(), uid, servicestoken.CreateInput{
+		Name:        "只接前两个",
+		EventPolicy: map[string]bool{"stop": false, "session-end": false},
+	})
+	require.NoError(t, err)
+
+	cfg, err := h.Svc.HookConfig(ctxIP(), uid, issued.Token.ID)
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Note)
+	var keys []string
+	for _, ev := range cfg.Events {
+		keys = append(keys, ev.Key)
+	}
+	assert.ElementsMatch(t, []string{"permission-request", "user-prompt-submit"}, keys)
+	assert.NotContains(t, cfg.Hooks, "Stop")
+	assert.NotContains(t, cfg.Hooks, "SessionEnd")
+	assert.NotContains(t, cfg.Timeouts, "stop")
+	assert.NotContains(t, cfg.Timeouts, "session-end")
+}
+
+// TestHookConfig_UnknownTokenNotFound 别人的 token_id 按 404，不泄露存在性。
+func TestHookConfig_UnknownTokenNotFound(t *testing.T) {
+	h := start(t)
+	uid := h.seedUser(t, "filter-owner@example.com", "user", model.UserStatusActive, nil)
+	other := h.seedUser(t, "filter-other@example.com", "user", model.UserStatusActive, nil)
+	_, tok := h.mustCreate(t, uid, "别人的")
+
+	_, err := h.Svc.HookConfig(ctxIP(), other, tok.ID)
+	require.Equal(t, 404, statusOf(t, err))
+	assert.Equal(t, model.CodeNotFound, codeOf(t, err))
 }

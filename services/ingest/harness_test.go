@@ -17,6 +17,7 @@ import (
 	"git.podcode.net/podcode/hermes/pkg/contextx"
 	"git.podcode.net/podcode/hermes/pkg/crypto"
 	"git.podcode.net/podcode/hermes/pkg/database"
+	"git.podcode.net/podcode/hermes/pkg/mail"
 	"git.podcode.net/podcode/hermes/pkg/migrate"
 	"git.podcode.net/podcode/hermes/pkg/realtime"
 	repository "git.podcode.net/podcode/hermes/repository"
@@ -25,14 +26,22 @@ import (
 	hookeventrepo "git.podcode.net/podcode/hermes/repository/hookevent"
 	instructionrepo "git.podcode.net/podcode/hermes/repository/instruction"
 	noticerepo "git.podcode.net/podcode/hermes/repository/notice"
+	outboxrepo "git.podcode.net/podcode/hermes/repository/outbox"
 	sessionrepo "git.podcode.net/podcode/hermes/repository/session"
+	userrepo "git.podcode.net/podcode/hermes/repository/user"
 	userfeedrepo "git.podcode.net/podcode/hermes/repository/userfeed"
 	servicesingest "git.podcode.net/podcode/hermes/services/ingest"
 	servicesinstructions "git.podcode.net/podcode/hermes/services/instructions"
 	servicesnotices "git.podcode.net/podcode/hermes/services/notices"
+	servicesnotify "git.podcode.net/podcode/hermes/services/notify"
 	servicesturns "git.podcode.net/podcode/hermes/services/turns"
 	servicesuserfeed "git.podcode.net/podcode/hermes/services/userfeed"
 )
+
+// okMail 是记录型邮件渠道：值守提醒的通知入队需要渠道已配置。
+type okMail struct{}
+
+func (okMail) Send(context.Context, mail.Message) error { return nil }
 
 // harness 是 ingest 用例的宿主：真实仓储 + 假时钟 + 一条播种的 Token。
 type harness struct {
@@ -90,11 +99,17 @@ func startWith(t *testing.T, sessions servicesingest.SessionStore, events servic
 	return &harness{DB: db, Clock: fake, Svc: svc, Token: *tok, Plain: plain}
 }
 
-// startFull 是带指令队列的宿主：真实仓储 + 指令服务 + 提醒域 + turns
-// 编排（票 10 的送达路径与票 11 的一轮结束路径都用）。
+// startFull 是带指令队列的宿主：真实仓储 + 指令服务 + 提醒域 + 通知域 +
+// turns 编排（票 10 的送达路径与票 02 的值守 Stop 路径都用）。
 func startFull(t *testing.T) *harness {
 	t.Helper()
 	h := startWith(t, nil, nil)
+	now := h.Clock.Now()
+	require.NoError(t, userrepo.NewStore(h.DB).CreateSettings(context.Background(), &model.UserSettings{
+		UserID: h.Token.UserID, NotifyEmail: true, NotifyHourlyCap: 30,
+		GraceSeconds: 15, WaitSeconds: 300,
+		InstructionTTLHours: 72, Locale: "zh-CN", UpdatedAt: now, CreatedAt: now,
+	}))
 	tx := repository.NewTxRunner(h.DB)
 	bus := realtime.NewBus()
 	feed := servicesuserfeed.New(servicesuserfeed.Config{Clock: h.Clock, Tx: tx,
@@ -110,15 +125,21 @@ func startFull(t *testing.T) *harness {
 	})
 	noticeStore, err := noticerepo.NewStore(h.DB, newTestCodec())
 	require.NoError(t, err)
+	notifySvc := servicesnotify.New(servicesnotify.Config{
+		Clock: h.Clock, Outbox: outboxrepo.NewStore(h.DB),
+		Settings: userrepo.NewStore(h.DB), Mail: okMail{},
+	})
 	noticesSvc := servicesnotices.New(servicesnotices.Config{
-		Clock: h.Clock, Tx: tx, Store: noticeStore, Feed: feed, Bus: bus})
+		Clock: h.Clock, Tx: tx, Store: noticeStore, Feed: feed, Bus: bus,
+		Notifications: notifySvc})
 	turnsSvc := servicesturns.New(servicesturns.Config{
 		Clock:        h.Clock,
 		Sessions:     sessionrepo.NewStore(h.DB),
+		Settings:     userrepo.NewStore(h.DB),
 		Instructions: instructionsSvc,
 		Notices:      noticesSvc,
 		Bus:          bus,
-		Hooks:        config.HooksConfig{PresenceSeconds: 300, FollowupSeconds: 60},
+		Hooks:        config.HooksConfig{GraceSeconds: 15},
 	})
 	h.Svc = servicesingest.New(servicesingest.Config{
 		Clock:        h.Clock,

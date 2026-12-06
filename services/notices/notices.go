@@ -33,6 +33,7 @@ type NoticeStore interface {
 	GetNoticeByID(ctx context.Context, userID, noticeID string) (*model.Notice, error)
 	ListNoticesByUser(ctx context.Context, userID string, page, limit int) ([]model.Notice, int64, error)
 	MarkNoticeRead(ctx context.Context, userID, noticeID string, at time.Time) (bool, error)
+	MarkNoticeHoldEnded(ctx context.Context, userID, noticeID string, at time.Time) (bool, error)
 }
 
 // FeedAppender 是用户事件流的写入能力，由 services/userfeed.Service 实现。
@@ -40,10 +41,13 @@ type FeedAppender interface {
 	Append(ctx context.Context, userID string, typ model.UserEventType, refID string, payload map[string]any) (model.UserEvent, error)
 }
 
-// NotificationEnqueuer 是通知出站表的入队能力（票 13）：提醒创建时
-// 与提醒行同事务写出站行。由 services/notify.Service 实现。
+// NotificationEnqueuer 是通知出站表的入队与取消能力（票 13、票 02）：
+// 提醒创建时与提醒行同事务写出站行（not_before 由调用方决定，值守模式
+// 下是宽限或挂起结束时刻）；指令续做或对端断开时取消还没发出的行。
+// 由 services/notify.Service 实现。
 type NotificationEnqueuer interface {
-	EnqueueNoticeNotification(ctx context.Context, userID, noticeID string) error
+	EnqueueNoticeNotificationAt(ctx context.Context, userID, noticeID string, notBefore time.Time) error
+	CancelNoticeNotification(ctx context.Context, userID, noticeID, reason string) error
 }
 
 // Config 是构造参数。Clock、Tx、Store、Feed 必填；Bus 与 Notifications
@@ -134,6 +138,33 @@ func (s *Service) MarkRead(ctx context.Context, userID, noticeID string) (*model
 		row.ReadAt = ptrOf(now)
 	}
 	return row, nil
+}
+
+// MarkHoldEnded 把一条提醒标为“等待已结束”（ADR-0007、票 02）：值守
+// 挂起到点时调用。标记是幂等的——已经标过的行不再改写。查不到、非属主
+// 或已标记都不报错（收尾路径不能让一次上报失败）。
+func (s *Service) MarkHoldEnded(ctx context.Context, userID, noticeID string) error {
+	ok, err := s.store.MarkNoticeHoldEnded(ctx, userID, noticeID, s.clock.Now())
+	if err != nil {
+		return fmt.Errorf("failed to mark notice hold ended: %w", err)
+	}
+	if !ok {
+		s.log.Debug("notice hold-ended marker missed", "notice_id", noticeID)
+	}
+	return nil
+}
+
+// CancelNotification 取消一条提醒还没发出的通知（票 02）：指令续做或
+// 对端断开时调用。通知域不可用（nil）时无事可做；取消失败只返回错误，
+// 由调用方决定是否进日志。
+func (s *Service) CancelNotification(ctx context.Context, userID, noticeID, reason string) error {
+	if s.notifications == nil {
+		return nil
+	}
+	if err := s.notifications.CancelNoticeNotification(ctx, userID, noticeID, reason); err != nil {
+		return fmt.Errorf("failed to cancel notice notification: %w", err)
+	}
+	return nil
 }
 
 // ptrOf 构造时间指针的小帮手。

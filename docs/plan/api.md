@@ -99,7 +99,7 @@
 {"type": "http", "url": "<public_url>/api/v1/hooks/<event>", "headers": {"Authorization": "Bearer <API Token>"}, "timeout": <秒>}
 ```
 
-`timeout` 的取值：`permission-request` 是等待窗口加 30 秒，`stop` 是追问窗口加 30 秒，`user-prompt-submit` 是 25 秒，`session-end` 是 5 秒。
+`timeout` 的取值：`permission-request` 是等待窗口加 30 秒，`stop` 是追问窗口加 30 秒（指定 `token_id` 且该 Token 开启值守时，改用 `stop_hold_seconds` 加 30 秒），`user-prompt-submit` 是 25 秒，`session-end` 是 5 秒。
 
 ## 5. 认证
 
@@ -127,12 +127,16 @@
 
 | 方法与路径 | 请求 | 回应 |
 |---|---|---|
-| `POST /tokens` | `{name}` | 201，`{id, name, token, created_at}`。`token` 是明文，只在这里出现一次 |
-| `GET /tokens` | | 列表，不含明文：`{id, name, public_id, created_at, last_used_at, revoked_at}` |
+| `POST /tokens` | `{name, watch_mode?, event_policy?, stop_hold_seconds?}` | 201，`{id, name, token, created_at}`。`token` 是明文，只在这里出现一次 |
+| `GET /tokens` | | 列表，不含明文：`{id, name, public_id, watch_mode, event_policy, stop_hold_seconds, created_at, last_used_at, revoked_at}` |
+| `PATCH /tokens/{id}` | `{watch_mode?, event_policy?, stop_hold_seconds?}` | 更新后的 Token，字段同列表条目 |
 | `DELETE /tokens/{id}` | | 204，吊销 |
-| `GET /tokens/hook-config` | | 模板与说明：`{public_url, events: [{key, label, required}], hooks, timeouts, instructions: {user, project}}` |
+| `GET /tokens/hook-config` | `?token_id=` | 模板与说明：`{public_url, note?, events: [{key, label, required}], hooks, timeouts, instructions: {user, project}}` |
 
 - 名称 1 到 64 个字符。每个用户最多 20 个有效的 Token。
+- 每个 Token 带值守策略（ADR-0007）：`watch_mode` 默认 `false`；`event_policy` 是四个事件键（`permission-request`、`stop`、`user-prompt-submit`、`session-end`）到 bool 的映射，缺省键视为接入，出现未知键返回 400；`stop_hold_seconds` 范围 15 到 600，默认 60。创建后可随时 `PATCH`，修改立即生效，不需要重启 Claude Code。
+- `event_policy` 在回应里总是补齐四个键，缺省视为接入。`PATCH` 里给出的 `event_policy` 是整张映射的替换值。
+- `GET /tokens/hook-config` 指定 `token_id` 时只包含该 Token 接入的事件，未接入的事件不出现在 `events`、`hooks` 与 `timeouts` 里；值守开启时 `stop` 的超时是 `stop_hold_seconds` 加 30 秒。未指定 `token_id` 时返回全部事件，并在 `note` 里说明如何按 Token 过滤。别人的 `token_id` 返回 404。
 - 模板里的 Authorization 值是占位符 `Bearer __TOKEN__`，由页面用创建时拿到的明文替换。服务端不保存明文，所以事后无法再生成带 Token 的配置。
 - `instructions` 是两段说明文字，分别告诉用户用户级配置和项目级配置放在哪个文件里，以及项目级配置不要放进可提交的文件。
 
@@ -207,11 +211,13 @@
 
 | 方法与路径 | 请求 | 回应 |
 |---|---|---|
-| `GET /settings` | | 用户设置 |
+| `GET /settings` | | 用户设置，含通知渠道开关、`notify_hourly_cap` 与等待参数 |
 | `PATCH /settings` | 设置的部分字段 | 更新后的设置，逐项校验取值范围 |
 | `GET /push/vapid-key` | | `{public_key}`，没有配置时 404 |
 | `POST /push/subscriptions` | `{endpoint, keys: {p256dh, auth}}` | 201 |
 | `DELETE /push/subscriptions` | `{endpoint}` | 204 |
+
+`notify_hourly_cap` 是每渠道每小时的通知上限，范围 10 到 200，默认 30，由通知分发器读取。`presence_seconds` 已随 ADR-0007 移除：`GET` 不再返回，`PATCH` 传入即 400 `validation_failed`。
 
 ## 11. 管理员
 

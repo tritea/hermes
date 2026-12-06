@@ -43,6 +43,7 @@ import type {
   SettingsUpdate,
   TokenCreated,
   TokenItem,
+  TokenPolicyPatch,
   User,
   UserSettings,
   VapidKey,
@@ -154,8 +155,14 @@ export function listTokens(): Promise<TokenItem[]> {
   return request({ method: 'GET', path: '/tokens', schema: z.array(tokenItemSchema) }).then((r) => r.data)
 }
 
-export function createToken(name: string): Promise<TokenCreated> {
-  return request({ method: 'POST', path: '/tokens', body: { name }, schema: tokenCreatedSchema }).then((r) => r.data)
+export function createToken(name: string, policy: TokenPolicyPatch = {}): Promise<TokenCreated> {
+  return request({ method: 'POST', path: '/tokens', body: { name, ...policy }, schema: tokenCreatedSchema }).then((r) => r.data)
+}
+
+// patchToken 部分更新一条 Token 的值守策略（api.md 第 6 节）；回应是
+// 更新后的完整列表条目。
+export function patchToken(id: string, patch: TokenPolicyPatch): Promise<TokenItem> {
+  return request({ method: 'PATCH', path: `/tokens/${id}`, body: patch, schema: tokenItemSchema }).then((r) => r.data)
 }
 
 export function revokeToken(id: string): Promise<void> {

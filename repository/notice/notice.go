@@ -128,6 +128,18 @@ func (s *Store) MarkNoticeRead(ctx context.Context, userID, noticeID string, at 
 	return result.RowsAffected > 0, nil
 }
 
+// MarkNoticeHoldEnded 把值守挂起到点的提醒标为“等待已结束”：只写
+// hold_ended_at 仍为空的行（先到先得，幂等）。返回是否本次写入。
+func (s *Store) MarkNoticeHoldEnded(ctx context.Context, userID, noticeID string, at time.Time) (bool, error) {
+	result := dbtx.From(ctx, s.db).Model(&model.Notice{}).
+		Where("user_id = ? AND id = ? AND hold_ended_at IS NULL", userID, noticeID).
+		Update("hold_ended_at", at)
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to mark notice hold ended: %w", result.Error)
+	}
+	return result.RowsAffected > 0, nil
+}
+
 // GetNoticeNotificationMeta 取属主一条提醒的通知源字段（标题）。
 // 查不到或不属于该用户一律 model.ErrNotFound。
 func (s *Store) GetNoticeNotificationMeta(ctx context.Context, userID, noticeID string) (*model.NoticeNotificationMeta, error) {
