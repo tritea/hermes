@@ -139,6 +139,18 @@ func (s *Store) ActivateUserByID(ctx context.Context, userID string, now time.Ti
 	return nil
 }
 
+// CountAdmins 统计角色为 admin 的用户数量（不论状态）。首次初始化的
+// 判定用它：库里存在至少一个管理员即视为已初始化（api.md 第 13 节）。
+func (s *Store) CountAdmins(ctx context.Context) (int64, error) {
+	var count int64
+	if err := dbtx.From(ctx, s.db).Model(&model.User{}).
+		Where("role = ?", model.UserRoleAdmin).
+		Count(&count).Error; err != nil {
+		return 0, fmt.Errorf("failed to count admins: %w", err)
+	}
+	return count, nil
+}
+
 // CountActiveAdmins 统计状态为 active 的管理员数量，
 // 供“不能停用最后一个管理员”的守卫使用。
 func (s *Store) CountActiveAdmins(ctx context.Context) (int64, error) {

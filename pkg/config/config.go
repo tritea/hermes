@@ -14,6 +14,7 @@ type Config struct {
 	Mail         MailConfig         `mapstructure:"mail"`
 	Crypto       CryptoConfig       `mapstructure:"crypto"`
 	Registration RegistrationConfig `mapstructure:"registration"`
+	Setup        SetupConfig        `mapstructure:"setup"`
 	Hooks        HooksConfig        `mapstructure:"hooks"`
 	Retention    RetentionConfig    `mapstructure:"retention"`
 	WebPush      WebPushConfig      `mapstructure:"webpush"`
@@ -81,6 +82,13 @@ type RetentionConfig struct {
 // RegistrationConfig 是注册方式的初始值。
 type RegistrationConfig struct {
 	Mode string `mapstructure:"mode"` // open | closed
+}
+
+// SetupConfig 是首次初始化的配置（api.md 第 13 节）。
+type SetupConfig struct {
+	// Code 固定初始化码（环境变量 HERMES_SETUP_CODE）。空串表示每次启动
+	// 随机生成；未初始化时才会被使用与打印。
+	Code string `mapstructure:"code"`
 }
 
 // HooksConfig 是 hook 处理的默认值与上限。

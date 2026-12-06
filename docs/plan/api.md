@@ -28,8 +28,10 @@
 | 401 | `invalid_credentials` | 邮箱或密码不正确 |
 | 403 | `forbidden` | 凭证没有权限，例如用 API Token 访问非 hook 接口 |
 | 403 | `registration_closed` | 注册当前没有开放 |
+| 403 | `invalid_setup_code` | 首次初始化的初始化码不正确 |
 | 404 | `not_found` | 资源不存在，或不属于当前用户 |
 | 409 | `request_not_pending` | 请求已经结束，不再接受决策 |
+| 409 | `already_initialized` | 服务已完成初始化，初始化接口不再可用 |
 | 409 | `conflict` | 其它状态冲突 |
 | 413 | `payload_too_large` | 请求体超过上限 |
 | 429 | `rate_limited` | 触发频率限制，`meta.retry_after` 给出秒数 |
@@ -253,3 +255,18 @@ hermes admin user set-status --email <邮箱> --status active|disabled
 | `GET /readyz` | 数据库可达且迁移是最新的返回 200，否则 503 |
 
 这两个路径不带 `/api.md` 第 1 节声明的 `/api/v1` 前缀。
+
+## 13. 首次初始化
+
+管理员不存在时（库里没有 `role=admin` 的用户），服务提供一次性初始化：启动日志打印初始化码与配置页地址，配置页凭码创建首个管理员、设置注册方式、填写 SMTP。初始化完成后这两个接口永久关闭，提交恒回 409；命令行 `hermes admin user add` 保留，仍可创建已验证用户。
+
+| 方法与路径 | 请求 | 回应 |
+|---|---|---|
+| `GET /setup/status` | | 未初始化：`{initialized:false, registration_mode_default, smtp:{configured,host,port,username,from,encryption}}`；已初始化：`{initialized:true}` |
+| `POST /setup` | `{code,email,password,registration_mode,smtp?}` | 201：`{access_token,refresh_token,user}` |
+
+- 初始化码：未初始化时每次启动生成 8 位无易混字符的随机码（`crypto/rand`），只打印在启动日志；可用配置 `setup.code`（环境变量 `HERMES_SETUP_CODE`）固定。初始化成功后码作废，之后不再打印。
+- `registration_mode` 只接受 `open` 与 `closed`（与第 11 节一致）。
+- `smtp` 可省略；字段也可省略，缺项回退配置文件里的 `mail.smtp`。口令只进不出：`GET /setup/status` 永远不回传口令。
+- 提交成功后创建的用户是已验证的 `admin`，并按 `registration_mode` 写系统设置；带 `smtp` 时持久化为运行时覆盖，之后注册验证码邮件与通知分发都优先使用覆盖值。
+- 错误：码错误 403 `invalid_setup_code`（常数时间比较，每个地址每分钟最多 10 次，超出 429 `rate_limited`）；已初始化 409 `already_initialized`；邮箱、口令、注册方式或 SMTP 取值不合法 400 `validation_failed`。

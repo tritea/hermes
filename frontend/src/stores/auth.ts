@@ -4,7 +4,7 @@
 import { defineStore } from 'pinia'
 import { changePassword, forgotPassword, login, logout, me, register, resendCode, resetPassword, verifyEmail } from '@/api/endpoints'
 import { clearTokens, getRefreshToken, hasTokens, setTokens } from '@/api/storage'
-import type { User } from '@/api/schema'
+import type { IssuedLogin, User } from '@/api/schema'
 
 interface AuthState {
   user: User | null
@@ -30,6 +30,11 @@ export const useAuthStore = defineStore('auth', {
       setTokens(issued.access_token, issued.refresh_token)
       this.user = issued.user
       this.signedIn = true
+    },
+    // completeSetup 把首次初始化成功签发的令牌入账：与登录走同一条路径
+    // （存凭证、记用户、置响应式登录标记）。
+    completeSetup(issued: IssuedLogin): void {
+      this.applyIssued(issued)
     },
     // bootstrap 启动时恢复登录态：有凭证但还没有用户视图时拉一次。
     // 失败不阻塞进入页面——凭证失效时第一个请求会走 401 续期流程。

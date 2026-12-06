@@ -578,6 +578,91 @@ definitions:
         example: 300
         type: integer
     type: object
+  http.SetupRequestDoc:
+    properties:
+      code:
+        example: AB12CD34
+        type: string
+      email:
+        type: string
+      password:
+        type: string
+      registration_mode:
+        enum:
+        - open
+        - closed
+        example: open
+        type: string
+      smtp:
+        $ref: '#/definitions/http.SetupSMTPInputDoc'
+    type: object
+  http.SetupResponseDoc:
+    properties:
+      access_token:
+        type: string
+      refresh_token:
+        type: string
+      user:
+        $ref: '#/definitions/http.UserPayload'
+    type: object
+  http.SetupSMTPDoc:
+    properties:
+      configured:
+        type: boolean
+      encryption:
+        enum:
+        - starttls
+        - smtps
+        - none
+        example: starttls
+        type: string
+      from:
+        example: Hermes <no-reply@example.com>
+        type: string
+      host:
+        example: smtp.example.com
+        type: string
+      port:
+        example: 587
+        type: integer
+      username:
+        example: no-reply@example.com
+        type: string
+    type: object
+  http.SetupSMTPInputDoc:
+    properties:
+      encryption:
+        enum:
+        - starttls
+        - smtps
+        - none
+        example: starttls
+        type: string
+      from:
+        type: string
+      host:
+        type: string
+      password:
+        type: string
+      port:
+        example: 587
+        type: integer
+      username:
+        type: string
+    type: object
+  http.SetupStatusDoc:
+    properties:
+      initialized:
+        type: boolean
+      registration_mode_default:
+        enum:
+        - open
+        - closed
+        example: open
+        type: string
+      smtp:
+        $ref: '#/definitions/http.SetupSMTPDoc'
+    type: object
   http.StreamEventItem:
     properties:
       created_at:
@@ -2112,6 +2197,69 @@ paths:
       summary: 更新用户设置
       tags:
       - 设置
+  /api/v1/setup:
+    post:
+      consumes:
+      - application/json
+      description: 凭初始化码创建首个已验证管理员（api.md 第 13 节），按 registration_mode 写系统设置，若带 smtp
+        则持久化；成功后初始化码作废、接口永久关闭（后续请求 409）。同一地址每分钟最多 10 次尝试。
+      parameters:
+      - description: 初始化码、管理员邮箱与口令、注册方式、可选 SMTP
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.SetupRequestDoc'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.SetupResponseDoc'
+              type: object
+        "400":
+          description: validation_failed：邮箱、口令、注册方式或 SMTP 取值不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: invalid_setup_code：初始化码不正确
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "409":
+          description: already_initialized：服务已完成初始化
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "429":
+          description: rate_limited：每个地址每分钟 10 次
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      summary: 完成首次初始化
+      tags:
+      - 初始化
+  /api/v1/setup/status:
+    get:
+      description: 未初始化时返回初始化表单的默认值（api.md 第 13 节）：注册方式与生效的 SMTP（口令绝不回传）；已初始化时只返回
+        initialized=true。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.SetupStatusDoc'
+              type: object
+      summary: 初始化状态
+      tags:
+      - 初始化
   /api/v1/tokens:
     get:
       description: 列出属主的全部 Token：id、名称、public_id、时间与值守策略（watch_mode、event_policy、stop_hold_seconds）；永远没有明文。event_policy

@@ -2129,6 +2129,108 @@
                 }
             }
         },
+        "/api/v1/setup": {
+            "post": {
+                "description": "凭初始化码创建首个已验证管理员（api.md 第 13 节），按 registration_mode 写系统设置，若带 smtp 则持久化；成功后初始化码作废、接口永久关闭（后续请求 409）。同一地址每分钟最多 10 次尝试。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "初始化"
+                ],
+                "summary": "完成首次初始化",
+                "parameters": [
+                    {
+                        "description": "初始化码、管理员邮箱与口令、注册方式、可选 SMTP",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.SetupRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/httpx.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/http.SetupResponseDoc"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "validation_failed：邮箱、口令、注册方式或 SMTP 取值不合法",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "403": {
+                        "description": "invalid_setup_code：初始化码不正确",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "already_initialized：服务已完成初始化",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "429": {
+                        "description": "rate_limited：每个地址每分钟 10 次",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/setup/status": {
+            "get": {
+                "description": "未初始化时返回初始化表单的默认值（api.md 第 13 节）：注册方式与生效的 SMTP（口令绝不回传）；已初始化时只返回 initialized=true。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "初始化"
+                ],
+                "summary": "初始化状态",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/httpx.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/http.SetupStatusDoc"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/tokens": {
             "get": {
                 "security": [
@@ -3351,6 +3453,128 @@
                 "wait_seconds": {
                     "type": "integer",
                     "example": 300
+                }
+            }
+        },
+        "http.SetupRequestDoc": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "example": "AB12CD34"
+                },
+                "email": {
+                    "type": "string"
+                },
+                "password": {
+                    "type": "string"
+                },
+                "registration_mode": {
+                    "type": "string",
+                    "enum": [
+                        "open",
+                        "closed"
+                    ],
+                    "example": "open"
+                },
+                "smtp": {
+                    "$ref": "#/definitions/http.SetupSMTPInputDoc"
+                }
+            }
+        },
+        "http.SetupResponseDoc": {
+            "type": "object",
+            "properties": {
+                "access_token": {
+                    "type": "string"
+                },
+                "refresh_token": {
+                    "type": "string"
+                },
+                "user": {
+                    "$ref": "#/definitions/http.UserPayload"
+                }
+            }
+        },
+        "http.SetupSMTPDoc": {
+            "type": "object",
+            "properties": {
+                "configured": {
+                    "type": "boolean"
+                },
+                "encryption": {
+                    "type": "string",
+                    "enum": [
+                        "starttls",
+                        "smtps",
+                        "none"
+                    ],
+                    "example": "starttls"
+                },
+                "from": {
+                    "type": "string",
+                    "example": "Hermes \u003cno-reply@example.com\u003e"
+                },
+                "host": {
+                    "type": "string",
+                    "example": "smtp.example.com"
+                },
+                "port": {
+                    "type": "integer",
+                    "example": 587
+                },
+                "username": {
+                    "type": "string",
+                    "example": "no-reply@example.com"
+                }
+            }
+        },
+        "http.SetupSMTPInputDoc": {
+            "type": "object",
+            "properties": {
+                "encryption": {
+                    "type": "string",
+                    "enum": [
+                        "starttls",
+                        "smtps",
+                        "none"
+                    ],
+                    "example": "starttls"
+                },
+                "from": {
+                    "type": "string"
+                },
+                "host": {
+                    "type": "string"
+                },
+                "password": {
+                    "type": "string"
+                },
+                "port": {
+                    "type": "integer",
+                    "example": 587
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.SetupStatusDoc": {
+            "type": "object",
+            "properties": {
+                "initialized": {
+                    "type": "boolean"
+                },
+                "registration_mode_default": {
+                    "type": "string",
+                    "enum": [
+                        "open",
+                        "closed"
+                    ],
+                    "example": "open"
+                },
+                "smtp": {
+                    "$ref": "#/definitions/http.SetupSMTPDoc"
                 }
             }
         },

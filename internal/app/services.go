@@ -38,6 +38,7 @@ import (
 	servicesrequests "git.podcode.net/podcode/hermes/services/requests"
 	servicessessions "git.podcode.net/podcode/hermes/services/sessions"
 	servicessettings "git.podcode.net/podcode/hermes/services/settings"
+	servicessetup "git.podcode.net/podcode/hermes/services/setup"
 	servicestoken "git.podcode.net/podcode/hermes/services/token"
 	servicesturns "git.podcode.net/podcode/hermes/services/turns"
 	servicesuserfeed "git.podcode.net/podcode/hermes/services/userfeed"
@@ -59,6 +60,7 @@ type Services struct {
 	Notify       *servicesnotify.Service
 	Admin        *servicesadmin.Service
 	Sessions     *servicessessions.Service
+	Setup        *servicessetup.Service
 	// Realtime 是进程内事件总线的唯一实例：userfeed（票 12 的写入唤醒）、
 	// requests（票 07 的挂起循环）与 turns（票 11 的追问窗口循环）共用，
 	// 装配层不得再建第二个。
@@ -84,16 +86,24 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 	auditRepo := auditrepo.NewStore(db)
 	audits := servicesaudit.NewRecorder(auditRepo)
 	tx := repository.NewTxRunner(db)
-	var sender servicesaccount.MailSender = mail.NewSMTPSender(mail.SMTPConfig{
+	// 管理端仓储先建：注册开关的播种与读取、SMTP 覆盖的读取都在这里。
+	adminRepo := adminrepo.NewStore(db)
+	baseSMTP := mail.SMTPConfig{
 		Host:       cfg.Mail.SMTP.Host,
 		Port:       cfg.Mail.SMTP.Port,
 		Username:   cfg.Mail.SMTP.Username,
 		Password:   cfg.Mail.SMTP.Password,
 		From:       cfg.Mail.SMTP.From,
 		Encryption: cfg.Mail.SMTP.Encryption,
-	})
+	}
+	// 发信走 Provider：每次发送解析 system_settings 的 SMTP 覆盖，
+	// 缺项回退配置（api.md 第 13 节）。测试注入的假渠道覆盖一切。
+	var sender servicesaccount.MailSender
 	if deps.Mail != nil {
 		sender = deps.Mail
+	} else {
+		sender = mail.NewProvider(baseSMTP,
+			&smtpOverrideReader{admins: adminRepo, codec: recordCodec}, deps.Log)
 	}
 	var pushChannel servicesnotify.PushSender
 	if deps.Push != nil {
@@ -120,7 +130,6 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 	// registration.mode，api.md/§5）；已存在就不动，管理员的改动不被覆盖。
 	// 表还不存在（未迁移的库，system-design 3.8 第 2 步会拒绝启动）时跳过：
 	// 闸门读不到行按 closed，是正确的过渡状态。
-	adminRepo := adminrepo.NewStore(db)
 	if db.Migrator().HasTable(&model.SystemSetting{}) {
 		if err := adminRepo.EnsureSystemSetting(context.Background(),
 			model.SystemSettingKeyRegistrationMode,
@@ -278,6 +287,23 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Instructions: instructionStore,
 		Events:       hookeventrepo.NewStore(db),
 	})
+	// 首次初始化（票 01）：管理员不存在时提供一次性初始化码、状态查询
+	// 与提交接口。用户创建复用 account，登录发行复用 auth。
+	setupSvc, err := servicessetup.New(servicessetup.Config{
+		Clock:                   deps.Clock,
+		Users:                   users,
+		Settings:                adminRepo,
+		Account:                 accountSvc,
+		Issuer:                  authSvc,
+		Codec:                   recordCodec,
+		BaseSMTP:                baseSMTP,
+		RegistrationModeDefault: cfg.Registration.Mode,
+		CodeFromConfig:          cfg.Setup.Code,
+		Log:                     deps.Log,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to build setup service: %w", err)
+	}
 	return &Services{
 		Account:      accountSvc,
 		Auth:         authSvc,
@@ -292,6 +318,7 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Notify:       notifySvc,
 		Admin:        adminSvc,
 		Sessions:     sessionsSvc,
+		Setup:        setupSvc,
 		Realtime:     bus,
 	}, nil
 }

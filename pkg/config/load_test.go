@@ -85,6 +85,16 @@ func TestLoad_UTF8BOM(t *testing.T) {
 // 以 "config file not found" 开头，并提示检查 ConfigMap 挂载（k3s 最常见的坑）。
 // 注意：测试名不能含 “ConfigMap”——t.TempDir() 用测试名建目录，
 // 会把断言的片段混进路径里，让断言变成恒真。
+// TestLoad_SetupCodeFromEnv：setup.code 是可选项，环境变量
+// HERMES_SETUP_CODE 能覆盖它（首次初始化码的固定入口）。
+func TestLoad_SetupCodeFromEnv(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("HERMES_SETUP_CODE", "AB12CD34")
+	cfg, err := config.Load("")
+	require.NoError(t, err)
+	assert.Equal(t, "AB12CD34", cfg.Setup.Code)
+}
+
 func TestLoad_MissingFile_ErrorIsActionable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent", "config.yaml")
 	_, err := config.Load(path)

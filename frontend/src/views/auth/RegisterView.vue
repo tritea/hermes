@@ -7,6 +7,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
+import { getSetupStatus } from '@/api/endpoints'
 import { useAuthStore } from '@/stores/auth'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -17,6 +18,10 @@ const email = ref('')
 const password = ref('')
 const confirm = ref('')
 const submitting = ref(false)
+// setupHint：注册被拒且服务端尚未初始化时显示“先去初始化”的提示条。
+// 状态只在注册失败的错误路径上懒加载，正常访问不多发请求。
+const setupHint = ref(false)
+const checkingSetup = ref(false)
 
 const passwordValid = computed<boolean>(() => {
   const value = password.value
@@ -25,6 +30,27 @@ const passwordValid = computed<boolean>(() => {
 })
 
 const mismatch = computed<boolean>(() => confirm.value !== '' && password.value !== confirm.value)
+
+// isRegistrationClosed 收注册闸门的错误码：服务端固定用
+// registration_closed；register_closed 是早期约定的别名，一并兼容。
+function isRegistrationClosed(err: ApiError): boolean {
+  return err.status === 403 && (err.code === 'registration_closed' || err.code === 'register_closed')
+}
+
+// setupUninitialized 懒查初始化状态：查不到（网络/解析失败）按已初始化
+// 处理，退回原来的错误提示，不误报“请先初始化”。
+async function setupUninitialized(): Promise<boolean> {
+  if (checkingSetup.value) return false
+  checkingSetup.value = true
+  try {
+    const status = await getSetupStatus()
+    return !status.initialized
+  } catch {
+    return false
+  } finally {
+    checkingSetup.value = false
+  }
+}
 
 async function submit(): Promise<void> {
   if (submitting.value) return
@@ -41,6 +67,10 @@ async function submit(): Promise<void> {
     await auth.signUp(email.value.trim(), password.value)
     await router.push({ path: '/verify', query: { email: email.value.trim() } })
   } catch (err) {
+    if (err instanceof ApiError && isRegistrationClosed(err)) {
+      setupHint.value = await setupUninitialized()
+      if (setupHint.value) return
+    }
     showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
   } finally {
     submitting.value = false
@@ -56,6 +86,10 @@ async function submit(): Promise<void> {
     </div>
     <div class="auth-card">
       <h1 class="auth-page__title">{{ t('auth.registerTitle') }}</h1>
+      <div v-if="setupHint" class="setup-banner" role="alert" data-testid="register-setup-banner">
+        <span>{{ t('setup.registerHint') }}</span>
+        <router-link to="/setup">{{ t('setup.toSetup') }}</router-link>
+      </div>
       <van-form @submit="submit">
         <div class="auth-fields">
           <van-field
@@ -66,6 +100,7 @@ async function submit(): Promise<void> {
             type="email"
             inputmode="email"
             autocomplete="email"
+            data-testid="register-email"
           />
           <van-field
             v-model="password"
@@ -74,6 +109,7 @@ async function submit(): Promise<void> {
             :placeholder="t('auth.password')"
             type="password"
             autocomplete="new-password"
+            data-testid="register-password"
           />
           <van-field
             v-model="confirm"
@@ -83,6 +119,7 @@ async function submit(): Promise<void> {
             type="password"
             autocomplete="new-password"
             :error-message="mismatch ? t('auth.passwordMismatch') : ''"
+            data-testid="register-confirm"
           />
         </div>
         <p class="auth-page__hint">{{ t('auth.passwordRule') }}</p>
@@ -101,4 +138,25 @@ async function submit(): Promise<void> {
 
 <style lang="scss" scoped>
 @use '@/styles/auth-page';
+
+// 未初始化提示条：注册被拒时指出下一步（去 /setup），而不是只报一句错误。
+.setup-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin-bottom: var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-sm);
+  background: var(--warning-tint);
+  font-size: var(--fs-13);
+  line-height: 1.5;
+  color: var(--ink-1);
+
+  a {
+    color: var(--accent);
+    font-weight: 600;
+    text-decoration: none;
+  }
+}
 </style>
