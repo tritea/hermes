@@ -69,7 +69,7 @@ describe('SettingsView 通知渠道', () => {
     expect(toggle(wrapper, 'settings-push-toggle').attributes('aria-checked')).toBe('false')
   })
 
-  it('邮箱渲染在 label 行：整行宽、按字符断行，长邮箱不溢出', async () => {
+  it('邮箱渲染在 value 槽：与标题同行，单行标记', async () => {
     getSettings.mockResolvedValue(settingsRow())
     const auth = useAuthStore()
     auth.user = {
@@ -85,10 +85,11 @@ describe('SettingsView 通知渠道', () => {
     await flush()
 
     const cell = wrapper.find('[data-testid="settings-email"]')
-    const email = cell.find('.van-cell__label .settings-page__email')
-    expect(email.exists()).toBe(true)
-    expect(email.text()).toBe('a-very-long-local-part@example.com')
-    expect(email.classes()).toContain('settings-page__email')
+    const value = cell.find('.van-cell__value')
+    expect(value.exists()).toBe(true)
+    expect(value.text()).toBe('a-very-long-local-part@example.com')
+    expect(cell.find('.van-cell__label').exists()).toBe(false)
+    expect(cell.classes()).toContain('settings-page__email-cell')
   })
 
   it('打开邮件开关走 PATCH notify_email', async () => {

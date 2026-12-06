@@ -200,13 +200,13 @@ async function signOut(): Promise<void> {
       <div class="settings-page__section">
         <h2 class="section-title">{{ t('settings.account') }}</h2>
         <van-cell-group inset>
-          <!-- 邮箱放 label 行：value 槽在窄屏被压到 40/60 分栏，长邮箱
-               会折行两行；label 占整行宽，长邮箱按字符断行不再溢出。 -->
-          <van-cell :title="t('auth.email')" data-testid="settings-email">
-            <template #label>
-              <span class="settings-page__email">{{ auth.user?.email ?? '—' }}</span>
-            </template>
-          </van-cell>
+          <!-- 邮箱放 value 槽，与标题同一行；窄屏超长时省略号截断而非折行。 -->
+          <van-cell
+            :title="t('auth.email')"
+            :value="auth.user?.email ?? '—'"
+            data-testid="settings-email"
+            class="settings-page__email-cell"
+          />
           <van-cell :title="t('admin.title')" :value="auth.user?.role ?? '—'" :to="auth.user?.role === 'admin' ? '/admin' : undefined" is-link />
         </van-cell-group>
       </div>
@@ -321,12 +321,10 @@ async function signOut(): Promise<void> {
     margin-bottom: var(--sp-5);
   }
 
-  &__email {
-    display: block;
-    font-size: var(--fs-13);
-    line-height: 1.5;
-    color: var(--ink-2);
-    word-break: break-all;
+  &__email-cell :deep(.van-cell__value) {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   &__unit {
