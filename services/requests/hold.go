@@ -104,6 +104,15 @@ func (s *Service) AwaitPermission(ctx context.Context, in AwaitInput) (AwaitResu
 		if err := s.notifications.EnqueueRequestNotification(ctx, in.UserID, req.ID, graceUntil); err != nil {
 			s.log.Warn("failed to enqueue request notification", "request_id", req.ID, "err", err)
 		}
+		// 临近超时提醒（P2-03）：等待窗口足够长（≥2 分钟）时，在窗口
+		// 结束前 60 秒补一条提醒。请求先被处理时分发器会按"已结束"取消；
+		// 入队失败只进日志（失败即退回）。
+		if params.wait >= nearTimeoutMinWaitSeconds {
+			near := now.Add(time.Duration(params.wait)*time.Second - nearTimeoutLeadSeconds*time.Second)
+			if err := s.notifications.EnqueueNearTimeoutNotification(ctx, in.UserID, req.ID, near); err != nil {
+				s.log.Warn("failed to enqueue near-timeout notification", "request_id", req.ID, "err", err)
+			}
+		}
 	}
 	// 用户事件流（api.md 第 9 节）：request.created 让长轮询即时把新卡片
 	// 推给正在看收件箱的用户。写入失败只进日志（见 events.go）。

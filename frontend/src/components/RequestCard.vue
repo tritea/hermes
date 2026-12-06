@@ -9,7 +9,7 @@ import type { RequestSummary } from '@/api/schema'
 import { viewKindOf } from '@/api/requestContent'
 import WaitTimer from '@/components/WaitTimer.vue'
 
-const props = defineProps<{ item: RequestSummary }>()
+const props = withDefaults(defineProps<{ item: RequestSummary; selected?: boolean }>(), { selected: false })
 
 const { t } = useI18n({ useScope: 'global' })
 const router = useRouter()
@@ -38,7 +38,16 @@ function open(): void {
 </script>
 
 <template>
-  <article class="request-card card card--hover" :class="stripeClass" data-testid="request-card" role="button" tabindex="0" @click="open" @keydown.enter="open">
+  <article
+    class="request-card card card--hover"
+    :class="[stripeClass, { 'request-card--selected': props.selected }]"
+    data-testid="request-card"
+    :data-selected="props.selected ? 'true' : 'false'"
+    role="button"
+    tabindex="0"
+    @click="open"
+    @keydown.enter="open"
+  >
     <div class="request-card__head">
       <span class="request-card__kind">{{ kindLabel }}</span>
       <span class="request-card__tool">{{ props.item.tool_name }}</span>
@@ -91,6 +100,13 @@ function open(): void {
 
   &--risk::before {
     background: var(--danger);
+  }
+
+  // J/K 选中的卡片（票 P2-04）：主色描边，与 hover 区分。
+  &--selected {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+    background: var(--accent-tint);
   }
 
   &__head {

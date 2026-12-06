@@ -34,6 +34,9 @@ var targets = []column{
 	{table: codec.TableRequests, field: codec.FieldAnswers, model: model.Request{}, idCol: "id", owner: "user_id", data: "answers"},
 	{table: codec.TableInstructions, field: codec.FieldBody, model: model.Instruction{}, idCol: "id", owner: "user_id", data: "body"},
 	{table: codec.TableNotices, field: codec.FieldBody, model: model.Notice{}, idCol: "id", owner: "user_id", data: "body"},
+	// user_settings 的主键就是 user_id：记录 ID 与属主同一列（票 P2-04）。
+	{table: codec.TableUserSettings, field: codec.FieldRejectTemplates, model: model.UserSettings{}, idCol: "user_id", owner: "user_id", data: "reject_templates"},
+	{table: codec.TableUserSettings, field: codec.FieldInstructionTemplates, model: model.UserSettings{}, idCol: "user_id", owner: "user_id", data: "instruction_templates"},
 }
 
 // Stats 是一次批量重加密的结果：各列扫描与重写的行数。

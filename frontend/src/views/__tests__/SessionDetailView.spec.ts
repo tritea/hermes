@@ -4,12 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import SessionDetailView from '@/views/SessionDetailView.vue'
 import { mountWithApp } from '@/test-utils/mount'
-import type { SessionDetail, SessionEvent } from '@/api/schema'
+import type { SessionDetail, SessionEvent, UserSettings } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
 import { ApiError } from '@/api/client'
 
 vi.mock('@/api/endpoints', () => ({
   getClaudeSession: vi.fn(),
+  getSettings: vi.fn(),
   listInstructions: vi.fn(),
   createInstruction: vi.fn(),
   cancelInstruction: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock('@/api/endpoints', () => ({
 }))
 
 const getClaudeSession = vi.mocked(endpoints.getClaudeSession)
+const getSettings = vi.mocked(endpoints.getSettings)
 const listInstructions = vi.mocked(endpoints.listInstructions)
 const listSessionEvents = vi.mocked(endpoints.listSessionEvents)
 
@@ -62,12 +64,37 @@ async function flush(times = 4): Promise<void> {
   }
 }
 
+function settingsRow(overrides: Partial<UserSettings> = {}): UserSettings {
+  return {
+    notify_email: false,
+    notify_push: false,
+    notify_hourly_cap: 30,
+    grace_seconds: 15,
+    wait_seconds: 300,
+    followup_seconds: 60,
+    deny_on_timeout: false,
+    deny_message: '',
+    instruction_ttl_hours: 72,
+    locale: 'zh-CN',
+    quiet_start: '',
+    quiet_end: '',
+    quiet_tz: 'Asia/Shanghai',
+    muted_token_ids: [],
+    near_timeout_reminder: true,
+    reject_templates: [],
+    instruction_templates: [],
+    ...overrides,
+  }
+}
+
 beforeEach(() => {
   setActivePinia(createPinia())
   getClaudeSession.mockReset()
+  getSettings.mockReset()
   listInstructions.mockReset()
   listSessionEvents.mockReset()
   getClaudeSession.mockResolvedValue(detailRow())
+  getSettings.mockResolvedValue(settingsRow())
   listInstructions.mockResolvedValue([])
 })
 
@@ -119,5 +146,20 @@ describe('SessionDetailView', () => {
     await flush(8)
 
     expect(wrapper.text()).toContain('会话不存在')
+  })
+
+  it('点指令模板填入输入框，仍可继续编辑（票 P2-04）', async () => {
+    getSettings.mockResolvedValue(settingsRow({ instruction_templates: ['把测试跑一遍'] }))
+    const wrapper = mountWithApp(SessionDetailView)
+    await flush(6)
+
+    const chip = wrapper.find('[data-testid="instruction-template"]')
+    expect(chip.text()).toBe('把测试跑一遍')
+    await chip.trigger('click')
+
+    const textarea = wrapper.find('[data-testid="instruction-body"] textarea')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('把测试跑一遍')
+    await textarea.setValue('把测试跑一遍并修复失败')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('把测试跑一遍并修复失败')
   })
 })

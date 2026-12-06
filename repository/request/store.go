@@ -315,7 +315,8 @@ func (s *Store) GetRequestNotificationMeta(ctx context.Context, userID, requestI
 	var meta model.RequestNotificationMeta
 	err := dbtx.From(ctx, s.db).
 		Table("requests").
-		Select("requests.status, requests.tool_name, requests.summary, api_tokens.name AS token_name").
+		Select("requests.status, requests.tool_name, requests.summary, requests.risk_flags, "+
+			"api_tokens.id AS token_id, api_tokens.name AS token_name").
 		Joins("JOIN claude_sessions ON claude_sessions.id = requests.claude_session_id").
 		Joins("JOIN api_tokens ON api_tokens.id = claude_sessions.api_token_id").
 		Where("requests.user_id = ? AND requests.id = ?", userID, requestID).

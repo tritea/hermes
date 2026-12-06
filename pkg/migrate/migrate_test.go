@@ -47,7 +47,7 @@ func TestUp_CreatesAllV1Tables(t *testing.T) {
 
 	results, err := migrate.Up(ctx, provider)
 	require.NoError(t, err)
-	require.Len(t, results, 7, "v1 建表、v2 补 created_ip、v3 补 decision_via、v4 补值守策略与节流上限、v5 补提醒等待结束时间、v6 补请求历史复合索引、v7 补会话标题列")
+	require.Len(t, results, 9, "v1 建表、v2 补 created_ip、v3 补 decision_via、v4 补值守策略与节流上限、v5 补提醒等待结束时间、v6 补请求历史复合索引、v7 补会话标题列、v8 补通知策略、v9 补快捷文案模板")
 
 	// 幂等：迁移齐了之后再 Up 不动任何东西。
 	results, err = migrate.Up(ctx, provider)
@@ -56,7 +56,7 @@ func TestUp_CreatesAllV1Tables(t *testing.T) {
 
 	version, err := migrate.Version(ctx, provider)
 	require.NoError(t, err)
-	assert.Equal(t, int64(7), version, "最新版本是补会话标题列的 v7（v6 是请求历史的复合索引）")
+	assert.Equal(t, int64(9), version, "最新版本是补快捷文案模板的 v9（v8 是通知策略）")
 
 	rows, err := sqlDB.Query("SELECT name FROM sqlite_master WHERE type='table'")
 	require.NoError(t, err)

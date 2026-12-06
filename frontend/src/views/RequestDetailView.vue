@@ -8,10 +8,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { getRequestDetail } from '@/api/endpoints'
+import { getRequestDetail, getSettings, listRequests } from '@/api/endpoints'
 import { viewKindOf } from '@/api/requestContent'
 import type { DecisionBody } from '@/api/endpoints'
-import type { RequestDetail } from '@/api/schema'
+import type { RequestDetail, UserSettings } from '@/api/schema'
 import DecisionPanel from '@/components/DecisionPanel.vue'
 import QuestionForm from '@/components/QuestionForm.vue'
 import RequestContent from '@/components/RequestContent.vue'
@@ -19,6 +19,8 @@ import RiskFlagList from '@/components/RiskFlagList.vue'
 import WaitTimer from '@/components/WaitTimer.vue'
 import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
+import ShortcutHelp from '@/components/ShortcutHelp.vue'
+import { useKeyboardShortcuts } from '@/keyboard/shortcuts'
 import { useRealtimeStore } from '@/stores/realtime'
 import { useRequestsStore } from '@/stores/requests'
 import { StreamEventType, questionContentSchema } from '@/api/schema'
@@ -42,6 +44,9 @@ const realtime = useRealtimeStore()
 const detail = ref<RequestDetail | null>(null)
 const loadFailed = ref(false)
 const submitting = ref(false)
+// 快捷文案模板（票 P2-04）：读取失败按空列表处理，不影响决策。
+const settingsRow = ref<UserSettings | null>(null)
+const decisionPanel = ref<{ focusDenyMessage: () => void } | null>(null)
 
 const requestID = computed<string>(() => (typeof route.params.id === 'string' ? route.params.id : ''))
 
@@ -94,6 +99,43 @@ const responseLabel = computed(() => {
 
 onMounted(() => {
   load().catch(() => undefined)
+  getSettings()
+    .then((row) => {
+      settingsRow.value = row
+    })
+    .catch(() => undefined)
+})
+
+// J/K 在详情页移动选中：按 pending 列表的顺序跳到上一条/下一条请求。
+async function moveSelection(delta: number): Promise<void> {
+  try {
+    const pending = await listRequests('pending', 1, 50)
+    if (pending.length < 2) return
+    const index = pending.findIndex((item) => item.id === requestID.value)
+    if (index < 0) return
+    const next = pending[(index + delta + pending.length) % pending.length]
+    if (next !== undefined && next.id !== requestID.value) await router.push(`/requests/${next.id}`)
+  } catch {
+    // 拉取失败时静默：快捷键不是主路径。
+  }
+}
+
+function shortcutDeny(): void {
+  if (!isPending.value || submitting.value) return
+  decide({ type: 'deny' }).catch(() => undefined)
+}
+
+function shortcutHandback(): void {
+  if (!isPending.value || submitting.value) return
+  decide({ type: 'handback' }).catch(() => undefined)
+}
+
+useKeyboardShortcuts({
+  next: () => void moveSelection(1),
+  previous: () => void moveSelection(-1),
+  deny: shortcutDeny,
+  handback: shortcutHandback,
+  'focus-deny': () => decisionPanel.value?.focusDenyMessage(),
 })
 
 async function load(): Promise<void> {
@@ -120,8 +162,14 @@ const stopWatchEvents = watch(
   },
 )
 
+// 路由切到另一条请求（J/K 导航）时复用同一个组件：按新 ID 重拉。
+const stopWatchRoute = watch(requestID, () => {
+  load().catch(() => undefined)
+})
+
 onBeforeUnmount(() => {
   stopWatchEvents()
+  stopWatchRoute()
 })
 
 // decide 提交决策：成功提示并重拉详情（状态已终态，面板消失）；
@@ -168,6 +216,7 @@ function goBack(): void {
         <div class="request-detail__head">
           <span class="request-detail__tool">{{ detail.tool_name }}</span>
           <van-tag :type="isPending ? 'primary' : 'default'">{{ statusLabel }}</van-tag>
+          <ShortcutHelp class="request-detail__help" />
         </div>
         <p class="request-detail__summary">{{ detail.summary }}</p>
 
@@ -208,7 +257,13 @@ function goBack(): void {
                 @submit="answerFromForm"
               />
               <div class="request-detail__decide card">
-                <DecisionPanel :kind="kind" :submitting="submitting" @decide="decide" />
+                <DecisionPanel
+                  ref="decisionPanel"
+                  :kind="kind"
+                  :submitting="submitting"
+                  :reject-templates="settingsRow?.reject_templates ?? []"
+                  @decide="decide"
+                />
               </div>
             </template>
 
@@ -260,6 +315,10 @@ function goBack(): void {
     font-weight: 600;
     color: var(--ink-1);
     font-family: var(--font-mono);
+  }
+
+  &__help {
+    margin-left: auto;
   }
 
   &__summary {

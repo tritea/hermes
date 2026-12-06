@@ -116,6 +116,8 @@ describe('issuedLoginSchema', () => {
     deny_message: '',
     instruction_ttl_hours: 72,
     locale: 'zh-CN',
+    reject_templates: [],
+    instruction_templates: [],
   }
   const user = { id: 'u', email: 'a@b.c', role: 'user', status: 'active', email_verified: true, created_at: '2026-01-01T00:00:00Z', settings }
 

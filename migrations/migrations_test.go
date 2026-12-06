@@ -152,3 +152,39 @@ func TestUp00007_AddsSessionTitle(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT title FROM claude_sessions WHERE id = 's1'`).Scan(&title))
 	assert.Empty(t, title, "旧会话行的标题为空，界面回退项目名")
 }
+
+// TestUp00009_AddsSettingsTemplates 迁移往返：版本 1 之后执行版本 9，
+// user_settings 补上两组快捷文案模板列（票 P2-04），旧行为空。
+func TestUp00009_AddsSettingsTemplates(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "mig9.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	require.NoError(t, SetDialect(goose.DialectSQLite3))
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00001(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	now := "2026-01-01T00:00:00Z"
+	_, err = db.Exec(`INSERT INTO user_settings (user_id, updated_at, created_at)
+		VALUES ('u1', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00009(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	for _, column := range []string{"reject_templates", "instruction_templates"} {
+		var name string
+		require.NoError(t, db.QueryRow(
+			`SELECT name FROM pragma_table_info('user_settings') WHERE name = ?`, column).Scan(&name))
+		assert.Equal(t, column, name)
+	}
+
+	var blob []byte
+	require.NoError(t, db.QueryRow(`SELECT reject_templates FROM user_settings WHERE user_id = 'u1'`).Scan(&blob))
+	assert.Empty(t, blob, "旧设置行没有模板")
+}

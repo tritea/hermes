@@ -7,6 +7,7 @@ import type { NoticeItem, NoticePayload } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import type { StreamEvent } from '@/api/schema'
 import { listNotices, markNoticeRead } from '@/api/endpoints'
+import { applyAppBadge } from '@/notices/badge'
 
 // NoticeItem 是页面上的一条提醒：REST 列表行或事件载荷归一成同一视图。
 export interface NoticesEntry {
@@ -27,6 +28,12 @@ export interface NoticesEntry {
 
 // noticeCap 是保存的提醒条数上限：收件箱只关心最近一段。
 const noticeCap = 50
+
+// syncAppBadge 把当前未读数写进 PWA 图标角标（票 P2-04）。store 的每次
+// 增删改都走这里，保持角标与列表一致。
+function syncAppBadge(items: NoticesEntry[]): void {
+  applyAppBadge(items.filter((it) => it.readAt === null).length)
+}
 
 interface NoticesState {
   items: NoticesEntry[]
@@ -49,6 +56,7 @@ export const useNoticesStore = defineStore('notices', {
       try {
         const rows = await listNotices(1, noticeCap)
         this.items = rows.map(noticeEntryOf)
+        syncAppBadge(this.items)
       } finally {
         this.loading = false
       }
@@ -73,6 +81,7 @@ export const useNoticesStore = defineStore('notices', {
         seq: ev.seq,
       }
       this.items = [entry, ...this.items.filter((it) => it.id !== ev.ref_id)].slice(0, noticeCap)
+      syncAppBadge(this.items)
     },
 
     // markRead 标记一条提醒已读：先改本地（界面立即反馈），接口失败
@@ -82,16 +91,19 @@ export const useNoticesStore = defineStore('notices', {
       if (!target || target.readAt !== null) return
       const previous = target.readAt
       target.readAt = new Date().toISOString()
+      syncAppBadge(this.items)
       try {
         await markNoticeRead(id)
       } catch {
         target.readAt = previous
+        syncAppBadge(this.items)
       }
     },
 
     reset(): void {
       this.items = []
       this.loading = false
+      syncAppBadge(this.items)
     },
   },
 })

@@ -1,11 +1,13 @@
 // Service Worker（tech-patterns 4.15）：由 vite-plugin-pwa 以 injectManifest
-// 编译成 sw.js。push 显示通知，notificationclick 打开对应请求详情；
+// 编译成 sw.js。push 显示通知，notificationclick 在已有窗口内导航到
+// 对应详情（没有窗口时打开新窗口）；
 // /api/ 不注册任何缓存路由（服务端数据永不缓存）。处理逻辑在
 // src/push/payload.ts，Vitest 覆盖（票 13 验收）。
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching'
 import { NavigationRoute, registerRoute } from 'workbox-routing'
 import { clientsClaim } from 'workbox-core'
-import { notificationTarget, parsePushPayload } from '@/push/payload'
+import { parsePushPayload, planNotificationClick } from '@/push/payload'
+import type { ClickableWindow } from '@/push/payload'
 
 declare let self: ServiceWorkerGlobalScope
 
@@ -36,17 +38,17 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   const click = event as NotificationEvent
-  const target = notificationTarget(click.notification.data)
   click.notification.close()
   event.waitUntil(
     (async () => {
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-      const existing = wins.find((w) => 'focus' in w)
-      if (existing) {
-        await existing.focus()
+      const plan = planNotificationClick(click.notification.data, wins as unknown as ClickableWindow[])
+      if (plan.kind === 'navigate') {
+        await plan.client.focus()
+        await plan.client.navigate?.(plan.url)
         return
       }
-      await self.clients.openWindow(target)
+      await self.clients.openWindow(plan.url)
     })(),
   )
 })

@@ -22,8 +22,32 @@ export function parsePushPayload(raw: unknown): PushPayload | undefined {
 }
 
 // notificationTarget 决定点击通知的去处：载荷带了站内深链就用它
-//（请求详情 /requests/:id），否则回收件箱。
+//（请求详情 /requests/:id 或会话详情 /sessions/:id），否则回收件箱。
 export function notificationTarget(data: unknown): string {
   const parsed = parsePushPayload(data)
   return parsed?.url ?? '/'
+}
+
+// ClickableWindow 是 Service Worker 里窗口客户端的最小能力：focus 必有，
+// navigate 取决于浏览器实现。
+export interface ClickableWindow {
+  focus: () => unknown
+  navigate?: (url: string) => unknown
+}
+
+// NotificationClickPlan 是点击通知的处置方案：已有可导航窗口就 focus 后
+// navigate；否则 openWindow。抽成纯函数便于 Vitest 覆盖（票 P2-04）。
+export type NotificationClickPlan =
+  | { kind: 'navigate'; client: ClickableWindow; url: string }
+  | { kind: 'open'; url: string }
+
+// planNotificationClick 决定点击通知的处置：有窗口且支持 navigate 时在
+// 原窗口内导航到载荷 url；没有窗口或导航不受支持时打开新窗口。
+export function planNotificationClick(data: unknown, clients: readonly ClickableWindow[]): NotificationClickPlan {
+  const url = notificationTarget(data)
+  const existing = clients.find(
+    (client) => typeof client.focus === 'function' && typeof client.navigate === 'function',
+  )
+  if (existing !== undefined) return { kind: 'navigate', client: existing, url }
+  return { kind: 'open', url }
 }

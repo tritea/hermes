@@ -91,6 +91,24 @@ func (f *fakeOutbox) CancelPendingByRef(_ context.Context, userID, refType, refI
 	return n, nil
 }
 
+// CancelPendingByRefKind 只取消同源对象某一类还没发出的行（P2-03 临近
+// 超时提醒的按类取消）。
+func (f *fakeOutbox) CancelPendingByRefKind(_ context.Context, userID, refType, refID, kind, reason string) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var n int64
+	for i := range f.rows {
+		row := &f.rows[i]
+		if row.UserID == userID && row.RefType == refType && row.RefID == refID &&
+			row.Kind == kind && row.Status == model.OutboxStatusPending {
+			row.Status = model.OutboxStatusCancelled
+			row.LastError = reason
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (f *fakeOutbox) MarkSendFailed(_ context.Context, id, errMsg string, maxAttempts int, retryAt time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

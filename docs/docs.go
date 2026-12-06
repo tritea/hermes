@@ -3285,6 +3285,12 @@ const docTemplate = `{
                     "type": "integer",
                     "example": 15
                 },
+                "instruction_templates": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "instruction_ttl_hours": {
                     "type": "integer",
                     "example": 72
@@ -3302,6 +3308,12 @@ const docTemplate = `{
                 },
                 "notify_push": {
                     "type": "boolean"
+                },
+                "reject_templates": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "wait_seconds": {
                     "type": "integer",
@@ -3760,6 +3772,12 @@ const docTemplate = `{
                     "type": "integer",
                     "example": 15
                 },
+                "instruction_templates": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "instruction_ttl_hours": {
                     "type": "integer",
                     "example": 72
@@ -3767,6 +3785,15 @@ const docTemplate = `{
                 "locale": {
                     "type": "string",
                     "example": "zh-CN"
+                },
+                "muted_token_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "near_timeout_reminder": {
+                    "type": "boolean"
                 },
                 "notify_email": {
                     "type": "boolean"
@@ -3777,6 +3804,24 @@ const docTemplate = `{
                 },
                 "notify_push": {
                     "type": "boolean"
+                },
+                "quiet_end": {
+                    "type": "string",
+                    "example": "08:00"
+                },
+                "quiet_start": {
+                    "type": "string",
+                    "example": "23:00"
+                },
+                "quiet_tz": {
+                    "type": "string",
+                    "example": "Asia/Shanghai"
+                },
+                "reject_templates": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "wait_seconds": {
                     "type": "integer",

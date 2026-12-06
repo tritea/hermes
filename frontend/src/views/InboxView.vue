@@ -3,13 +3,16 @@
 // 挂载时全量拉一次 pending 列表、提醒列表与 Token 列表（后者只为判断
 // 是否从未建过 Token，用于空态引导）；后续由长轮询事件增量维护
 //（realtime wiring → requests/notices store）。点开提醒即标记已读。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { showToast, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
+import type { DecisionBody } from '@/api/endpoints'
 import RequestCard from '@/components/RequestCard.vue'
 import EmptyState from '@/components/EmptyState.vue'
+import ShortcutHelp from '@/components/ShortcutHelp.vue'
+import { useKeyboardShortcuts } from '@/keyboard/shortcuts'
 import { useRequestsStore } from '@/stores/requests'
 import { useNoticesStore } from '@/stores/notices'
 import { useTokensStore } from '@/stores/tokens'
@@ -61,6 +64,57 @@ async function refresh(): Promise<void> {
 
 const pendingItems = computed(() => requests.items)
 const noticeItems = computed(() => notices.items)
+
+// —— 桌面快捷键（票 P2-04）：J/K 选中、D 拒绝、H 交回本地 ——
+// 选中项默认是第一条；列表变化时夹住下标。
+const selectedIndex = ref(-1)
+const selectedItem = computed(() => pendingItems.value[selectedIndex.value] ?? null)
+
+watch(
+  pendingItems,
+  (items) => {
+    if (items.length === 0) {
+      selectedIndex.value = -1
+      return
+    }
+    if (selectedIndex.value < 0) {
+      selectedIndex.value = 0
+    } else if (selectedIndex.value >= items.length) {
+      selectedIndex.value = items.length - 1
+    }
+  },
+  { immediate: true },
+)
+
+function moveSelection(delta: number): void {
+  if (pendingItems.value.length === 0) return
+  if (selectedIndex.value < 0) {
+    selectedIndex.value = 0
+    return
+  }
+  const next = selectedIndex.value + delta
+  selectedIndex.value = Math.min(Math.max(next, 0), pendingItems.value.length - 1)
+}
+
+// decideSelected 对选中请求一键拒绝或交回本地；同意刻意没有单键。
+async function decideSelected(type: 'deny' | 'handback'): Promise<void> {
+  const item = selectedItem.value
+  if (item === null) return
+  const body: DecisionBody = type === 'deny' ? { type: 'deny' } : { type: 'handback' }
+  try {
+    const outcome = await requests.decide(item.id, body)
+    showToast(outcome === 'conflict' ? t('request.notPending') : t('request.submitted'))
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('request.submitFailed'))
+  }
+}
+
+useKeyboardShortcuts({
+  next: () => moveSelection(1),
+  previous: () => moveSelection(-1),
+  deny: () => void decideSelected('deny'),
+  handback: () => void decideSelected('handback'),
+})
 const unreadCount = computed(() => noticeItems.value.filter((n) => n.readAt === null).length)
 // showOnboarding：空收件箱 + 从未建过 Token（列表拉取成功且为空）。
 const showOnboarding = computed(() => pendingItems.value.length === 0 && !loadFailed.value && tokenCount.value === 0)
@@ -110,6 +164,7 @@ function readNotice(id: string): void {
     <header class="inbox-hero">
       <div class="inbox-hero__row">
         <h1 class="inbox-hero__title">{{ t('inbox.title') }}</h1>
+        <ShortcutHelp class="inbox-hero__help" />
         <button type="button" class="inbox-hero__refresh" :disabled="requests.loading" data-testid="inbox-refresh" :aria-label="t('common.refresh')" @click="refresh">
           <van-icon name="replay" :class="{ 'inbox-hero__spin': requests.loading }" />
         </button>
@@ -152,7 +207,12 @@ function readNotice(id: string): void {
         <EmptyState :text="t('inbox.empty')" />
       </div>
       <div v-else class="inbox-page__list" data-testid="inbox-list">
-        <RequestCard v-for="item in pendingItems" :key="item.id" :item="item" />
+        <RequestCard
+          v-for="item in pendingItems"
+          :key="item.id"
+          :item="item"
+          :selected="item.id === selectedItem?.id"
+        />
       </div>
 
       <!-- 从未建过 Token 的空态引导：创建 Token → 接入 Claude Code -->
@@ -264,10 +324,15 @@ function readNotice(id: string): void {
   &__row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  &__help {
+    margin-left: auto;
   }
 
   &__title {
+    flex: 1;
     font-size: var(--fs-24);
     font-weight: 700;
     letter-spacing: 0.01em;

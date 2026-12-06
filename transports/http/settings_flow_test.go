@@ -4,6 +4,7 @@
 package http_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -58,6 +59,54 @@ func TestSettingsFlow_PartialPatch(t *testing.T) {
 	fields, _ := entries[0].Meta["fields"].([]any)
 	assert.Contains(t, fields, "notify_email")
 	assert.Contains(t, fields, "wait_seconds")
+}
+
+// TestSettingsFlow_Templates 快捷文案模板（票 P2-04）：PATCH 整组替换、
+// GET 返回数组，落库列是密文而不是明文 JSON。
+func TestSettingsFlow_Templates(t *testing.T) {
+	k := testkit.New(t)
+	k.NewUser("settings-templates@example.com", "password-123")
+	status, env := k.DoJSON("PATCH", "/api/v1/settings", k.Token, map[string]any{
+		"reject_templates":      []string{"先不要，改完样式再跑", "这条命令会删库"},
+		"instruction_templates": []string{"把测试跑一遍"},
+	})
+	require.Equal(t, http.StatusOK, status, "%+v", env.Error)
+
+	s := settingsOf(t, k)
+	assert.Equal(t, []any{"先不要，改完样式再跑", "这条命令会删库"}, s["reject_templates"])
+	assert.Equal(t, []any{"把测试跑一遍"}, s["instruction_templates"])
+
+	// 加密存储：列上是密文，明文片段不出现在库里。
+	var row struct {
+		RejectTemplates []byte `gorm:"column:reject_templates"`
+	}
+	require.NoError(t, k.DB.Raw(`SELECT reject_templates FROM user_settings LIMIT 1`).Scan(&row).Error)
+	require.NotEmpty(t, row.RejectTemplates)
+	assert.False(t, bytes.Contains(row.RejectTemplates, []byte("先不要")), "拒绝模板不应以明文落库")
+
+	// 空数组清空。
+	status, env = k.DoJSON("PATCH", "/api/v1/settings", k.Token,
+		map[string]any{"reject_templates": []string{}})
+	require.Equal(t, http.StatusOK, status, "%+v", env.Error)
+	assert.Equal(t, []any{}, settingsOf(t, k)["reject_templates"])
+}
+
+// TestSettingsFlow_TemplateValidation 模板条数与单条长度越界 400。
+func TestSettingsFlow_TemplateValidation(t *testing.T) {
+	k := testkit.New(t)
+	k.NewUser("settings-template-bad@example.com", "password-123")
+	tooMany := make([]string, 11)
+	for i := range tooMany {
+		tooMany[i] = "ok"
+	}
+	status, env := k.DoJSON("PATCH", "/api/v1/settings", k.Token, map[string]any{
+		"reject_templates": tooMany,
+	})
+	require.Equal(t, http.StatusBadRequest, status)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, "validation_failed", env.Error.Code)
+	require.Len(t, env.Error.Details, 1)
+	assert.Equal(t, "reject_templates", env.Error.Details[0].Field)
 }
 
 func TestSettingsFlow_RangeValidationAllFields(t *testing.T) {

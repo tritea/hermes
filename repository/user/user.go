@@ -13,17 +13,27 @@ import (
 
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/dbtx"
+	"git.podcode.net/podcode/hermes/repository/codec"
 )
 
 // Store 是用户账户域的仓储实现。db 是默认连接；事务经由 context 传播
-// （pkg/dbtx），本包不自己开启事务。
+// （pkg/dbtx），本包不自己开启事务。codec 用于 user_settings 的两组
+// 快捷文案模板（票 P2-04）；其余列不加密。
 type Store struct {
-	db *gorm.DB
+	db    *gorm.DB
+	codec *codec.Codec
 }
 
-// NewStore 返回仓储实现。db 由装配层传入。
+// NewStore 返回仓储实现。db 由装配层传入。没有 codec 时仍可用于不涉及
+// 加密模板列的流程（测试里的轻量装配）；读到非空模板密文会报错。
 func NewStore(db *gorm.DB) *Store {
 	return &Store{db: db}
+}
+
+// NewStoreWithCodec 返回带记录级加解密的仓储实现，生产装配走这一条：
+// user_settings 的 reject_templates 与 instruction_templates 落库前加密。
+func NewStoreWithCodec(db *gorm.DB, c *codec.Codec) *Store {
+	return &Store{db: db, codec: c}
 }
 
 // CreateUser 插入一个用户。email 的唯一性由数据库约束保证，

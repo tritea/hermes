@@ -27,6 +27,11 @@ const (
 	GraceMaxSeconds = 120
 	WaitMinSeconds  = 10
 	WaitMaxSeconds  = 540
+
+	// 临近超时提醒（P2-03）：等待窗口至少 2 分钟才值得补一条，
+	// 提醒在窗口结束前 60 秒发出。
+	nearTimeoutMinWaitSeconds = 120
+	nearTimeoutLeadSeconds    = 60
 )
 
 // RequestStore 是请求的仓储能力，由 repository/request.Store 实现。
@@ -59,9 +64,11 @@ type QuotaReader interface {
 }
 
 // NotificationEnqueuer 是通知出站表的入队能力（票 13）：请求创建时
-// 写出站行，not_before = grace_until。由 services/notify.Service 实现。
+// 写出站行，not_before = grace_until；等待窗口较长时另入一条临近超时
+// 提醒（P2-03）。由 services/notify.Service 实现。
 type NotificationEnqueuer interface {
 	EnqueueRequestNotification(ctx context.Context, userID, requestID string, notBefore time.Time) error
+	EnqueueNearTimeoutNotification(ctx context.Context, userID, requestID string, notBefore time.Time) error
 }
 
 // FeedAppender 是用户事件流的写入能力，由 services/userfeed.Service 实现

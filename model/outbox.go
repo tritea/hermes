@@ -60,6 +60,9 @@ const (
 	OutboxKindRequestPending = "request_pending"
 	// OutboxKindNoticeFinished 一轮工作结束的提醒（邮件模板 notice_finished）。
 	OutboxKindNoticeFinished = "notice_finished"
+	// OutboxKindNearTimeout 请求临近超时的补发提醒（票 P2-03）：与
+	// request_pending 同源，not_before 在等待窗口结束前 60 秒。
+	OutboxKindNearTimeout = "near_timeout"
 )
 
 // OutboxRefType 是 ref 指向的源表。

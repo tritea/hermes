@@ -152,6 +152,9 @@ func TestRun_RotatesAllColumnsToActiveKey(t *testing.T) {
 		"requests.answers":          1,
 		"instructions.body":         1,
 		"notices.body":              1,
+		// user_settings 的模板列在这个用例里没有值：登记后按 0 计入。
+		"user_settings.reject_templates":      0,
+		"user_settings.instruction_templates": 0,
 	}, stats.PerColumn)
 
 	// 后置：全部在 k2 上。

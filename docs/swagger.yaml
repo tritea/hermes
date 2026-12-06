@@ -314,6 +314,10 @@ definitions:
       grace_seconds:
         example: 15
         type: integer
+      instruction_templates:
+        items:
+          type: string
+        type: array
       instruction_ttl_hours:
         example: 72
         type: integer
@@ -327,6 +331,10 @@ definitions:
         type: integer
       notify_push:
         type: boolean
+      reject_templates:
+        items:
+          type: string
+        type: array
       wait_seconds:
         example: 300
         type: integer
@@ -634,12 +642,22 @@ definitions:
       grace_seconds:
         example: 15
         type: integer
+      instruction_templates:
+        items:
+          type: string
+        type: array
       instruction_ttl_hours:
         example: 72
         type: integer
       locale:
         example: zh-CN
         type: string
+      muted_token_ids:
+        items:
+          type: string
+        type: array
+      near_timeout_reminder:
+        type: boolean
       notify_email:
         type: boolean
       notify_hourly_cap:
@@ -647,6 +665,19 @@ definitions:
         type: integer
       notify_push:
         type: boolean
+      quiet_end:
+        example: "08:00"
+        type: string
+      quiet_start:
+        example: "23:00"
+        type: string
+      quiet_tz:
+        example: Asia/Shanghai
+        type: string
+      reject_templates:
+        items:
+          type: string
+        type: array
       wait_seconds:
         example: 300
         type: integer

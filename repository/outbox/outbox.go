@@ -101,6 +101,23 @@ func (s *Store) CancelPendingByRef(ctx context.Context, userID, refType, refID, 
 	return result.RowsAffected, nil
 }
 
+// CancelPendingByRefKind 取消一个源对象某一类还没发出的行（票 P2-03）：
+// 请求已结束时只收掉临近超时提醒，不动同源的其它通知。返回取消的行数；
+// 终态行不动（status='pending' 守卫）。
+func (s *Store) CancelPendingByRefKind(ctx context.Context, userID, refType, refID, kind, reason string) (int64, error) {
+	result := dbtx.From(ctx, s.db).Model(&model.NotificationOutbox{}).
+		Where("user_id = ? AND ref_type = ? AND ref_id = ? AND kind = ? AND status = ?",
+			userID, refType, refID, kind, model.OutboxStatusPending).
+		Updates(map[string]any{
+			"status":     model.OutboxStatusCancelled,
+			"last_error": reason,
+		})
+	if result.Error != nil {
+		return 0, fmt.Errorf("failed to cancel pending notifications: %w", result.Error)
+	}
+	return result.RowsAffected, nil
+}
+
 // MarkSendFailed 记一次发送失败：attempts 加一、last_error 记原因。
 // 重试次数未到上限时行保持 pending 并把 not_before 推到下一次重试时刻
 // （持久队列的重试：不丢），到上限时标为 failed（终态）。

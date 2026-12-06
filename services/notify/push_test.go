@@ -80,7 +80,7 @@ func TestDispatch_PushNoticePayload(t *testing.T) {
 	if err := json.Unmarshal(h.push.sent[len(h.push.sent)-1].payload, &payload); err != nil {
 		t.Fatalf("载荷不是合法 JSON: %v", err)
 	}
-	if payload["title"] != "hermes" || payload["url"] != "/" {
+	if payload["title"] != "hermes" || payload["url"] != "/sessions/"+testSession {
 		t.Fatalf("提醒推送载荷不对: %v", payload)
 	}
 }

@@ -37,16 +37,23 @@ type UserPayload struct {
 // SettingsPayload 是 settings 的形态（api.md 第 5、10 节）。
 // presence_seconds 已随 ADR-0007 移除，不再返回。
 type SettingsPayload struct {
-	NotifyEmail         bool   `json:"notify_email"`
-	NotifyPush          bool   `json:"notify_push"`
-	NotifyHourlyCap     int    `json:"notify_hourly_cap" example:"30"`
-	GraceSeconds        int    `json:"grace_seconds" example:"15"`
-	WaitSeconds         int    `json:"wait_seconds" example:"300"`
-	FollowupSeconds     int    `json:"followup_seconds" example:"60"`
-	DenyOnTimeout       bool   `json:"deny_on_timeout"`
-	DenyMessage         string `json:"deny_message"`
-	InstructionTTLHours int    `json:"instruction_ttl_hours" example:"72"`
-	Locale              string `json:"locale" example:"zh-CN"`
+	NotifyEmail          bool     `json:"notify_email"`
+	NotifyPush           bool     `json:"notify_push"`
+	NotifyHourlyCap      int      `json:"notify_hourly_cap" example:"30"`
+	GraceSeconds         int      `json:"grace_seconds" example:"15"`
+	WaitSeconds          int      `json:"wait_seconds" example:"300"`
+	FollowupSeconds      int      `json:"followup_seconds" example:"60"`
+	DenyOnTimeout        bool     `json:"deny_on_timeout"`
+	DenyMessage          string   `json:"deny_message"`
+	InstructionTTLHours  int      `json:"instruction_ttl_hours" example:"72"`
+	Locale               string   `json:"locale" example:"zh-CN"`
+	QuietStart           string   `json:"quiet_start" example:"23:00"`
+	QuietEnd             string   `json:"quiet_end" example:"08:00"`
+	QuietTZ              string   `json:"quiet_tz" example:"Asia/Shanghai"`
+	MutedTokenIDs        []string `json:"muted_token_ids"`
+	NearTimeoutReminder  bool     `json:"near_timeout_reminder"`
+	RejectTemplates      []string `json:"reject_templates"`
+	InstructionTemplates []string `json:"instruction_templates"`
 }
 
 // SessionItem 是登录列表里的一条（api.md 第 5 节）。
@@ -281,16 +288,18 @@ type NoticeSummaryDoc struct {
 // PatchSettingsRequest 是部分更新设置的请求体（api.md 第 10 节）：
 // 指针字段区分“没给”与“零值”，至少给出一个字段。
 type PatchSettingsRequest struct {
-	NotifyEmail         *bool   `json:"notify_email"`
-	NotifyPush          *bool   `json:"notify_push"`
-	NotifyHourlyCap     *int    `json:"notify_hourly_cap" example:"30"`
-	GraceSeconds        *int    `json:"grace_seconds" example:"15"`
-	WaitSeconds         *int    `json:"wait_seconds" example:"300"`
-	FollowupSeconds     *int    `json:"followup_seconds" example:"60"`
-	DenyOnTimeout       *bool   `json:"deny_on_timeout"`
-	DenyMessage         *string `json:"deny_message"`
-	InstructionTTLHours *int    `json:"instruction_ttl_hours" example:"72"`
-	Locale              *string `json:"locale" example:"zh-CN"`
+	NotifyEmail          *bool     `json:"notify_email"`
+	NotifyPush           *bool     `json:"notify_push"`
+	NotifyHourlyCap      *int      `json:"notify_hourly_cap" example:"30"`
+	GraceSeconds         *int      `json:"grace_seconds" example:"15"`
+	WaitSeconds          *int      `json:"wait_seconds" example:"300"`
+	FollowupSeconds      *int      `json:"followup_seconds" example:"60"`
+	DenyOnTimeout        *bool     `json:"deny_on_timeout"`
+	DenyMessage          *string   `json:"deny_message"`
+	InstructionTTLHours  *int      `json:"instruction_ttl_hours" example:"72"`
+	Locale               *string   `json:"locale" example:"zh-CN"`
+	RejectTemplates      *[]string `json:"reject_templates"`
+	InstructionTemplates *[]string `json:"instruction_templates"`
 }
 
 // VapidKeyDoc 是 GET /push/vapid-key 的回应：VAPID 公钥（base64url），

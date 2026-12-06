@@ -14,6 +14,8 @@ import type { UserSettings } from '@/api/schema'
 vi.mock('@/api/endpoints', () => ({
   getSettings: vi.fn(),
   patchSettings: vi.fn(),
+  // 设置页现在会加载接入列表（静音来源多选）。
+  listTokens: vi.fn().mockResolvedValue([]),
 }))
 
 vi.mock('@/push/enroll', () => ({
@@ -38,6 +40,13 @@ function settingsRow(overrides: Partial<UserSettings> = {}): UserSettings {
     deny_message: '',
     instruction_ttl_hours: 72,
     locale: 'zh-CN',
+    quiet_start: '',
+    quiet_end: '',
+    quiet_tz: 'Asia/Shanghai',
+    muted_token_ids: [],
+    near_timeout_reminder: true,
+    reject_templates: [],
+    instruction_templates: [],
     ...overrides,
   }
 }
@@ -200,5 +209,63 @@ describe('SettingsView 通知渠道', () => {
     await flush()
     expect(disablePush).toHaveBeenCalledTimes(1)
     expect(patchSettings).toHaveBeenCalledWith({ notify_push: false })
+  })
+})
+
+describe('SettingsView 快捷文案模板（票 P2-04）', () => {
+  it('渲染已有模板；添加一条并失焦后整组 PATCH', async () => {
+    getSettings.mockResolvedValue(settingsRow({ reject_templates: ['旧模板'] }))
+    patchSettings.mockImplementation((update) => Promise.resolve(settingsRow(update)))
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    const rows = () => wrapper.findAll('[data-testid="reject_templates-row"]')
+    expect(rows()).toHaveLength(1)
+    expect((rows()[0]!.find('input').element as HTMLInputElement).value).toBe('旧模板')
+
+    await wrapper.find('[data-testid="reject_templates-add"]').trigger('click')
+    expect(rows()).toHaveLength(2)
+    // 空行不提交。
+    expect(patchSettings).not.toHaveBeenCalled()
+
+    const input = rows()[1]!.find('input')
+    await input.setValue('先不要，改完样式再跑')
+    await input.trigger('blur')
+    await flush()
+    expect(patchSettings).toHaveBeenCalledWith({
+      reject_templates: ['旧模板', '先不要，改完样式再跑'],
+    })
+  })
+
+  it('删除一条立即保存；指令模板同样可编辑', async () => {
+    getSettings.mockResolvedValue(
+      settingsRow({ reject_templates: ['一', '二'], instruction_templates: ['旧指令'] }),
+    )
+    // PATCH 回应带上指令模板，后续编辑仍从服务端状态出发。
+    patchSettings.mockImplementation((update) =>
+      Promise.resolve(settingsRow({ reject_templates: ['二'], instruction_templates: ['旧指令'], ...update })),
+    )
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    await wrapper.findAll('[data-testid="reject_templates-remove"]')[0]!.trigger('click')
+    await flush()
+    expect(patchSettings).toHaveBeenCalledWith({ reject_templates: ['二'] })
+
+    const instructionInput = wrapper.find('[data-testid="instruction_templates-editor"] input')
+    await instructionInput.setValue('跑一遍测试')
+    await instructionInput.trigger('blur')
+    await flush()
+    expect(patchSettings).toHaveBeenCalledWith({ instruction_templates: ['跑一遍测试'] })
+  })
+
+  it('满 10 条后“添加”禁用', async () => {
+    const ten = Array.from({ length: 10 }, (_, i) => `模板 ${i}`)
+    getSettings.mockResolvedValue(settingsRow({ reject_templates: ten }))
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    const add = wrapper.find('[data-testid="reject_templates-add"]')
+    expect(add.attributes('disabled')).toBeDefined()
   })
 })

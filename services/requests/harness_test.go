@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,8 +37,36 @@ type harness struct {
 	Svc     *servicesrequests.Service
 	Store   *requestrepo.Store
 	Feed    *servicesuserfeed.Service
+	Notif   *fakeEnqueuer
 	UserID  string
 	TokenID string
+}
+
+// fakeEnqueuer 记录通知入队调用：请求创建时断言 grace 与临近超时两条。
+type fakeEnqueuer struct {
+	mu        sync.Mutex
+	requests  []enqueueCall
+	nearCalls []enqueueCall
+}
+
+// enqueueCall 是一次入队的记录。
+type enqueueCall struct {
+	RequestID string
+	NotBefore time.Time
+}
+
+func (f *fakeEnqueuer) EnqueueRequestNotification(_ context.Context, _ string, requestID string, notBefore time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, enqueueCall{RequestID: requestID, NotBefore: notBefore})
+	return nil
+}
+
+func (f *fakeEnqueuer) EnqueueNearTimeoutNotification(_ context.Context, _ string, requestID string, notBefore time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nearCalls = append(f.nearCalls, enqueueCall{RequestID: requestID, NotBefore: notBefore})
+	return nil
 }
 
 func start(t *testing.T, mutators ...func(*config.Config)) *harness {
@@ -67,7 +96,7 @@ func start(t *testing.T, mutators ...func(*config.Config)) *harness {
 		m(&cfg)
 	}
 	h := &harness{DB: db, Clock: fake, Bus: realtime.NewBus(),
-		UserID: newID(), TokenID: newID()}
+		Notif: &fakeEnqueuer{}, UserID: newID(), TokenID: newID()}
 	seedSettings(t, db, h.UserID, fake.Now())
 	keys, err := crypto.NewKeyring(map[string]string{"k1": base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))}, "k1")
 	require.NoError(t, err)
@@ -78,12 +107,13 @@ func start(t *testing.T, mutators ...func(*config.Config)) *harness {
 	h.Feed = servicesuserfeed.New(servicesuserfeed.Config{
 		Clock: fake, Tx: tx, Events: userfeedrepo.NewStore(db), Bus: h.Bus})
 	h.Svc = servicesrequests.New(servicesrequests.Config{
-		Clock:    fake,
-		Store:    h.Store,
-		Settings: userrepo.NewStore(db),
-		Bus:      h.Bus,
-		Hooks:    cfg.Hooks,
-		Feed:     h.Feed,
+		Clock:         fake,
+		Store:         h.Store,
+		Settings:      userrepo.NewStore(db),
+		Bus:           h.Bus,
+		Hooks:         cfg.Hooks,
+		Feed:          h.Feed,
+		Notifications: h.Notif,
 	})
 	return h
 }

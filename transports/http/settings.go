@@ -61,6 +61,15 @@ type patchSettingsReq struct {
 	DenyMessage         *string `json:"deny_message"`
 	InstructionTTLHours *int    `json:"instruction_ttl_hours"`
 	Locale              *string `json:"locale"`
+	// 通知策略（票 P2-03）：静默时段与静音来源。
+	QuietStart          *string   `json:"quiet_start"`
+	QuietEnd            *string   `json:"quiet_end"`
+	QuietTZ             *string   `json:"quiet_tz"`
+	MutedTokenIDs       *[]string `json:"muted_token_ids"`
+	NearTimeoutReminder *bool     `json:"near_timeout_reminder"`
+	// 快捷文案模板（票 P2-04）：整组替换，空数组表示清空。
+	RejectTemplates      *[]string `json:"reject_templates"`
+	InstructionTemplates *[]string `json:"instruction_templates"`
 }
 
 // patch 处理 PATCH /settings：返回更新后的设置。
@@ -83,17 +92,24 @@ func (h *settingsHandlers) patch(c *gin.Context) {
 		return
 	}
 	row, err := h.settings.Update(c.Request.Context(), userIDOf(c), servicessettings.UpdateInput{
-		NotifyEmail:         req.NotifyEmail,
-		NotifyPush:          req.NotifyPush,
-		NotifyHourlyCap:     req.NotifyHourlyCap,
-		GraceSeconds:        req.GraceSeconds,
-		WaitSeconds:         req.WaitSeconds,
-		PresenceSeconds:     req.PresenceSeconds,
-		FollowupSeconds:     req.FollowupSeconds,
-		DenyOnTimeout:       req.DenyOnTimeout,
-		DenyMessage:         req.DenyMessage,
-		InstructionTTLHours: req.InstructionTTLHours,
-		Locale:              req.Locale,
+		NotifyEmail:          req.NotifyEmail,
+		NotifyPush:           req.NotifyPush,
+		NotifyHourlyCap:      req.NotifyHourlyCap,
+		GraceSeconds:         req.GraceSeconds,
+		WaitSeconds:          req.WaitSeconds,
+		PresenceSeconds:      req.PresenceSeconds,
+		FollowupSeconds:      req.FollowupSeconds,
+		DenyOnTimeout:        req.DenyOnTimeout,
+		DenyMessage:          req.DenyMessage,
+		InstructionTTLHours:  req.InstructionTTLHours,
+		Locale:               req.Locale,
+		QuietStart:           req.QuietStart,
+		QuietEnd:             req.QuietEnd,
+		QuietTZ:              req.QuietTZ,
+		MutedTokenIDs:        req.MutedTokenIDs,
+		NearTimeoutReminder:  req.NearTimeoutReminder,
+		RejectTemplates:      req.RejectTemplates,
+		InstructionTemplates: req.InstructionTemplates,
 	})
 	if err != nil {
 		writeServiceError(c, h.log, err)

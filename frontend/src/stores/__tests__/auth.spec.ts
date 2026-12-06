@@ -42,6 +42,13 @@ const user = {
     deny_message: '',
     instruction_ttl_hours: 72,
     locale: 'zh-CN',
+    quiet_start: '',
+    quiet_end: '',
+    quiet_tz: 'Asia/Shanghai',
+    muted_token_ids: [],
+    near_timeout_reminder: true,
+    reject_templates: [],
+    instruction_templates: [],
   },
 }
 

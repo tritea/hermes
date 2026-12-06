@@ -82,7 +82,7 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		return nil, fmt.Errorf("failed to build keyring: %w", err)
 	}
 	recordCodec := codec.New(keyring)
-	users := userrepo.NewStore(db)
+	users := userrepo.NewStoreWithCodec(db, recordCodec)
 	tokens := apitokenrepo.NewStore(db)
 	auditRepo := auditrepo.NewStore(db)
 	audits := servicesaudit.NewRecorder(auditRepo)

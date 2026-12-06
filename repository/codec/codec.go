@@ -22,11 +22,14 @@ const (
 	TableRequests     = "requests"
 	TableInstructions = "instructions"
 	TableNotices      = "notices"
+	TableUserSettings = "user_settings"
 
-	FieldContent         = "content"
-	FieldDecisionMessage = "decision_message"
-	FieldAnswers         = "answers"
-	FieldBody            = "body"
+	FieldContent              = "content"
+	FieldDecisionMessage      = "decision_message"
+	FieldAnswers              = "answers"
+	FieldBody                 = "body"
+	FieldRejectTemplates      = "reject_templates"
+	FieldInstructionTemplates = "instruction_templates"
 )
 
 // Codec 是绑定主密钥表的加解密小类型。
@@ -139,4 +142,29 @@ func (c *Codec) SealNoticesBody(ownerID, noticeID string, plaintext []byte) ([]b
 // OpenNoticesBody 解密属主一条提醒的正文。
 func (c *Codec) OpenNoticesBody(ownerID, noticeID string, blob []byte) ([]byte, error) {
 	return c.open(TableNotices, FieldBody, noticeID, ownerID, blob)
+}
+
+// ---- user_settings.reject_templates / instruction_templates ----
+//
+// user_settings 的主键是 user_id：记录 ID 与属主是同一个值。两列存的是
+// JSON 数组的密文（票 P2-04），AAD 仍按“表、字段、记录 ID、属主”约定。
+
+// SealUserSettingsRejectTemplates 加密属主的拒绝附言模板。
+func (c *Codec) SealUserSettingsRejectTemplates(ownerID string, plaintext []byte) ([]byte, error) {
+	return c.seal(TableUserSettings, FieldRejectTemplates, ownerID, ownerID, plaintext)
+}
+
+// OpenUserSettingsRejectTemplates 解密属主的拒绝附言模板。
+func (c *Codec) OpenUserSettingsRejectTemplates(ownerID string, blob []byte) ([]byte, error) {
+	return c.open(TableUserSettings, FieldRejectTemplates, ownerID, ownerID, blob)
+}
+
+// SealUserSettingsInstructionTemplates 加密属主的指令模板。
+func (c *Codec) SealUserSettingsInstructionTemplates(ownerID string, plaintext []byte) ([]byte, error) {
+	return c.seal(TableUserSettings, FieldInstructionTemplates, ownerID, ownerID, plaintext)
+}
+
+// OpenUserSettingsInstructionTemplates 解密属主的指令模板。
+func (c *Codec) OpenUserSettingsInstructionTemplates(ownerID string, blob []byte) ([]byte, error) {
+	return c.open(TableUserSettings, FieldInstructionTemplates, ownerID, ownerID, blob)
 }

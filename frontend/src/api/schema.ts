@@ -60,6 +60,15 @@ export const userSettingsSchema = z.object({
   deny_message: z.string(),
   instruction_ttl_hours: z.number(),
   locale: z.string(),
+  // 通知策略（票 P2-03）：旧服务端缺键时按"关闭/默认"收。
+  quiet_start: z.string().default(''),
+  quiet_end: z.string().default(''),
+  quiet_tz: z.string().default('Asia/Shanghai'),
+  muted_token_ids: z.array(z.string()).default([]),
+  near_timeout_reminder: z.boolean().default(true),
+  // 快捷文案模板（票 P2-04）：旧服务端缺键时按空列表收。
+  reject_templates: z.array(z.string()).default([]),
+  instruction_templates: z.array(z.string()).default([]),
 })
 
 export const userSchema = z.object({

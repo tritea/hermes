@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -73,5 +74,25 @@ func settingsPayload(s model.UserSettings) gin.H {
 		"deny_message":          s.DenyMessage,
 		"instruction_ttl_hours": s.InstructionTTLHours,
 		"locale":                s.Locale,
+		"quiet_start":           s.QuietStart,
+		"quiet_end":             s.QuietEnd,
+		"quiet_tz":              s.QuietTZ,
+		"muted_token_ids":       s.MutedTokenIDList(),
+		"near_timeout_reminder": s.NearTimeoutReminder,
+		"reject_templates":      templateListOf(s.RejectTemplates),
+		"instruction_templates": templateListOf(s.InstructionTemplates),
 	}
+}
+
+// templateListOf 把仓储解密出的 JSON 数组解成 API 视图里的列表。坏数据
+// 按空列表处理：设置视图不该因一行坏数据整页 500。
+func templateListOf(raw []byte) []string {
+	if len(raw) == 0 {
+		return []string{}
+	}
+	var out []string
+	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		return []string{}
+	}
+	return out
 }

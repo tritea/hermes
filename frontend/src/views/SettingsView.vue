@@ -15,7 +15,9 @@ import type { PushEnrollState } from '@/push/enroll'
 import { locales, persistLocale } from '@/i18n'
 import type { Locale } from '@/i18n'
 import AppHeader from '@/components/AppHeader.vue'
+import TemplateListEditor from '@/components/TemplateListEditor.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useTokensStore } from '@/stores/tokens'
 import { useRequestsStore } from '@/stores/requests'
 import { useNoticesStore } from '@/stores/notices'
 import { useRealtimeStore } from '@/stores/realtime'
@@ -24,6 +26,7 @@ import { stopRealtime } from '@/realtime/wiring'
 const { t, locale } = useI18n({ useScope: 'global' })
 const router = useRouter()
 const auth = useAuthStore()
+const tokens = useTokensStore()
 
 // —— 通知渠道（api.md 第 10 节）：开关即部分更新，失败回滚 ——
 const settings = ref<UserSettings | null>(null)
@@ -35,6 +38,8 @@ onMounted(() => {
       settings.value = row
     })
     .catch(() => undefined) // 读取失败保留 null：开关渲染为关闭
+  // 静音来源要列出属主的接入：失败不影响其它设置。
+  tokens.load(true).catch(() => undefined)
 })
 
 async function toggleChannel(kind: 'notify_email' | 'notify_push', on: boolean): Promise<void> {
@@ -82,9 +87,17 @@ const numberFields = [
   { key: 'wait_seconds', min: 10, max: 540, labelKey: 'settings.waitSeconds', unitKey: 'settings.unitSeconds' },
   { key: 'followup_seconds', min: 0, max: 300, labelKey: 'settings.followupSeconds', unitKey: 'settings.unitSeconds' },
   { key: 'notify_hourly_cap', min: 10, max: 200, labelKey: 'settings.notifyHourlyCap', unitKey: 'settings.unitPerHour' },
+  { key: 'instruction_ttl_hours', min: 1, max: 720, labelKey: 'settings.instructionTtl', unitKey: 'settings.unitHours' },
 ] as const
 
 const numberValues = ref<Record<string, string>>({})
+
+// —— 快捷文案模板（票 P2-04）：两组列表整组保存 ——
+const rejectTemplates = ref<string[]>([])
+const instructionTemplates = ref<string[]>([])
+const templateBusy = ref(false)
+const templateMaxEntries = 10
+const templateMaxChars = 200
 
 watch(
   settings,
@@ -94,9 +107,37 @@ watch(
       const v = (row as unknown as Record<string, number | null>)[f.key]
       numberValues.value[f.key] = v === null || v === undefined ? '' : String(v)
     }
+    rejectTemplates.value = [...row.reject_templates]
+    instructionTemplates.value = [...row.instruction_templates]
   },
   { immediate: true },
 )
+
+async function saveTemplates(key: 'reject_templates' | 'instruction_templates'): Promise<void> {
+  if (templateBusy.value) return
+  const list = key === 'reject_templates' ? rejectTemplates.value : instructionTemplates.value
+  if (list.length > templateMaxEntries) {
+    showToast(t('settings.templateLimit', { max: templateMaxEntries }))
+    return
+  }
+  // 刚添加的空行还不算有效模板：等用户输入后再保存。
+  if (list.some((item) => item.trim() === '')) return
+  if (list.some((item) => [...item].length > templateMaxChars)) {
+    showToast(t('settings.templateTooLong', { max: templateMaxChars }))
+    return
+  }
+  const previous = settings.value
+  templateBusy.value = true
+  try {
+    settings.value = await patchSettings({ [key]: list })
+    showSuccessToast(t('settings.saved'))
+  } catch (err) {
+    settings.value = previous
+    showToast(err instanceof ApiError ? err.message : t('settings.changeFailed'))
+  } finally {
+    templateBusy.value = false
+  }
+}
 
 const numberBusy = ref(false)
 
@@ -120,6 +161,88 @@ async function saveNumberField(key: string, min: number, max: number): Promise<v
   } finally {
     numberBusy.value = false
   }
+}
+
+// —— 通知策略（票 P2-03）：静默时段、静音来源、临近超时提醒、超时拒绝 ——
+const timezones = ['Asia/Shanghai', 'UTC', 'Asia/Tokyo', 'Asia/Singapore', 'Europe/London', 'America/New_York']
+const quietEnabled = ref(false)
+const quietStart = ref('23:00')
+const quietEnd = ref('08:00')
+const quietTZ = ref('Asia/Shanghai')
+const mutedIDs = ref<string[]>([])
+const policyBusy = ref(false)
+const denyMessage = ref('')
+
+watch(
+  settings,
+  (row) => {
+    if (!row) return
+    quietEnabled.value = row.quiet_start !== '' && row.quiet_end !== ''
+    quietStart.value = row.quiet_start || '23:00'
+    quietEnd.value = row.quiet_end || '08:00'
+    quietTZ.value = row.quiet_tz || 'Asia/Shanghai'
+    mutedIDs.value = [...row.muted_token_ids]
+    denyMessage.value = row.deny_message
+  },
+  { immediate: true },
+)
+
+// patchPolicy 是策略类设置的统一保存：先在本地生效，失败回滚并提示。
+async function patchPolicy(body: Record<string, unknown>): Promise<void> {
+  if (policyBusy.value) return
+  const previous = settings.value
+  policyBusy.value = true
+  try {
+    settings.value = await patchSettings(body)
+    showSuccessToast(t('settings.saved'))
+  } catch (err) {
+    settings.value = previous
+    showToast(err instanceof ApiError ? err.message : t('settings.changeFailed'))
+  } finally {
+    policyBusy.value = false
+  }
+}
+
+async function onQuietToggle(value: boolean | number | string): Promise<void> {
+  quietEnabled.value = value === true
+  await patchPolicy(
+    quietEnabled.value
+      ? { quiet_start: quietStart.value, quiet_end: quietEnd.value, quiet_tz: quietTZ.value }
+      : { quiet_start: '', quiet_end: '' },
+  )
+}
+
+async function saveQuietWindow(): Promise<void> {
+  if (quietStart.value === quietEnd.value) {
+    showToast(t('settings.quietSame'))
+    return
+  }
+  await patchPolicy({ quiet_start: quietStart.value, quiet_end: quietEnd.value, quiet_tz: quietTZ.value })
+}
+
+async function saveMuted(): Promise<void> {
+  // 渲染时 checkbox-group 会按程序化赋值发一次 change：与已存值相同就
+  // 不发请求（否则挂载瞬间就保存一次、还弹已保存提示）。
+  const current = settings.value?.muted_token_ids ?? []
+  const same = mutedIDs.value.length === current.length && mutedIDs.value.every((id) => current.includes(id))
+  if (same) return
+  await patchPolicy({ muted_token_ids: mutedIDs.value })
+}
+
+const nearTimeoutOn = computed(() => settings.value?.near_timeout_reminder ?? true)
+const denyOnTimeoutOn = computed(() => settings.value?.deny_on_timeout ?? false)
+
+function onNearTimeoutChange(value: boolean | number | string): void {
+  patchPolicy({ near_timeout_reminder: value === true }).catch(() => undefined)
+}
+
+function onDenyOnTimeoutChange(value: boolean | number | string): void {
+  patchPolicy({ deny_on_timeout: value === true }).catch(() => undefined)
+}
+
+function saveDenyMessage(): void {
+  if (denyMessage.value === (settings.value?.deny_message ?? '')) return
+  patchPolicy({ deny_message: denyMessage.value }).catch(() => undefined)
 }
 
 // —— 修改口令（api.md 第 5 节 POST /auth/change-password，其它登录全部下线） ——
@@ -294,6 +417,127 @@ async function signOut(): Promise<void> {
       </div>
 
       <div class="settings-page__section">
+        <h2 class="section-title">{{ t('settings.policy') }}</h2>
+        <van-cell-group inset>
+          <van-cell :title="t('settings.quietHours')" :label="t('settings.quietHint')">
+            <template #right-icon>
+              <van-switch
+                size="20"
+                :model-value="quietEnabled"
+                :disabled="policyBusy"
+                data-testid="settings-quiet-toggle"
+                @update:model-value="onQuietToggle"
+              />
+            </template>
+          </van-cell>
+          <template v-if="quietEnabled">
+            <van-field
+              v-model="quietStart"
+              type="time"
+              :label="t('settings.quietStart')"
+              data-testid="settings-quiet-start"
+              @blur="saveQuietWindow"
+            />
+            <van-field
+              v-model="quietEnd"
+              type="time"
+              :label="t('settings.quietEnd')"
+              data-testid="settings-quiet-end"
+              @blur="saveQuietWindow"
+            />
+            <van-field :label="t('settings.timezone')">
+              <template #input>
+                <select v-model="quietTZ" class="settings-page__select" data-testid="settings-quiet-tz" @change="saveQuietWindow">
+                  <option v-for="tz in timezones" :key="tz" :value="tz">{{ tz }}</option>
+                </select>
+              </template>
+            </van-field>
+          </template>
+          <van-cell :title="t('settings.nearTimeout')" :label="t('settings.nearTimeoutHint')">
+            <template #right-icon>
+              <van-switch
+                size="20"
+                :model-value="nearTimeoutOn"
+                :disabled="policyBusy"
+                data-testid="settings-near-timeout-toggle"
+                @update:model-value="onNearTimeoutChange"
+              />
+            </template>
+          </van-cell>
+          <van-cell :title="t('settings.mutedSources')" :label="t('settings.mutedHint')">
+            <template #label>
+              <div class="settings-page__hint settings-page__hint--top">{{ t('settings.mutedHint') }}</div>
+              <van-checkbox-group v-model="mutedIDs" data-testid="settings-muted-list" @change="saveMuted">
+                <van-checkbox
+                  v-for="item in tokens.items.filter((it) => it.revoked_at === null)"
+                  :key="item.id"
+                  :name="item.id"
+                  class="settings-page__muted-item"
+                >
+                  {{ item.name }}
+                </van-checkbox>
+              </van-checkbox-group>
+              <div v-if="tokens.items.filter((it) => it.revoked_at === null).length === 0" class="settings-page__hint">
+                {{ t('settings.noIntegrations') }}
+              </div>
+            </template>
+          </van-cell>
+        </van-cell-group>
+        <div class="settings-page__hint">{{ t('settings.policyHint') }}</div>
+      </div>
+
+      <div class="settings-page__section">
+        <h2 class="section-title">{{ t('settings.denySection') }}</h2>
+        <van-cell-group inset>
+          <van-cell :title="t('settings.denyOnTimeout')" :label="t('settings.denyOnTimeoutHint')">
+            <template #right-icon>
+              <van-switch
+                size="20"
+                :model-value="denyOnTimeoutOn"
+                :disabled="policyBusy"
+                data-testid="settings-deny-timeout-toggle"
+                @update:model-value="onDenyOnTimeoutChange"
+              />
+            </template>
+          </van-cell>
+        </van-cell-group>
+        <van-field
+          v-if="denyOnTimeoutOn"
+          v-model="denyMessage"
+          rows="2"
+          autosize
+          type="textarea"
+          maxlength="500"
+          show-word-limit
+          :label="t('settings.denyMessage')"
+          :placeholder="t('settings.denyMessagePlaceholder')"
+          data-testid="settings-deny-message"
+          @blur="saveDenyMessage"
+        />
+      </div>
+
+      <div class="settings-page__section">
+        <h2 class="section-title">{{ t('settings.templates') }}</h2>
+        <div class="settings-page__hint settings-page__hint--top">{{ t('settings.templatesHint') }}</div>
+        <TemplateListEditor
+          id="reject_templates"
+          v-model="rejectTemplates"
+          :label="t('settings.rejectTemplates')"
+          :max="templateMaxEntries"
+          :max-length="templateMaxChars"
+          @commit="saveTemplates('reject_templates')"
+        />
+        <TemplateListEditor
+          id="instruction_templates"
+          v-model="instructionTemplates"
+          :label="t('settings.instructionTemplates')"
+          :max="templateMaxEntries"
+          :max-length="templateMaxChars"
+          @commit="saveTemplates('instruction_templates')"
+        />
+      </div>
+
+      <div class="settings-page__section">
         <van-button block plain type="danger" :loading="signingOut" data-testid="logout" @click="signOut">
           {{ t('settings.logout') }}
         </van-button>
@@ -333,11 +577,29 @@ async function signOut(): Promise<void> {
     padding-left: var(--sp-1);
   }
 
+  &__select {
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 6px 8px;
+    background: var(--surface);
+    color: var(--ink-1);
+    font-size: var(--fs-14);
+  }
+
+  &__muted-item {
+    margin-bottom: var(--sp-2);
+  }
+
   &__hint {
     padding: var(--sp-2) var(--sp-1) 0;
     font-size: var(--fs-12);
     line-height: 1.6;
     color: var(--ink-3);
+
+    &--top {
+      padding: 0 var(--sp-1) var(--sp-2);
+    }
   }
 
   &__actions {

@@ -148,5 +148,5 @@ func (s *Store) GetNoticeNotificationMeta(ctx context.Context, userID, noticeID 
 	if err != nil {
 		return nil, err
 	}
-	return &model.NoticeNotificationMeta{Title: row.Title, Kind: row.Kind}, nil
+	return &model.NoticeNotificationMeta{Title: row.Title, Kind: row.Kind, SessionID: row.ClaudeSessionID}, nil
 }

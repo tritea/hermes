@@ -7,7 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast, showConfirmDialog, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { cancelInstruction, createInstruction, getClaudeSession, listInstructions, listSessionEvents } from '@/api/endpoints'
+import { cancelInstruction, createInstruction, getClaudeSession, getSettings, listInstructions, listSessionEvents } from '@/api/endpoints'
 import type { Instruction, SessionDetail, SessionEvent } from '@/api/schema'
 import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
@@ -30,6 +30,12 @@ const sessionMissing = ref(false)
 const body = ref('')
 const sending = ref(false)
 const bodyTooLong = computed(() => body.value.length > BODY_MAX)
+// 指令模板（票 P2-04）：读取失败按空列表处理，不影响手写指令。
+const instructionTemplates = ref<string[]>([])
+
+function fillInstruction(text: string): void {
+  body.value = text
+}
 
 function instructionStatusLabel(status: string): string {
   const keys: Record<string, string> = {
@@ -69,6 +75,11 @@ function stateLabel(detail: SessionDetail): string {
 
 onMounted(() => {
   refresh().catch(() => undefined)
+  getSettings()
+    .then((row) => {
+      instructionTemplates.value = row.instruction_templates
+    })
+    .catch(() => undefined)
 })
 
 async function refresh(): Promise<void> {
@@ -181,6 +192,19 @@ function goBack(): void {
             <!-- 指令队列 -->
             <van-tab :title="t('sessions.instructions')">
               <van-form @submit="send">
+                <!-- 指令模板（票 P2-04）：点一条填入输入框，可再改。 -->
+                <div v-if="instructionTemplates.length > 0" class="session-detail__templates" data-testid="instruction-templates">
+                  <button
+                    v-for="(template, index) in instructionTemplates"
+                    :key="index"
+                    type="button"
+                    class="session-detail__template"
+                    data-testid="instruction-template"
+                    @click="fillInstruction(template)"
+                  >
+                    {{ template }}
+                  </button>
+                </div>
                 <van-cell-group inset>
                   <van-field
                     v-model="body"
@@ -337,6 +361,34 @@ function goBack(): void {
     color: var(--danger);
     font-size: var(--fs-12);
     margin: var(--sp-1) 0 0;
+  }
+
+  // 指令模板标签（票 P2-04）：点一条填入输入框。
+  &__templates {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 var(--sp-1) var(--sp-2);
+  }
+
+  &__template {
+    max-width: 100%;
+    padding: 3px 10px;
+    border: 1px solid var(--accent-tint-strong);
+    border-radius: 12px;
+    background: var(--accent-tint);
+    color: var(--accent-strong);
+    font-size: var(--fs-12);
+    line-height: 1.5;
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &:active {
+      transform: scale(0.98);
+    }
   }
 
   &__body {

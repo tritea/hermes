@@ -16,9 +16,10 @@ import (
 func fakeClock(start time.Time) *clock.Fake { return clock.NewFake(start) }
 
 const (
-	testUser   = "u-1"
-	testReq    = "r-1"
-	testNotice = "n-1"
+	testUser    = "u-1"
+	testReq     = "r-1"
+	testNotice  = "n-1"
+	testSession = "s-1"
 )
 
 func baseTime() time.Time { return time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC) }
@@ -61,7 +62,7 @@ func newHarness(t *testing.T) *harness {
 		Status: model.RequestStatusPending, ToolName: "Bash",
 		Summary: "npm install left-pad", TokenName: "工作笔记本",
 	}
-	h.ntcs.byID[testNotice] = &model.NoticeNotificationMeta{Title: "hermes"}
+	h.ntcs.byID[testNotice] = &model.NoticeNotificationMeta{Title: "hermes", Kind: model.NoticeKindTurnFinished, SessionID: testSession}
 	h.subs.subs[testUser] = []model.PushSubscription{{
 		ID: "s-1", UserID: testUser, Endpoint: "https://push.example/abc",
 		P256DH: "p256dh", Auth: "auth",

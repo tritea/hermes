@@ -8,7 +8,7 @@
 //   question/plan 不给拒绝并停止（契约表未列）。
 // 视觉：拒绝是安静的描边按钮；同意单独成区、主色实心大按钮；布防后
 // 变“确认同意”并转实心警示红。
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DecisionBody } from '@/api/endpoints'
 import type { RequestViewKind } from '@/api/requestContent'
@@ -17,8 +17,9 @@ const props = withDefaults(
   defineProps<{
     kind: RequestViewKind
     submitting?: boolean
+    rejectTemplates?: string[]
   }>(),
-  { submitting: false },
+  { submitting: false, rejectTemplates: () => [] },
 )
 
 const emit = defineEmits<{
@@ -33,6 +34,7 @@ const ARM_RESET_MS = 3000
 const armed = ref<boolean>(false)
 const showDenyMessage = ref<boolean>(false)
 const denyMessage = ref<string>('')
+const messageField = ref<{ focus: () => void } | null>(null)
 
 let armTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -86,6 +88,21 @@ function onHandbackClick(): void {
   emit('decide', { type: 'handback' })
 }
 
+// fillTemplate 把一条快捷文案填进附言框（票 P2-04）：点中后仍可编辑。
+function fillTemplate(text: string): void {
+  denyMessage.value = text
+}
+
+// focusDenyMessage 展开附言框并聚焦（快捷键 E）：已展开时只聚焦。
+async function focusDenyMessage(): Promise<void> {
+  if (props.submitting) return
+  showDenyMessage.value = true
+  await nextTick()
+  messageField.value?.focus()
+}
+
+defineExpose({ focusDenyMessage })
+
 // 提交开始后复位布防与附言框，避免下一次进入时带着旧状态。
 watch(
   () => props.submitting,
@@ -109,7 +126,21 @@ onBeforeUnmount(disarm)
     </div>
 
     <div v-if="showDenyMessage" class="decision-panel__message" data-testid="deny-message-form">
+      <!-- 快捷文案（票 P2-04）：点一条填入附言框，可再改。 -->
+      <div v-if="props.rejectTemplates.length > 0" class="decision-panel__templates" data-testid="reject-templates">
+        <button
+          v-for="(template, index) in props.rejectTemplates"
+          :key="index"
+          type="button"
+          class="decision-panel__template"
+          data-testid="reject-template"
+          @click="fillTemplate(template)"
+        >
+          {{ template }}
+        </button>
+      </div>
       <van-field
+        ref="messageField"
         v-model="denyMessage"
         type="textarea"
         rows="2"
@@ -187,6 +218,34 @@ onBeforeUnmount(disarm)
 
     .van-button {
       margin-top: var(--sp-2);
+    }
+  }
+
+  // 快捷文案标签：点一条填入附言框。
+  &__templates {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: var(--sp-2);
+  }
+
+  &__template {
+    max-width: 100%;
+    padding: 3px 10px;
+    border: 1px solid var(--accent-tint-strong);
+    border-radius: 12px;
+    background: var(--accent-tint);
+    color: var(--accent-strong);
+    font-size: var(--fs-12);
+    line-height: 1.5;
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &:active {
+      transform: scale(0.98);
     }
   }
 

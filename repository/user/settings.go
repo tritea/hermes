@@ -13,11 +13,62 @@ import (
 )
 
 // CreateSettings 插入用户设置行。user_id 是主键，随用户在同一事务里创建。
+// 两组快捷文案模板先按记录加密（票 P2-04）。
 func (s *Store) CreateSettings(ctx context.Context, settings *model.UserSettings) error {
-	if err := dbtx.From(ctx, s.db).Create(settings).Error; err != nil {
+	row, err := s.sealSettingsTemplates(settings)
+	if err != nil {
+		return err
+	}
+	if err := dbtx.From(ctx, s.db).Create(row).Error; err != nil {
 		return fmt.Errorf("failed to create user settings: %w", err)
 	}
 	return nil
+}
+
+// sealSettingsTemplates 返回模板列加密后的副本；不改调用方的结构体。
+// 空明文按“没有值”处理（存 SQL NULL）。
+func (s *Store) sealSettingsTemplates(settings *model.UserSettings) (*model.UserSettings, error) {
+	if len(settings.RejectTemplates) == 0 && len(settings.InstructionTemplates) == 0 {
+		return settings, nil
+	}
+	if s.codec == nil {
+		return nil, errors.New("repository/user 没有 codec：无法加密快捷文案模板")
+	}
+	reject, err := s.codec.SealUserSettingsRejectTemplates(settings.UserID, settings.RejectTemplates)
+	if err != nil {
+		return nil, fmt.Errorf("failed to seal reject templates: %w", err)
+	}
+	instruction, err := s.codec.SealUserSettingsInstructionTemplates(settings.UserID, settings.InstructionTemplates)
+	if err != nil {
+		return nil, fmt.Errorf("failed to seal instruction templates: %w", err)
+	}
+	row := *settings
+	row.RejectTemplates = reject
+	row.InstructionTemplates = instruction
+	return &row, nil
+}
+
+// openSettingsTemplates 返回模板列解密后的副本（明文 JSON），不改调用方的
+// 结构体。密文为空时保持 nil；有密文但没有 codec 时 fail closed。
+func (s *Store) openSettingsTemplates(settings *model.UserSettings) (*model.UserSettings, error) {
+	if len(settings.RejectTemplates) == 0 && len(settings.InstructionTemplates) == 0 {
+		return settings, nil
+	}
+	if s.codec == nil {
+		return nil, errors.New("repository/user 没有 codec：无法解密快捷文案模板")
+	}
+	reject, err := s.codec.OpenUserSettingsRejectTemplates(settings.UserID, settings.RejectTemplates)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open reject templates: %w", err)
+	}
+	instruction, err := s.codec.OpenUserSettingsInstructionTemplates(settings.UserID, settings.InstructionTemplates)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open instruction templates: %w", err)
+	}
+	row := *settings
+	row.RejectTemplates = reject
+	row.InstructionTemplates = instruction
+	return &row, nil
 }
 
 // GetSettingsByUserID 取用户设置；没有返回 model.ErrNotFound。
@@ -30,7 +81,7 @@ func (s *Store) GetSettingsByUserID(ctx context.Context, userID string) (*model.
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user settings: %w", err)
 	}
-	return &settings, nil
+	return s.openSettingsTemplates(&settings)
 }
 
 // UpdateSettings 按非 nil 字段更新属主的设置行，写 updated_at，返回
@@ -66,6 +117,45 @@ func (s *Store) UpdateSettings(ctx context.Context, userID string, patch model.S
 	}
 	if patch.Locale != nil {
 		fields["locale"] = *patch.Locale
+	}
+	if patch.QuietStart != nil {
+		fields["quiet_start"] = *patch.QuietStart
+	}
+	if patch.QuietEnd != nil {
+		fields["quiet_end"] = *patch.QuietEnd
+	}
+	if patch.QuietTZ != nil {
+		fields["quiet_tz"] = *patch.QuietTZ
+	}
+	if patch.MutedTokenIDs != nil {
+		raw, err := model.EncodeMutedTokenIDs(*patch.MutedTokenIDs)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encode muted token ids: %w", err)
+		}
+		fields["muted_token_ids"] = raw
+	}
+	if patch.NearTimeoutReminder != nil {
+		fields["near_timeout_reminder"] = *patch.NearTimeoutReminder
+	}
+	if patch.RejectTemplates != nil {
+		if s.codec == nil {
+			return nil, errors.New("repository/user 没有 codec：无法加密拒绝附言模板")
+		}
+		blob, err := s.codec.SealUserSettingsRejectTemplates(userID, *patch.RejectTemplates)
+		if err != nil {
+			return nil, fmt.Errorf("failed to seal reject templates: %w", err)
+		}
+		fields["reject_templates"] = blob
+	}
+	if patch.InstructionTemplates != nil {
+		if s.codec == nil {
+			return nil, errors.New("repository/user 没有 codec：无法加密指令模板")
+		}
+		blob, err := s.codec.SealUserSettingsInstructionTemplates(userID, *patch.InstructionTemplates)
+		if err != nil {
+			return nil, fmt.Errorf("failed to seal instruction templates: %w", err)
+		}
+		fields["instruction_templates"] = blob
 	}
 	fields["updated_at"] = now
 	result := dbtx.From(ctx, s.db).

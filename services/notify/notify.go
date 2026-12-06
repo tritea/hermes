@@ -39,6 +39,7 @@ type OutboxStore interface {
 	MarkSent(ctx context.Context, id string, at time.Time) (bool, error)
 	MarkCancelled(ctx context.Context, id, reason string) (bool, error)
 	CancelPendingByRef(ctx context.Context, userID, refType, refID, reason string) (int64, error)
+	CancelPendingByRefKind(ctx context.Context, userID, refType, refID, kind, reason string) (int64, error)
 	MarkSendFailed(ctx context.Context, id, errMsg string, maxAttempts int, retryAt time.Time) error
 	CountSentSince(ctx context.Context, userID, channel string, since time.Time) (int64, error)
 }
@@ -228,6 +229,29 @@ func (s *Service) enqueueForRef(ctx context.Context, userID, kind, refType, refI
 func (s *Service) EnqueueRequestNotification(ctx context.Context, userID, requestID string, notBefore time.Time) error {
 	return s.enqueueForRef(ctx, userID, model.OutboxKindRequestPending,
 		model.OutboxRefTypeRequest, requestID, notBefore)
+}
+
+// EnqueueNearTimeoutNotification 入队一条临近超时提醒（票 P2-03）：
+// 与 request_pending 同源，kind 是 near_timeout，not_before 由调用方
+// 取等待窗口结束前 60 秒。用户在设置里关掉临近超时提醒时不出行。
+func (s *Service) EnqueueNearTimeoutNotification(ctx context.Context, userID, requestID string, notBefore time.Time) error {
+	st, err := s.settings.GetSettingsByUserID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("failed to read settings for near-timeout notification: %w", err)
+	}
+	if st == nil || !st.NearTimeoutReminder {
+		return nil
+	}
+	return s.enqueueForRef(ctx, userID, model.OutboxKindNearTimeout,
+		model.OutboxRefTypeRequest, requestID, notBefore)
+}
+
+// CancelNearTimeoutNotification 取消一条还没发出的临近超时提醒（票 P2-03）：
+// 请求先有结果时调用，只收 kind=near_timeout 的行，不动同源的其它通知。
+func (s *Service) CancelNearTimeoutNotification(ctx context.Context, userID, requestID, reason string) error {
+	_, err := s.outbox.CancelPendingByRefKind(ctx, userID,
+		model.OutboxRefTypeRequest, requestID, model.OutboxKindNearTimeout, reason)
+	return err
 }
 
 // EnqueueNoticeNotification 入队一条提醒的通知：提醒不需要等待，

@@ -205,7 +205,7 @@ func TestTicket13_NoticeEmailAndPush(t *testing.T) {
 	require.NoError(t, json.Unmarshal(calls[0].Payload, &payload))
 	require.Len(t, payload, 3)
 	assert.Equal(t, "hermes", payload["title"])
-	assert.Equal(t, "/", payload["url"])
+	assert.Equal(t, "/sessions/"+notice.ClaudeSessionID, payload["url"], "提醒推送直达会话详情（票 P2-04）")
 	assert.NotContains(t, string(calls[0].Payload), "第一轮完成", "推送不得携带提醒正文")
 
 	// 收尾：值守挂起走完，挂起的 Stop 回空回应。

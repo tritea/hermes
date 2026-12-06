@@ -77,10 +77,25 @@ func (s *Service) dispatchRow(ctx context.Context, row model.NotificationOutbox,
 		if s.throttleCheck(ctx, row, now, result, st) {
 			return
 		}
+		// 静默时段（票 P2-03）：高风险写法不受限——真正该把人叫醒的
+		// 请求照发；其余取消并写 notification.suppressed。
+		if len(meta.RiskFlags) == 0 && quietHoursActive(st, now) {
+			s.cancelWithAudit(ctx, row, result, "quiet_hours")
+			return
+		}
+		// 静音来源（票 P2-03）：来源命中的请求只进收件箱。
+		if mutedSource(st, meta.TokenID) {
+			s.cancelWithAudit(ctx, row, result, "muted_source")
+			return
+		}
 		s.sendRow(ctx, row, meta, now, result)
 		return
 	}
 	if s.throttleCheck(ctx, row, now, result, st) {
+		return
+	}
+	if quietHoursActive(st, now) {
+		s.cancelWithAudit(ctx, row, result, "quiet_hours")
 		return
 	}
 	s.sendNoticeRow(ctx, row, now, result)
@@ -153,7 +168,7 @@ func (s *Service) sendNoticeRow(ctx context.Context, row model.NotificationOutbo
 	case model.OutboxChannelEmail:
 		s.sendEmail(ctx, row, noticeEmailContentOf(noticeSubjectOf(meta.Kind), meta.Title, s.inboxLink()), now, result)
 	case model.OutboxChannelPush:
-		s.sendPush(ctx, row, noticePushPayloadOf(meta.Title), now, result)
+		s.sendPush(ctx, row, noticePushPayloadOf(meta.Title, meta.Kind, meta.SessionID), now, result)
 	default:
 		s.cancel(ctx, row, result, "unknown channel")
 	}
@@ -263,9 +278,18 @@ func requestPushPayloadOf(toolName, tokenName, requestID string) pushPayload {
 	return pushPayload{Title: toolName, Body: tokenName, URL: "/requests/" + requestID}
 }
 
-// noticePushPayloadOf 拼提醒类推送载荷：标题是提醒标题。
-func noticePushPayloadOf(title string) pushPayload {
-	return pushPayload{Title: title, Body: "", URL: "/"}
+// noticePushPayloadOf 拼提醒类推送载荷：标题是提醒标题；已知类型带上
+// 会话详情深链（票 P2-04），缺会话 ID 或未知类型回收件箱。
+func noticePushPayloadOf(title, kind, sessionID string) pushPayload {
+	url := "/"
+	switch kind {
+	case model.NoticeKindTurnFinished, model.NoticeKindTurnFailed,
+		model.NoticeKindPermissionPromptSeen:
+		if sessionID != "" {
+			url = "/sessions/" + sessionID
+		}
+	}
+	return pushPayload{Title: title, Body: "", URL: url}
 }
 
 // marshalPushPayload 编码推送载荷：字段是封闭的三键集合，

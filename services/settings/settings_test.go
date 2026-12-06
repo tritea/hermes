@@ -4,6 +4,8 @@ package settings
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -148,5 +150,62 @@ func TestUpdate_LocaleAndBoundaryAccepted(t *testing.T) {
 	}
 	if users.patch == nil || users.patch.Locale == nil || *users.patch.Locale != "en-US" {
 		t.Fatalf("locale 应落库: %+v", users.patch)
+	}
+}
+
+func TestUpdate_TemplatesEncoded(t *testing.T) {
+	svc, users, _ := newService()
+	reject := []string{"先不要，改完样式再跑", "这条命令会删库"}
+	instruction := []string{"把测试跑一遍"}
+	if _, err := svc.Update(context.Background(), "u-1", UpdateInput{
+		RejectTemplates:      &reject,
+		InstructionTemplates: &instruction,
+	}); err != nil {
+		t.Fatalf("合法模板应通过: %v", err)
+	}
+	if users.patch == nil || users.patch.RejectTemplates == nil || users.patch.InstructionTemplates == nil {
+		t.Fatalf("模板应进入 patch: %+v", users.patch)
+	}
+	var gotReject []string
+	if err := json.Unmarshal(*users.patch.RejectTemplates, &gotReject); err != nil {
+		t.Fatalf("拒绝模板不是合法 JSON: %v", err)
+	}
+	if len(gotReject) != 2 || gotReject[0] != reject[0] {
+		t.Fatalf("拒绝模板编码不对: %v", gotReject)
+	}
+}
+
+func TestUpdate_TemplateValidation(t *testing.T) {
+	tooMany := make([]string, 11)
+	for i := range tooMany {
+		tooMany[i] = "ok"
+	}
+	tooLong := []string{strings.Repeat("附", 201)}
+	hasEmpty := []string{""}
+
+	cases := []struct {
+		name  string
+		in    UpdateInput
+		field string
+	}{
+		{name: "超过 10 条", in: UpdateInput{RejectTemplates: &tooMany}, field: "reject_templates"},
+		{name: "单条超过 200 字", in: UpdateInput{InstructionTemplates: &tooLong}, field: "instruction_templates"},
+		{name: "空条目", in: UpdateInput{RejectTemplates: &hasEmpty}, field: "reject_templates"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, users, _ := newService()
+			_, err := svc.Update(context.Background(), "u-1", tc.in)
+			svcErr, ok := err.(*services.Error)
+			if !ok || svcErr.Status != 400 || svcErr.Code != model.CodeValidationFailed {
+				t.Fatalf("期望 400 validation_failed，得到 %v", err)
+			}
+			if len(svcErr.Details) == 0 || svcErr.Details[0].Field != tc.field {
+				t.Fatalf("字段明细不对: %+v", svcErr.Details)
+			}
+			if users.patch != nil {
+				t.Fatalf("非法模板不应落 patch: %+v", users.patch)
+			}
+		})
 	}
 }

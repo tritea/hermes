@@ -87,6 +87,36 @@ describe('DecisionPanel', () => {
     expect(wrapper.find('[data-testid="deny-message-form"]').exists()).toBe(false)
   })
 
+  it('拒绝附言上方显示模板标签，点中填入且仍可编辑（票 P2-04）', async () => {
+    const wrapper = mountWithApp(DecisionPanel, {
+      props: { kind: 'permission', rejectTemplates: ['先不要，改完样式再跑'] },
+    })
+
+    await button(wrapper, 'deny-with-message').trigger('click')
+    const chip = wrapper.find('[data-testid="reject-template"]')
+    expect(chip.text()).toBe('先不要，改完样式再跑')
+    await chip.trigger('click')
+
+    const textarea = wrapper.find('textarea')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('先不要，改完样式再跑')
+    await textarea.setValue('先不要，改完样式再跑（补充）')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('先不要，改完样式再跑（补充）')
+  })
+
+  it('暴露 focusDenyMessage：展开并聚焦附言框（快捷键 E）', async () => {
+    // 需要挂到 document 上，jsdom 才会更新 activeElement。
+    const wrapper = mountWithApp(DecisionPanel, {
+      props: { kind: 'permission' },
+      attachTo: document.body,
+    })
+    const panel = wrapper.vm as unknown as { focusDenyMessage: () => Promise<void> }
+
+    await panel.focusDenyMessage()
+    expect(wrapper.find('[data-testid="deny-message-form"]').exists()).toBe(true)
+    expect(document.activeElement?.tagName).toBe('TEXTAREA')
+    wrapper.unmount()
+  })
+
   it('拒绝并停止与交给本机处理各自独立可用', async () => {
     const wrapper = mountWithApp(DecisionPanel, { props: { kind: 'permission' } })
 
