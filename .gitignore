@@ -18,6 +18,7 @@ etc/config.yaml
 # 本地工具、环境相关配置与运行产物（不提交）
 /.claude/
 /.scratch/
+/DEPLOY.md
 /hermes.yaml
 /serve.pid
 /target-view.json

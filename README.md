@@ -364,7 +364,6 @@ hermes admin user set-status --email <邮箱> --status active|disabled
 
 ## 8. 更多文档
 
-- 部署到 k3s、Traefik、证书和升级细节：`DEPLOY.md`
 - 配置样例：`etc/config.example.yaml`、`etc/config.production.yaml.example`
 - HTTP 接口契约：`docs/plan/api.md`
 - 术语表：`GLOSSARY.md`
