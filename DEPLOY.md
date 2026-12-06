@@ -17,7 +17,7 @@ docker push tritea/hermes:latest
 kubectl create configmap hermes-config --from-file=config.yaml=<你的 config.yaml>
 ```
 
-**可选加固**：把密钥从文件里挪进 Secret（密钥不进 ConfigMap）。hermes.yaml 里有现成的注释段，取消 `env:` 注入的注释、创建 Secret，环境变量会覆盖文件里的同名键：
+**可选加固**：把密钥从文件里挪进 Secret（密钥不进 ConfigMap）。在你的部署清单里取消 `env:` 注入的注释、创建 Secret，环境变量会覆盖文件里的同名键：
 
 ```bash
 kubectl create secret generic hermes-secret \
@@ -33,14 +33,15 @@ kubectl create secret generic hermes-secret \
 ## 3. 首次上线
 
 ```bash
-kubectl apply -f hermes.yaml
+kubectl apply -f <你的部署清单>.yaml
 ```
 
+- 部署清单按你的集群环境自行维护（仓库不提交环境相关的清单）。
 - initContainer 会先执行 `hermes migrate`，迁移完成前 Pod 不进入 Ready。
-- 数据落在节点 `/home/atomic/k8s-data/hermes`（hostPath，与 drone-log-analyzer 同一习惯）。
-- 域名按需改 `hermes.podcode.net` 与 cert-manager issuer。
+- 数据落在部署清单里挂载的 hostPath 目录（下面以 `/var/lib/hermes` 为例）。
+- 域名按需改 `hermes.example.com` 与 cert-manager issuer。
 - **数据目录权限（必做一次）**：容器以非 root 用户（uid 10001）运行，先在节点上授权数据目录：
-  `mkdir -p /home/atomic/k8s-data/hermes && chown 10001:10001 /home/atomic/k8s-data/hermes`
+  `mkdir -p /var/lib/hermes && chown 10001:10001 /var/lib/hermes`
   否则启动报 `mkdir data: permission denied`。
 
 ## 4. 创建首个管理员（登录靠它，必做）
@@ -64,8 +65,8 @@ kubectl exec -it deploy/hermes-deploy -c hermes -- \
 
 ## 5. 升级
 
-1. 备份 `/home/atomic/k8s-data/hermes/hermes.db`。
-2. 推新镜像 → `kubectl apply -f hermes.yaml`（initContainer 先迁移）。
+1. 备份数据目录里的 `hermes.db`。
+2. 推新镜像 → `kubectl apply -f <你的部署清单>.yaml`（initContainer 先迁移）。
 3. `kubectl rollout status deploy/hermes-deploy`，`/readyz` 200 再接流量。
 4. 重启会把挂起中的请求标为 `abandoned`（对端回空回应），挑无挂起的窗口。
 
