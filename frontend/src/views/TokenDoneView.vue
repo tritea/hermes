@@ -80,7 +80,7 @@ function goBack(): void {
           <div class="code-card">
             <div class="code-card__head">
               <span class="code-card__label" v-if="tokenName !== ''">{{ tokenName }}</span>
-              <span class="code-card__label" v-else>token</span>
+              <span class="code-card__label" v-else>{{ t('tokens.plaintextFallback') }}</span>
               <button type="button" class="code-card__copy" data-testid="copy-token" @click="copyToken">
                 {{ t('common.copy') }}
               </button>

@@ -93,7 +93,7 @@ describe('AdminView 用户列表', () => {
     await find(wrapper, 'admin-toggle-status').trigger('click')
     await flush(6)
     // Vant 的对话框挂在 document.body：确认框里要列出停用的后果。
-    expect(document.body.textContent).toContain('登录与 API Token 立即失效')
+    expect(document.body.textContent).toContain('登录与接入立即失效')
     const confirmBtn = [...document.body.querySelectorAll('.van-dialog__confirm')].at(-1) as HTMLButtonElement
     confirmBtn?.click()
     await flush(6)
