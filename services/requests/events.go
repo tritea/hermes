@@ -49,6 +49,9 @@ func (s *Service) appendRequestEvent(ctx context.Context, userID string, typ mod
 
 // requestEventPayloadOf 拼事件载荷：与 transports 的列表条目同形
 // （api.md 第 7 节摘要视图），时间一律 RFC3339 UTC。
+// session 块与 transports/http 的 requestSummaryView / historyItemView
+// 两处各拼一份、必须保持同形（票 02：键集合与取值一致，transports 侧
+// 有对应注释互相指向）；黑盒用例在 transports/http 断言键集合一致。
 func requestEventPayloadOf(v *model.RequestView, now time.Time) map[string]any {
 	req := &v.Request
 	var waitUntil any
@@ -67,6 +70,9 @@ func requestEventPayloadOf(v *model.RequestView, now time.Time) map[string]any {
 			"project_name": v.ProjectName,
 			"cwd":          v.SessionCWD,
 			"state":        v.SessionState,
+			"title":        v.SessionTitle,
+			"short_key":    v.SessionShortKey,
+			"sub_agent":    v.SessionSubAgent,
 		},
 		"token":        map[string]any{"id": req.UserID, "name": v.TokenName},
 		"wait_until":   waitUntil,

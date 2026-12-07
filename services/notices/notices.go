@@ -59,9 +59,17 @@ type PendingRequestReader interface {
 	HasPendingBySession(ctx context.Context, userID, sessionID string) (bool, error)
 }
 
-// Config 是构造参数。Clock、Tx、Store、Feed 必填；Bus、Notifications 与
-// Pending 允许为 nil（不往总线发布 / 不写出站行 / 去重按没有 pending
-// 处理——测试可省）。
+// SessionRefReader 批量读属主的会话标识摘要（票 03）：列表与详情按页拼
+// session 块用——一次 IN 查询，属主条件在仓储（ADR-0006）。由
+// repository/session.Store 实现；nil 时（部分测试省装配）列表与详情的
+// session 块按“会话行不在”的空块处理。
+type SessionRefReader interface {
+	GetSessionRefsByIDs(ctx context.Context, userID string, ids []string) (map[string]model.SessionRef, error)
+}
+
+// Config 是构造参数。Clock、Tx、Store、Feed 必填；Bus、Notifications、
+// Pending 与 Sessions 允许为 nil（不往总线发布 / 不写出站行 / 去重按
+// 没有 pending 处理 / session 块按空块处理——测试可省）。
 type Config struct {
 	Clock         clock.Clock
 	Tx            Transactor
@@ -70,6 +78,7 @@ type Config struct {
 	Bus           *realtime.Bus
 	Notifications NotificationEnqueuer
 	Pending       PendingRequestReader
+	Sessions      SessionRefReader
 	Log           *slog.Logger
 }
 
@@ -82,6 +91,7 @@ type Service struct {
 	bus           *realtime.Bus
 	notifications NotificationEnqueuer
 	pending       PendingRequestReader
+	sessions      SessionRefReader
 	log           *slog.Logger
 }
 
@@ -98,6 +108,7 @@ func New(cfg Config) *Service {
 		bus:           cfg.Bus,
 		notifications: cfg.Notifications,
 		pending:       cfg.Pending,
+		sessions:      cfg.Sessions,
 		log:           cfg.Log,
 	}
 }
@@ -142,25 +153,71 @@ func (s *Service) EndHold(ctx context.Context, userID, noticeID string) error {
 // 默认与上限，这里是服务层的兜底）。
 const noticesDefaultLimit = 20
 
-// List 分页取属主的提醒（api.md 第 7 节）：新的在前。
-func (s *Service) List(ctx context.Context, userID string, page, limit int) ([]model.Notice, int64, error) {
+// List 分页取属主的提醒（api.md 第 7 节）：新的在前。每条带会话摘要块
+// （票 03）：整页的会话行用一条 IN 查询批量取（属主条件在仓储，
+// ADR-0006）；批量读失败只进日志并按空块降级——列表不为一次富化查询
+// 整页 500（spec 4.5：接口照常 200）。
+func (s *Service) List(ctx context.Context, userID string, page, limit int) ([]model.NoticeView, int64, error) {
 	if page < 1 {
 		page = 1
 	}
 	if limit < 1 {
 		limit = noticesDefaultLimit
 	}
-	return s.store.ListNoticesByUser(ctx, userID, page, limit)
+	rows, total, err := s.store.ListNoticesByUser(ctx, userID, page, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.withSessionBlocks(ctx, userID, rows), total, nil
 }
 
 // Get 取属主的一条提醒（票 01，api.md 第 7 节）：详情接口的单条读取，
-// 正文已解密。查不到或不属主一律 404，不泄露是否存在（ADR-0006）。
-func (s *Service) Get(ctx context.Context, userID, noticeID string) (*model.Notice, error) {
+// 正文已解密，带会话摘要块（票 03，与列表条目同形）。查不到或不属主
+// 一律 404，不泄露是否存在（ADR-0006）。
+func (s *Service) Get(ctx context.Context, userID, noticeID string) (*model.NoticeView, error) {
 	row, err := s.store.GetNoticeByID(ctx, userID, noticeID)
 	if err != nil {
 		return nil, wrapNotFound(err)
 	}
-	return row, nil
+	views := s.withSessionBlocks(ctx, userID, []model.Notice{*row})
+	return &views[0], nil
+}
+
+// withSessionBlocks 给一批提醒拼会话摘要块（票 03）：先收集去重后的
+// 会话行 ID，一条 IN 查询批量取（ nil 依赖或查询失败都按空块降级——
+// 会话行被到期清理时块里只带 id，列表与详情都不得 500，spec 第 9 节）。
+func (s *Service) withSessionBlocks(ctx context.Context, userID string, rows []model.Notice) []model.NoticeView {
+	ids := make([]string, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
+	for i := range rows {
+		id := rows[i].ClaudeSessionID
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	refs := map[string]model.SessionRef{}
+	if len(ids) > 0 && s.sessions != nil {
+		found, err := s.sessions.GetSessionRefsByIDs(ctx, userID, ids)
+		if err != nil {
+			// 失败即退回：块按“会话行不在”处理，一次富化查询不拖垮列表。
+			s.log.Warn("failed to read session refs for notices",
+				"user_id", userID, "sessions", len(ids), "err", err)
+		} else {
+			refs = found
+		}
+	}
+	views := make([]model.NoticeView, 0, len(rows))
+	for i := range rows {
+		ref, ok := refs[rows[i].ClaudeSessionID]
+		sess := model.NoticeSessionMissingOf(rows[i].ClaudeSessionID)
+		if ok {
+			sess = model.NoticeSessionOf(ref)
+		}
+		views = append(views, model.NoticeView{Notice: rows[i], Session: sess})
+	}
+	return views
 }
 
 // MarkRead 标记属主的一条提醒已读（api.md 第 7 节）：幂等——已经读过的

@@ -1280,7 +1280,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、hold_ended_at、created_at。body 是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）；hold_ended_at 非空表示值守挂起已因超时结束（ADR-0007）。",
+                "description": "分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、hold_ended_at、created_at。body 是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）；hold_ended_at 非空表示值守挂起已因超时结束（ADR-0007）。session 是会话摘要块（票 03）：{id, display_name, short_key, sub_agent, exists}，display_name 标题优先、short_key 取标识末 4 位，会话行被到期清理后只带 id（exists=false），session_id 保留。",
                 "produces": [
                     "application/json"
                 ],
@@ -1331,7 +1331,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "返回属主的一条提醒，条目与列表同形：id、kind、title、body、session_id、read_at、hold_ended_at、created_at。body 是解密后的正文。目标不存在或不属于当前用户按 404（api.md 第 1 节）。",
+                "description": "返回属主的一条提醒，条目与列表同形：id、kind、title、body、session_id、read_at、hold_ended_at、created_at，另带 session 会话摘要块（票 03，与列表条目同形）。body 是解密后的正文。目标不存在或不属于当前用户按 404（api.md 第 1 节）。",
                 "produces": [
                     "application/json"
                 ],
@@ -3383,12 +3383,35 @@ const docTemplate = `{
                 "read_at": {
                     "type": "string"
                 },
+                "session": {
+                    "$ref": "#/definitions/http.NoticeSessionDoc"
+                },
                 "session_id": {
                     "type": "string"
                 },
                 "title": {
                     "type": "string",
                     "example": "hermes"
+                }
+            }
+        },
+        "http.NoticeSessionDoc": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "exists": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "short_key": {
+                    "type": "string"
+                },
+                "sub_agent": {
+                    "type": "boolean"
                 }
             }
         },
@@ -3597,7 +3620,16 @@ const docTemplate = `{
                 "project_name": {
                     "type": "string"
                 },
+                "short_key": {
+                    "type": "string"
+                },
                 "state": {
+                    "type": "string"
+                },
+                "sub_agent": {
+                    "type": "boolean"
+                },
+                "title": {
                     "type": "string"
                 }
             }
@@ -3745,6 +3777,9 @@ const docTemplate = `{
                 "cwd": {
                     "type": "string"
                 },
+                "display_name": {
+                    "type": "string"
+                },
                 "ended_at": {
                     "type": "string"
                 },
@@ -3766,6 +3801,9 @@ const docTemplate = `{
                 "queued_instructions": {
                     "type": "integer"
                 },
+                "short_key": {
+                    "type": "string"
+                },
                 "state": {
                     "type": "string",
                     "enum": [
@@ -3775,6 +3813,9 @@ const docTemplate = `{
                         "ended"
                     ],
                     "example": "running"
+                },
+                "sub_agent": {
+                    "type": "boolean"
                 },
                 "token_name": {
                     "type": "string"
@@ -3852,6 +3893,9 @@ const docTemplate = `{
                 "cwd": {
                     "type": "string"
                 },
+                "display_name": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -3864,6 +3908,9 @@ const docTemplate = `{
                 "project_name": {
                     "type": "string"
                 },
+                "short_key": {
+                    "type": "string"
+                },
                 "state": {
                     "type": "string",
                     "enum": [
@@ -3873,6 +3920,9 @@ const docTemplate = `{
                         "ended"
                     ],
                     "example": "running"
+                },
+                "sub_agent": {
+                    "type": "boolean"
                 },
                 "token_name": {
                     "type": "string"

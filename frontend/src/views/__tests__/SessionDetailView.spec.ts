@@ -36,6 +36,10 @@ function detailRow(overrides: Partial<SessionDetail> = {}): SessionDetail {
     project_name: 'hermes',
     cwd: '/x/hermes',
     token_name: '工作机',
+    // 短标识三元组（票 02）：display_name 后端恒带，其余缺省按空值。
+    display_name: 'hermes',
+    short_key: 'c3d4',
+    sub_agent: false,
     queued_instructions: 2,
     last_event_at: '2026-01-02T00:00:00Z',
     created_at: '2026-01-01T00:00:00Z',

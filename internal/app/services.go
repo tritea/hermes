@@ -241,6 +241,7 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Bus:           bus,
 		Notifications: notifySvc,
 		Pending:       pendingrequestrepo.NewStore(db),
+		Sessions:      sessionrepo.NewStore(db),
 		Log:           deps.Log,
 	})
 	// 一轮工作结束（票 11）：§3.3 决策树与追问窗口的挂起循环；followup/

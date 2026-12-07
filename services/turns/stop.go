@@ -101,6 +101,7 @@ func (s *Service) holdStop(ctx context.Context, in StopInput) (StopResult, error
 	notice, err := s.notices.CreateTurnFinished(ctx, notices.TurnFinishedInput{
 		UserID:               in.UserID,
 		ClaudeSessionID:      in.Session.ID,
+		Session:              in.Session,
 		ProjectName:          in.Session.ProjectName,
 		LastAssistantMessage: in.Payload.LastAssistantMessage,
 		NotBefore:            &notBefore,

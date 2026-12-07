@@ -218,6 +218,7 @@ func (s *Service) handleStopFailure(ctx context.Context, in Input, sess *model.C
 	if _, err := s.notices.CreateTurnFailed(ctx, notices.TurnFailedInput{
 		UserID:               in.Token.UserID,
 		ClaudeSessionID:      sess.ID,
+		Session:              *sess,
 		Error:                payload.Error,
 		LastAssistantMessage: payload.LastAssistantMessage,
 	}); err != nil {
@@ -234,6 +235,7 @@ func (s *Service) notifyPermissionPrompt(ctx context.Context, in Input, sess *mo
 	created, err := s.notices.NotifyPermissionPromptSeen(ctx, notices.PermissionPromptSeenInput{
 		UserID:          in.Token.UserID,
 		ClaudeSessionID: sess.ID,
+		Session:         *sess,
 	})
 	if err != nil {
 		s.log.Warn("failed to create permission-prompt-seen notice", "session_id", sess.ID, "err", err)

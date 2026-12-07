@@ -204,6 +204,28 @@ func (s *Store) GetClaudeSessionByID(ctx context.Context, userID, sessionID stri
 	return &row, nil
 }
 
+// GetSessionRefsByIDs 批量取属主的会话标识摘要（票 03，services/notices
+// 的 SessionRefReader）：一条 IN 查询，user_id 条件保证只回自己的会话行
+// （ADR-0006）。查不到的 ID（已被到期清理）不在返回的 map 里，由调用方
+// 按“只带 id 的空块”处理。ids 为空时直接返回空 map，不发查询。
+func (s *Store) GetSessionRefsByIDs(ctx context.Context, userID string, ids []string) (map[string]model.SessionRef, error) {
+	refs := make(map[string]model.SessionRef, len(ids))
+	if len(ids) == 0 {
+		return refs, nil
+	}
+	var rows []model.ClaudeSession
+	err := dbtx.From(ctx, s.db).
+		Where("user_id = ? AND id IN ?", userID, ids).
+		Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list claude sessions by ids: %w", err)
+	}
+	for i := range rows {
+		refs[rows[i].ID] = model.SessionRefOf(rows[i])
+	}
+	return refs, nil
+}
+
 // GetClaudeSessionViewByID 取属主的一条会话视图（会话行加来源 Token 名），
 // 查不到或不属于该用户一律 model.ErrNotFound。
 func (s *Store) GetClaudeSessionViewByID(ctx context.Context, userID, sessionID string) (*model.ClaudeSessionView, error) {

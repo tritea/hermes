@@ -130,25 +130,66 @@ func BuildPermissionPromptSeenNotice(id, userID, sessionID string, now time.Time
 	}
 }
 
+// NoticeSession 是提醒携带的会话摘要块（票 03，spec 4.5）：展示名、短标识
+// 与子代理标记随提醒带出，前端不必再按 session_id 另查会话。exists 报告
+// 会话行是否还在——被到期清理后块里只带 id（spec 第 9 节）。
+// 注意：这是封闭视图，REST 条目与 notice.created 事件载荷共用同一形态。
+type NoticeSession struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+	ShortKey    string `json:"short_key"`
+	SubAgent    bool   `json:"sub_agent"`
+	Exists      bool   `json:"exists"`
+}
+
+// NoticeSessionOf 从会话标识摘要拼提醒的会话块：会话行在场时 exists 为真。
+func NoticeSessionOf(ref SessionRef) NoticeSession {
+	return NoticeSession{
+		ID:          ref.ID,
+		DisplayName: ref.DisplayName,
+		ShortKey:    ref.ShortKey,
+		SubAgent:    ref.SubAgent,
+		Exists:      true,
+	}
+}
+
+// NoticeSessionMissingOf 会话行已被清理时的空块：只带会话 ID，其余为
+// 空值（spec 第 9 节：界面显示“会话已清理”，跳转按钮隐藏）。
+func NoticeSessionMissingOf(sessionID string) NoticeSession {
+	return NoticeSession{ID: sessionID}
+}
+
+// NoticeView 是提醒的读视图（票 03）：提醒行加会话摘要块。会话行不存在
+// （已被到期清理）时 Session 是只带 ID 的空块。列表与详情的批量拼装在
+// services/notices。
+type NoticeView struct {
+	Notice  Notice
+	Session NoticeSession
+}
+
 // NoticeSummary 是提醒的摘要视图（api.md 第 9 节 notice.created 的 payload）：
 // 不含加密的正文（services/userfeed 的协作契约——payload 不放加密字段）。
 type NoticeSummary struct {
-	ID          string  `json:"id"`
-	SessionID   string  `json:"session_id"`
-	Kind        string  `json:"kind"`
-	Title       string  `json:"title"`
-	ReadAt      *string `json:"read_at"`
-	HoldEndedAt *string `json:"hold_ended_at"`
-	CreatedAt   string  `json:"created_at"`
+	ID          string        `json:"id"`
+	SessionID   string        `json:"session_id"`
+	Kind        string        `json:"kind"`
+	Title       string        `json:"title"`
+	Session     NoticeSession `json:"session"`
+	ReadAt      *string       `json:"read_at"`
+	HoldEndedAt *string       `json:"hold_ended_at"`
+	CreatedAt   string        `json:"created_at"`
 }
 
-// NoticeSummaryOf 从提醒行拼摘要视图。时间是 RFC3339 的 UTC（api.md 第 1 节）。
-func NoticeSummaryOf(n Notice) NoticeSummary {
+// NoticeSummaryOf 从提醒行与提醒的会话块拼摘要视图。时间是 RFC3339 的
+// UTC（api.md 第 1 节）；sess 的形态与 REST 提醒条目的 session 块一致
+// （票 03：列表、详情与事件载荷三处同形）。
+func NoticeSummaryOf(n Notice, sess NoticeSession) NoticeSummary {
 	summary := NoticeSummary{
 		ID:        n.ID,
 		SessionID: n.ClaudeSessionID,
 		Kind:      n.Kind,
 		Title:     n.Title,
+		Session:   sess,
 		CreatedAt: n.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	if n.ReadAt != nil {

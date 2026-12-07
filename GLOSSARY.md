@@ -21,8 +21,12 @@ _Avoid_: Hook Token、apikey、key、密钥；“设备”不用来指运行 Cla
 _Avoid_: 不带限定的 token
 
 **会话 (Session)**:
-一台机器上运行的一个 Claude Code 会话。Hermes 里的一切 **Hook 事件**、**请求**和**指令**都归属于某个会话。
+一台机器上运行的一个 Claude Code 会话。Hermes 里的一切 **Hook 事件**、**请求**和**指令**都归属于某个会话。同一项目的多个会话靠**短标识**区分；展示名（display_name）标题优先，没有标题用项目名。
 _Avoid_: 连接、实例
+
+**短标识 (Short Key)**:
+会话标识末尾的几个字符（主会话取 session_key、子代理行取 agent_id 的末 4 位），只用来在界面上区分同一项目的多个会话；分组与跳转一律用会话 ID。
+_Avoid_: 会话编号、序号
 
 **Hook 事件 (Hook Event)**:
 Claude Code 触发并上报给 Hermes 的原始事件，名称沿用 Claude Code 自己的叫法。

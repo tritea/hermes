@@ -208,16 +208,28 @@ func (h *requestHandlers) now() time.Time {
 }
 
 // requestSummaryView 拼列表条目（api.md 第 7 节“请求列表”）。
+// session 块与 services/requests/events.go 的 requestEventPayloadOf 两处
+// 各拼一份、必须保持同形（票 02：REST 列表、详情与 request.created 的
+// 键集合与取值一致；事件侧有对应注释互相指向）。短标识三元组由仓储按
+// model.SessionRefOf / SessionShortKeyOf 派生后放在视图里，这里只渲染。
 func requestSummaryView(v *model.RequestView, now time.Time) gin.H {
 	req := &v.Request
 	item := gin.H{
-		"id":           req.ID,
-		"kind":         req.Kind,
-		"status":       req.Status,
-		"tool_name":    req.ToolName,
-		"summary":      req.Summary,
-		"created_at":   req.CreatedAt.UTC().Format(time.RFC3339),
-		"session":      gin.H{"id": v.SessionID, "project_name": v.ProjectName, "cwd": v.SessionCWD, "state": v.SessionState},
+		"id":         req.ID,
+		"kind":       req.Kind,
+		"status":     req.Status,
+		"tool_name":  req.ToolName,
+		"summary":    req.Summary,
+		"created_at": req.CreatedAt.UTC().Format(time.RFC3339),
+		"session": gin.H{
+			"id":           v.SessionID,
+			"project_name": v.ProjectName,
+			"cwd":          v.SessionCWD,
+			"state":        v.SessionState,
+			"title":        v.SessionTitle,
+			"short_key":    v.SessionShortKey,
+			"sub_agent":    v.SessionSubAgent,
+		},
 		"token":        gin.H{"id": v.Request.UserID, "name": v.TokenName},
 		"wait_until":   timeStrOf(req.WaitUntil),
 		"seconds_left": secondsLeftOf(req.WaitUntil, now),

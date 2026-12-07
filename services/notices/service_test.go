@@ -144,16 +144,20 @@ func TestListAndMarkRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), total)
 	require.Len(t, rows, 2)
-	assert.Equal(t, second.ID, rows[0].ID, "新的在前")
-	assert.Equal(t, first.ID, rows[1].ID)
-	assert.Equal(t, "第二轮", string(rows[0].Body), "列表条目带解密正文")
+	assert.Equal(t, second.ID, rows[0].Notice.ID, "新的在前")
+	assert.Equal(t, first.ID, rows[1].Notice.ID)
+	assert.Equal(t, "第二轮", string(rows[0].Notice.Body), "列表条目带解密正文")
+	// 会话行没有装配富化（Sessions 为 nil）：块按“只带 id”的空块收（票 03
+	// 的降级口径），session_id 与块的 id 一致。
+	assert.Equal(t, model.NoticeSession{ID: "s1"}, rows[0].Session)
+	assert.Equal(t, model.NoticeSession{ID: "s1"}, rows[1].Session)
 
 	// 分页：limit=1 第一页只有最新的。
 	rows, total, err = h.Svc.List(ctx, h.User, 1, 1)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), total)
 	assert.Len(t, rows, 1)
-	assert.Equal(t, second.ID, rows[0].ID)
+	assert.Equal(t, second.ID, rows[0].Notice.ID)
 
 	// 已读：read_at 落库，再标一次仍成功（幂等）。
 	marked, err := h.Svc.MarkRead(ctx, h.User, first.ID)

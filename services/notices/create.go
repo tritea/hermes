@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"git.podcode.net/podcode/hermes/model"
@@ -17,10 +18,13 @@ import (
 
 // TurnFinishedInput 是创建一轮工作结束提醒的全部输入：标题取项目名
 // （没有项目名用固定文案），正文取 Claude 的最后一条回复并截断。
-// NotBefore 是通知行的最早发出时刻；nil 表示立即（非值守路径）。
+// Session 是登记后的会话行（调用方手里已有，票 03）：notice.created
+// 载荷的 session 块从它派生。NotBefore 是通知行的最早发出时刻；nil
+// 表示立即（非值守路径）。
 type TurnFinishedInput struct {
 	UserID               string
 	ClaudeSessionID      string
+	Session              model.ClaudeSession
 	ProjectName          string
 	LastAssistantMessage string
 	NotBefore            *time.Time
@@ -34,7 +38,7 @@ func (s *Service) CreateTurnFinished(ctx context.Context, in TurnFinishedInput) 
 	now := s.clock.Now()
 	row := model.BuildTurnFinishedNotice(newNoticeID(), in.UserID, in.ClaudeSessionID,
 		in.ProjectName, in.LastAssistantMessage, now)
-	created, err := s.create(ctx, row, in.NotBefore)
+	created, err := s.create(ctx, row, in.Session, in.NotBefore)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create turn-finished notice: %w", err)
 	}
@@ -43,11 +47,12 @@ func (s *Service) CreateTurnFinished(ctx context.Context, in TurnFinishedInput) 
 
 // TurnFailedInput 是创建一轮异常结束提醒的全部输入（票 P2-02）：标题是
 // 固定文案，正文取 StopFailure 载荷的 error 与最后一条回复（非空者，
-// 超长由构造截断）。通知立即发出（不做宽限、不做挂起——异常结束不能
-// 续做，也就没有等待的意义）。
+// 超长由构造截断）。Session 是登记后的会话行（票 03）。通知立即发出
+// （不做宽限、不做挂起——异常结束不能续做，也就没有等待的意义）。
 type TurnFailedInput struct {
 	UserID               string
 	ClaudeSessionID      string
+	Session              model.ClaudeSession
 	Error                string
 	LastAssistantMessage string
 }
@@ -58,7 +63,7 @@ func (s *Service) CreateTurnFailed(ctx context.Context, in TurnFailedInput) (*mo
 	now := s.clock.Now()
 	row := model.BuildTurnFailedNotice(newNoticeID(), in.UserID, in.ClaudeSessionID,
 		in.Error, in.LastAssistantMessage, now)
-	created, err := s.create(ctx, row, nil)
+	created, err := s.create(ctx, row, in.Session, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create turn-failed notice: %w", err)
 	}
@@ -66,10 +71,11 @@ func (s *Service) CreateTurnFailed(ctx context.Context, in TurnFailedInput) (*mo
 }
 
 // PermissionPromptSeenInput 是创建本机确认提醒的全部输入（票 P2-02）：
-// 标题与正文都是固定文案。
+// 标题与正文都是固定文案。Session 是登记后的会话行（票 03）。
 type PermissionPromptSeenInput struct {
 	UserID          string
 	ClaudeSessionID string
+	Session         model.ClaudeSession
 }
 
 // NotifyPermissionPromptSeen 在该会话没有 pending 请求时创建一条
@@ -90,7 +96,7 @@ func (s *Service) NotifyPermissionPromptSeen(ctx context.Context, in PermissionP
 	}
 	now := s.clock.Now()
 	row := model.BuildPermissionPromptSeenNotice(newNoticeID(), in.UserID, in.ClaudeSessionID, now)
-	created, err := s.create(ctx, row, nil)
+	created, err := s.create(ctx, row, in.Session, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create permission-prompt-seen notice: %w", err)
 	}
@@ -99,8 +105,11 @@ func (s *Service) NotifyPermissionPromptSeen(ctx context.Context, in PermissionP
 
 // create 是三种提醒共用的原子创建：提醒行、notice.created 事件与通知
 // 出站行同事务生效（services/userfeed 的协作契约），提交后发布总线。
-// notBefore 是通知行的最早发出时刻；nil 表示立即。
-func (s *Service) create(ctx context.Context, row model.Notice, notBefore *time.Time) (*model.Notice, error) {
+// sess 是登记后的会话行（票 03）：notice.created 载荷的 session 块从它
+// 派生；行缺失（ID 为空）时按“只带 id 的空块”处理。notBefore 是通知行
+// 的最早发出时刻；nil 表示立即。
+func (s *Service) create(ctx context.Context, row model.Notice, sess model.ClaudeSession, notBefore *time.Time) (*model.Notice, error) {
+	block := noticeSessionBlockOf(row.ClaudeSessionID, sess)
 	// 提醒行、created 事件与通知出站行原子生效；本方法开启事务时提交后
 	// 发布总线。入队失败让创建失败：调用方按“降级放行”处理，宁可不提醒
 	// 也不留下没有通知的提醒行。
@@ -109,7 +118,7 @@ func (s *Service) create(ctx context.Context, row model.Notice, notBefore *time.
 		if err := s.store.CreateNotice(ctx, &row); err != nil {
 			return err
 		}
-		if _, err := s.feed.Append(ctx, row.UserID, model.UserEventNoticeCreated, row.ID, noticeSummaryPayload(row)); err != nil {
+		if _, err := s.feed.Append(ctx, row.UserID, model.UserEventNoticeCreated, row.ID, noticeSummaryPayload(row, block)); err != nil {
 			return err
 		}
 		if s.notifications != nil {
@@ -130,10 +139,21 @@ func (s *Service) create(ctx context.Context, row model.Notice, notBefore *time.
 	return &row, nil
 }
 
+// noticeSessionBlockOf 从登记后的会话行拼 notice.created 载荷的会话块
+// （票 03）：行在场时带全部字段（exists=true），行缺失（零值或 ID 为空）
+// 时只带会话 ID——块的形态与 REST 条目的 session 块同形。
+func noticeSessionBlockOf(sessionID string, sess model.ClaudeSession) model.NoticeSession {
+	if strings.TrimSpace(sess.ID) == "" {
+		return model.NoticeSessionMissingOf(sessionID)
+	}
+	return model.NoticeSessionOf(model.SessionRefOf(sess))
+}
+
 // noticeSummaryPayload 拼提醒摘要视图载荷：与事件流契约一致（不含加密
-// 字段），REST 列表不经过这里。
-func noticeSummaryPayload(n model.Notice) map[string]any {
-	raw, err := json.Marshal(model.NoticeSummaryOf(n))
+// 字段），REST 列表不经过这里。block 与 REST 条目的 session 块同形
+// （票 03：列表、详情与事件载荷三处一致）。
+func noticeSummaryPayload(n model.Notice, block model.NoticeSession) map[string]any {
+	raw, err := json.Marshal(model.NoticeSummaryOf(n, block))
 	if err != nil {
 		// 视图全是可序列化字段，编不出错；真发生了也退回最小载荷。
 		return map[string]any{"id": n.ID, "kind": n.Kind}

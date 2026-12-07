@@ -9,6 +9,8 @@ import {
   questionContentSchema,
   requestDetailSchema,
   requestSummarySchema,
+  sessionDetailSchema,
+  sessionSummarySchema,
   tokenItemSchema,
 } from '@/api/schema'
 
@@ -194,5 +196,102 @@ describe('noticePayloadSchema', () => {
 
   it('字段类型不符失败（store 层会退回空对象）', () => {
     expect(noticePayloadSchema.safeParse({ title: 42 }).success).toBe(false)
+  })
+})
+
+// —— 票 02：会话短标识（spec 4.1 拍板：短标识 4 位、子代理独立、display_name 标题优先） ——
+
+describe('sessionSummarySchema（票 02）', () => {
+  const base = {
+    id: 's1',
+    project_name: 'hermes',
+    title: '',
+    cwd: '/x/hermes',
+    state: 'running',
+  }
+
+  it('解析 display_name / short_key / sub_agent', () => {
+    const parsed = sessionSummarySchema.parse({
+      ...base,
+      display_name: '修复登录页',
+      short_key: 'c3d4',
+      sub_agent: true,
+    })
+    expect(parsed.display_name).toBe('修复登录页')
+    expect(parsed.short_key).toBe('c3d4')
+    expect(parsed.sub_agent).toBe(true)
+  })
+
+  it('display_name 必填（后端恒带：标题优先的展示名）', () => {
+    expect(sessionSummarySchema.safeParse(base).success).toBe(false)
+  })
+
+  it('short_key / sub_agent 缺键按默认收（旧服务端兼容，票 02）', () => {
+    const parsed = sessionSummarySchema.parse({ ...base, display_name: 'hermes' })
+    expect(parsed.short_key).toBe('')
+    expect(parsed.sub_agent).toBe(false)
+  })
+
+  it('sessionDetailSchema 沿用三个新字段（详情只多详情专有的键）', () => {
+    const parsed = sessionDetailSchema.parse({
+      ...base,
+      display_name: '修复登录页',
+      short_key: 'g7h8',
+      sub_agent: true,
+      queued_instructions: 2,
+    })
+    expect(parsed.display_name).toBe('修复登录页')
+    expect(parsed.short_key).toBe('g7h8')
+    expect(parsed.sub_agent).toBe(true)
+  })
+})
+
+describe('requestSummarySchema.session（票 02）', () => {
+  it('session 块补 title / short_key / sub_agent，cwd 保留', () => {
+    const parsed = requestSummarySchema.parse({
+      ...summaryPayload,
+      session: { ...summaryPayload.session, title: '修复登录页', short_key: 'c3d4', sub_agent: false },
+    })
+    expect(parsed.session.title).toBe('修复登录页')
+    expect(parsed.session.short_key).toBe('c3d4')
+    expect(parsed.session.sub_agent).toBe(false)
+    expect(parsed.session.cwd).toBe('/x/hermes')
+  })
+})
+
+// —— 票 03：提醒带会话摘要块（spec 4.5：session {id, display_name, short_key, sub_agent, exists}） ——
+
+describe('notice session 块（票 03）', () => {
+  const noticeBase = {
+    id: 'n1',
+    kind: 'turn_finished',
+    title: 'hermes',
+    body: '最后回复',
+    read_at: null,
+    created_at: '2026-01-01T00:00:00Z',
+    session_id: 's-1',
+  }
+  const sessionBlock = { id: 's-1', display_name: '修复登录页', short_key: 'c3d4', sub_agent: false, exists: true }
+
+  it('noticeItemSchema 解析 session 块，session_id 保留不动', () => {
+    const parsed = noticeItemSchema.parse({ ...noticeBase, session: sessionBlock })
+    expect(parsed.session).toEqual(sessionBlock)
+    expect(parsed.session_id).toBe('s-1')
+  })
+
+  it('exists:false 的空块（会话行已被清理）也收', () => {
+    const empty = { id: 's-1', display_name: '', short_key: '', sub_agent: false, exists: false }
+    const parsed = noticeItemSchema.parse({ ...noticeBase, session: empty })
+    expect(parsed.session).toEqual(empty)
+  })
+
+  it('noticePayloadSchema 收 session 块（notice.created 载荷与 REST 同形）', () => {
+    const parsed = noticePayloadSchema.parse({ id: 'n1', kind: 'turn_finished', session: sessionBlock })
+    expect(parsed.session).toEqual(sessionBlock)
+  })
+
+  it('旧载荷没有 session 键时容忍（.optional()）', () => {
+    expect(noticeItemSchema.parse(noticeBase).session).toBeUndefined()
+    expect(noticePayloadSchema.parse({ id: 'n1' }).session).toBeUndefined()
   })
 })

@@ -167,9 +167,12 @@ type RequestPatch struct {
 type RequestView struct {
 	Request Request
 
-	SessionID    string // 会话行 ID
-	ProjectName  string // 会话的项目名
-	SessionCWD   string // 会话的工作目录
-	SessionState string // 会话状态（running/waiting/idle/ended）
-	TokenName    string // 上报 Token 的名称
+	SessionID       string // 会话行 ID
+	ProjectName     string // 会话的项目名
+	SessionCWD      string // 会话的工作目录
+	SessionState    string // 会话状态（running/waiting/idle/ended）
+	SessionTitle    string // 会话标题（票 02：用户在 Claude Code 里改过才有）
+	SessionShortKey string // 会话短标识（票 02：标识末 4 位，子代理行取 agent_id）
+	SessionSubAgent bool   // 是否子代理行（票 02：agent_id 非空即独立会话行）
+	TokenName       string // 上报 Token 的名称
 }

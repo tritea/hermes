@@ -26,9 +26,11 @@ func registerNoticeRoutes(api gin.IRouter, deps Deps) {
 }
 
 // noticesService 是通知接口的能力，由 services/notices.Service 实现。
+// List/Get 返回带会话块的读视图（票 03）；MarkRead 返回裸提醒行——已读
+// 标记不重拼会话块。
 type noticesService interface {
-	List(ctx context.Context, userID string, page, limit int) ([]model.Notice, int64, error)
-	Get(ctx context.Context, userID, noticeID string) (*model.Notice, error)
+	List(ctx context.Context, userID string, page, limit int) ([]model.NoticeView, int64, error)
+	Get(ctx context.Context, userID, noticeID string) (*model.NoticeView, error)
 	MarkRead(ctx context.Context, userID, noticeID string) (*model.Notice, error)
 	EndHold(ctx context.Context, userID, noticeID string) error
 }
@@ -42,7 +44,7 @@ type noticeHandlers struct {
 // （已解密）随条目返回。
 //
 //	@Summary		提醒列表
-//	@Description	分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、hold_ended_at、created_at。body 是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）；hold_ended_at 非空表示值守挂起已因超时结束（ADR-0007）。
+//	@Description	分页返回当前用户的提醒，新的在前：id、kind、title、body、session、read_at、hold_ended_at、created_at。body 是 Claude 的最后一条回复（最多 4000 字符，到期清理后为空串）；hold_ended_at 非空表示值守挂起已因超时结束（ADR-0007）。session 是会话摘要块（票 03）：{id, display_name, short_key, sub_agent, exists}，display_name 标题优先、short_key 取标识末 4 位，会话行被到期清理后只带 id（exists=false），session_id 保留。
 //	@Tags			通知
 //	@Produce		json
 //	@Security		BearerAuth
@@ -99,7 +101,7 @@ func (h *noticeHandlers) markRead(c *gin.Context) {
 // 第 1 节），不泄露是否存在。
 //
 //	@Summary		提醒详情
-//	@Description	返回属主的一条提醒，条目与列表同形：id、kind、title、body、session_id、read_at、hold_ended_at、created_at。body 是解密后的正文。目标不存在或不属于当前用户按 404（api.md 第 1 节）。
+//	@Description	返回属主的一条提醒，条目与列表同形：id、kind、title、body、session_id、read_at、hold_ended_at、created_at，另带 session 会话摘要块（票 03，与列表条目同形）。body 是解密后的正文。目标不存在或不属于当前用户按 404（api.md 第 1 节）。
 //	@Tags			通知
 //	@Produce		json
 //	@Security		BearerAuth
@@ -142,17 +144,28 @@ func (h *noticeHandlers) endHold(c *gin.Context) {
 }
 
 // noticeItemView 拼列表条目（api.md 第 7 节“提醒列表”）：body 是解密后的
-// 正文，没有正文（到期清理置空）时是空串；session 摘要方便前端定位会话。
-func noticeItemView(n *model.Notice) gin.H {
+// 正文，没有正文（到期清理置空）时是空串。session 块（票 03）与服务层
+// 的富化同源：services/notices.List/Get 批量取会话行后放进 NoticeView，
+// 这里只渲染；与 notice.created 事件载荷的 session 块（model 的
+// NoticeSummary.Session）同形，键集合与取值一致。
+func noticeItemView(n *model.NoticeView) gin.H {
+	sess := n.Session
 	return gin.H{
-		"id":            n.ID,
-		"kind":          n.Kind,
-		"title":         n.Title,
-		"body":          noticeBodyOf(n),
-		"read_at":       timeStrOf(n.ReadAt),
-		"hold_ended_at": timeStrOf(n.HoldEndedAt),
-		"created_at":    n.CreatedAt.UTC().Format(time.RFC3339),
-		"session_id":    n.ClaudeSessionID,
+		"id":            n.Notice.ID,
+		"kind":          n.Notice.Kind,
+		"title":         n.Notice.Title,
+		"body":          noticeBodyOf(&n.Notice),
+		"read_at":       timeStrOf(n.Notice.ReadAt),
+		"hold_ended_at": timeStrOf(n.Notice.HoldEndedAt),
+		"created_at":    n.Notice.CreatedAt.UTC().Format(time.RFC3339),
+		"session_id":    n.Notice.ClaudeSessionID,
+		"session": gin.H{
+			"id":           sess.ID,
+			"display_name": sess.DisplayName,
+			"short_key":    sess.ShortKey,
+			"sub_agent":    sess.SubAgent,
+			"exists":       sess.Exists,
+		},
 	}
 }
 

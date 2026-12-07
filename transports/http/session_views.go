@@ -133,8 +133,12 @@ func (h *sessionViewHandlers) events(c *gin.Context) {
 
 // sessionView 拼列表条目（api.md 第 8 节）：状态、标题（票 P2-02）、来源
 // Token、项目目录与最近活动。title 只在用户自定义了会话标题时非空。
+// 短标识三元组（票 02）由 model.SessionRefOf 派生：display_name 标题优先、
+// short_key 取标识末 4 位、sub_agent 标记子代理行；属主语义不变——行
+// 已经过属主条件，派生是纯函数。
 func sessionView(v *model.ClaudeSessionView) gin.H {
 	sess := &v.ClaudeSession
+	ref := model.SessionRefOf(*sess)
 	return gin.H{
 		"id":            sess.ID,
 		"state":         sess.State,
@@ -145,6 +149,9 @@ func sessionView(v *model.ClaudeSessionView) gin.H {
 		"model":         sess.Model,
 		"last_event_at": timeStrOf(sess.LastEventAt),
 		"created_at":    sess.CreatedAt.UTC().Format(time.RFC3339),
+		"display_name":  ref.DisplayName,
+		"short_key":     ref.ShortKey,
+		"sub_agent":     ref.SubAgent,
 	}
 }
 

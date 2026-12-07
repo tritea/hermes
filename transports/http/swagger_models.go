@@ -223,12 +223,16 @@ type DecisionDoc struct {
 	Answers map[string]string `json:"answers,omitempty"`
 }
 
-// RequestSessionDoc 是详情里的会话摘要。
+// RequestSessionDoc 是详情里的会话摘要。title / short_key / sub_agent 是
+// 会话短标识三元组（票 02）：REST 列表、详情与 request.created 载荷同形。
 type RequestSessionDoc struct {
 	ID          string `json:"id"`
 	ProjectName string `json:"project_name"`
 	CWD         string `json:"cwd"`
 	State       string `json:"state"`
+	Title       string `json:"title"`
+	ShortKey    string `json:"short_key"`
+	SubAgent    bool   `json:"sub_agent"`
 }
 
 // RequestTokenDoc 是详情里的来源 Token 摘要。
@@ -266,28 +270,41 @@ type NoticesListDoc struct {
 }
 
 // NoticeItemDoc 是提醒列表条目（api.md 第 7 节）：body 是解密后的正文，
-// 到期清理置空后是空串。session 只带会话 ID。
+// 到期清理置空后是空串。session 是会话摘要块（票 03）：与会话行一并带出，
+// 会话行被到期清理后块里只带 id（exists=false）。
 type NoticeItemDoc struct {
-	ID          string  `json:"id"`
-	Kind        string  `json:"kind" example:"turn_finished" enums:"turn_finished"`
-	Title       string  `json:"title" example:"hermes"`
-	Body        string  `json:"body"`
-	ReadAt      *string `json:"read_at"`
-	HoldEndedAt *string `json:"hold_ended_at"`
-	CreatedAt   string  `json:"created_at"`
-	SessionID   string  `json:"session_id"`
+	ID          string           `json:"id"`
+	Kind        string           `json:"kind" example:"turn_finished" enums:"turn_finished"`
+	Title       string           `json:"title" example:"hermes"`
+	Body        string           `json:"body"`
+	ReadAt      *string          `json:"read_at"`
+	HoldEndedAt *string          `json:"hold_ended_at"`
+	CreatedAt   string           `json:"created_at"`
+	SessionID   string           `json:"session_id"`
+	Session     NoticeSessionDoc `json:"session"`
+}
+
+// NoticeSessionDoc 是提醒携带的会话摘要块（票 03）：REST 条目与
+// notice.created 载荷同形。
+type NoticeSessionDoc struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+	ShortKey    string `json:"short_key"`
+	SubAgent    bool   `json:"sub_agent"`
+	Exists      bool   `json:"exists"`
 }
 
 // NoticeSummaryDoc 是提醒的摘要视图（api.md 第 9 节 notice.created 的
 // payload：不含正文）。事件载荷由 model.NoticeSummaryOf 拼，形态一致。
 type NoticeSummaryDoc struct {
-	ID          string  `json:"id"`
-	SessionID   string  `json:"session_id"`
-	Kind        string  `json:"kind" example:"turn_finished" enums:"turn_finished"`
-	Title       string  `json:"title"`
-	ReadAt      *string `json:"read_at"`
-	HoldEndedAt *string `json:"hold_ended_at"`
-	CreatedAt   string  `json:"created_at"`
+	ID          string           `json:"id"`
+	SessionID   string           `json:"session_id"`
+	Kind        string           `json:"kind" example:"turn_finished" enums:"turn_finished"`
+	Title       string           `json:"title"`
+	Session     NoticeSessionDoc `json:"session"`
+	ReadAt      *string          `json:"read_at"`
+	HoldEndedAt *string          `json:"hold_ended_at"`
+	CreatedAt   string           `json:"created_at"`
 }
 
 // PatchSettingsRequest 是部分更新设置的请求体（api.md 第 10 节）：
@@ -389,7 +406,10 @@ type AdminAuditPageDoc struct {
 
 // —— 会话视图接口的文档形态（api.md 第 8 节，票 14） ——
 
-// SessionViewDoc 是会话列表条目（api.md 第 8 节）。
+// SessionViewDoc 是会话列表条目（api.md 第 8 节）。display_name /
+// short_key / sub_agent 是会话短标识三元组（票 02）：display_name 标题
+// 优先（没有标题用项目名），short_key 取标识末 4 位，sub_agent 标记
+// 子代理行。
 type SessionViewDoc struct {
 	ID          string     `json:"id"`
 	State       string     `json:"state" example:"running" enums:"running,waiting,idle,ended"`
@@ -399,6 +419,9 @@ type SessionViewDoc struct {
 	Model       string     `json:"model"`
 	LastEventAt *time.Time `json:"last_event_at"`
 	CreatedAt   time.Time  `json:"created_at"`
+	DisplayName string     `json:"display_name"`
+	ShortKey    string     `json:"short_key"`
+	SubAgent    bool       `json:"sub_agent"`
 }
 
 // SessionsPageDoc 是会话列表的回应壳（分页 meta 见包络）。

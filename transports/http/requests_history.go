@@ -115,15 +115,26 @@ func parseHistoryRange(c *gin.Context) (*time.Time, *time.Time, bool) {
 
 // historyItemView 拼历史列表条目：键与收件箱的摘要视图一致，另加
 // content_available——正文超保留期被置空的行如实标注（P2-01）。
+// session 块与 requestSummaryView、services/requests/events.go 的
+// requestEventPayloadOf 同形（票 02）：键集合与取值三处一致，短标识
+// 三元组由 repository 的投影派生，这里只渲染。
 func historyItemView(row *model.RequestHistoryRow, now time.Time) gin.H {
 	return gin.H{
-		"id":                row.ID,
-		"kind":              row.Kind,
-		"status":            row.Status,
-		"tool_name":         row.ToolName,
-		"summary":           row.Summary,
-		"created_at":        row.CreatedAt.UTC().Format(time.RFC3339),
-		"session":           gin.H{"id": row.SessionID, "project_name": row.ProjectName, "cwd": row.SessionCWD, "state": row.SessionState},
+		"id":         row.ID,
+		"kind":       row.Kind,
+		"status":     row.Status,
+		"tool_name":  row.ToolName,
+		"summary":    row.Summary,
+		"created_at": row.CreatedAt.UTC().Format(time.RFC3339),
+		"session": gin.H{
+			"id":           row.SessionID,
+			"project_name": row.ProjectName,
+			"cwd":          row.SessionCWD,
+			"state":        row.SessionState,
+			"title":        row.SessionTitle,
+			"short_key":    row.SessionShortKey,
+			"sub_agent":    row.SessionSubAgent,
+		},
 		"token":             gin.H{"id": row.TokenID, "name": row.TokenName},
 		"wait_until":        timeStrOf(row.WaitUntil),
 		"seconds_left":      secondsLeftOf(row.WaitUntil, now),

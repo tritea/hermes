@@ -160,6 +160,8 @@
 | `POST /notices/{id}/end` | | 204，结束这次值守等待（让 Claude 本轮停止）；非 turn_finished 的提醒 409 |
 
 - 列表筛选（P2-01）：`status` 取 `pending`（默认，收件箱）、`done`（全部终态）或 `all`；`kind` 是请求类型；`tool_name` 精确匹配；`token_id` 经会话行关联到上报 Token；`session_id` 是会话行 ID；`from`/`to` 是 `created_at` 的闭区间（RFC3339）；`risk=true` 只取 `risk_flags` 非空的行；`decision_via` 取 `web|api|system`；`q` 是 `summary` 的子串匹配（明文 ≤200 字，正文加密，不做全文检索）。全部条件叠加属主隔离。列表条目带 `content_available`：正文超保留期（7 天）被置空后为 `false`，页面据此如实标注“正文已过期清除”。
+- `session` 块在列表条目、详情与 `request.created` 事件载荷三处同形（票 02）：`title` 是用户自定义的会话标题（空串表示没有）、`short_key` 是会话标识的末 4 位（子代理行取 `agent_id` 末 4 位，转小写）、`sub_agent` 标记子代理行；`cwd`、`state` 保留。
+- 提醒条目（列表与详情同形）带会话摘要块 `session: {id, display_name, short_key, sub_agent, exists}`（票 03）：`display_name` 标题优先（没有标题用项目名）、`short_key` 取会话标识末 4 位、`sub_agent` 标记子代理行；`exists=false` 表示会话行已被到期清理，块里只带 `id`、其余为空值，接口照常 200；`session_id` 保留。`notice.created` 事件载荷的 `session` 块与之同形（摘要视图，不含正文）。
 
 统计回应（键与口径）：
 
@@ -189,7 +191,8 @@ CSV 导出：列固定为 `id, created_at, kind, tool_name, summary, status, dec
   "tool_name": "Bash", "summary": "npm test",
   "content": {"command": "npm test", "description": "运行测试"},
   "risk_flags": [], "decision": null,
-  "session": {"id": "…", "project_name": "hermes", "cwd": "/x/hermes", "state": "waiting"},
+  "session": {"id": "…", "project_name": "hermes", "cwd": "/x/hermes", "state": "waiting",
+              "title": "修复登录页", "short_key": "c3d4", "sub_agent": false},
   "token": {"id": "…", "name": "工作笔记本"},
   "created_at": "…", "wait_until": "…", "seconds_left": 240
 }
@@ -219,6 +222,8 @@ CSV 导出：列固定为 `id, created_at, kind, tool_name, summary, status, dec
 | `DELETE /instructions/{id}` | | 204，只对排队中的指令有效 |
 
 指令正文最多 9000 个字符。
+
+会话条目（列表与详情同形）带短标识三元组（票 02，spec 4.1）：`display_name` 是展示名——标题优先（用户在 Claude Code 里 `/rename` 过才有），没有标题回退项目名；`short_key` 是会话标识的末 4 位（主会话取 `session_key`、子代理行取 `agent_id`，转小写，不足 4 位取全长）；`sub_agent` 标记子代理行（子代理是独立的会话行）。短标识只给人对照，分组与跳转一律用会话行 ID。
 
 ## 9. 事件流
 

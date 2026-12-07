@@ -20,7 +20,9 @@ import (
 
 // historySelect 是投影列清单。risk_flags 以原始 JSON 文本取出（裸
 // Select 不走 GORM 的列序列化器），读后再解析；两个 JOIN 表都只取
-// 摘要列。别名的蛇形命名与投影结构体的字段一一对应。
+// 摘要列。别名的蛇形命名与投影结构体的字段一一对应。短标识三元组的
+// 原料（title/session_key/agent_id）也在这里取出，toModelRow 里用
+// model 的纯函数派生（票 02）。
 const historySelect = "requests.id, requests.created_at, requests.kind, requests.status, " +
 	"requests.tool_name, requests.summary, requests.risk_flags AS risk_flags_raw, " +
 	"LENGTH(requests.content) AS content_len, " +
@@ -28,6 +30,8 @@ const historySelect = "requests.id, requests.created_at, requests.kind, requests
 	"requests.response_status, requests.wait_until, requests.claude_session_id AS session_id, " +
 	"claude_sessions.project_name AS project_name, claude_sessions.state AS session_state, " +
 	"claude_sessions.cwd AS session_cwd, " +
+	"claude_sessions.title AS session_title, " +
+	"claude_sessions.session_key AS session_key, claude_sessions.agent_id AS session_agent_id, " +
 	"claude_sessions.api_token_id AS token_id, api_tokens.name AS token_name"
 
 // historyJoins 是两条 LEFT JOIN：会话行或 Token 行被保留期清理后，
@@ -41,7 +45,8 @@ const historyJoins = "LEFT JOIN claude_sessions ON claude_sessions.id = requests
 const historyRiskNotEmptySQL = "CAST(requests.risk_flags AS TEXT) NOT IN ('[]', 'null', '')"
 
 // historyRow 是 SQL 投影行：RiskFlagsRaw 持有原始 JSON 文本，转模型行时
-// 解析（PG 的 json 列与 SQLite 的文本列都能扫进 []byte）。
+// 解析（PG 的 json 列与 SQLite 的文本列都能扫进 []byte）。会话短标识的
+// 原料（title/session_key/agent_id）在这里是原始列，toModelRow 派生。
 type historyRow struct {
 	ID             string
 	CreatedAt      time.Time
@@ -59,13 +64,17 @@ type historyRow struct {
 	ProjectName    string
 	SessionState   string
 	SessionCWD     string
+	SessionTitle   string
+	SessionKey     string
+	SessionAgentID string
 	TokenID        string
 	TokenName      string
 	WaitUntil      *time.Time
 }
 
-// toModelRow 把投影行转成模型行：解析 risk_flags 的 JSON 文本。解析失败
-// 按错误返回（fail closed）：不把坏数据悄悄当空标记放行。
+// toModelRow 把投影行转成模型行：解析 risk_flags 的 JSON 文本，并按
+// model 的纯函数派生会话短标识三元组（票 02）。解析失败按错误返回
+// （fail closed）：不把坏数据悄悄当空标记放行。
 func toModelRow(r historyRow) (model.RequestHistoryRow, error) {
 	flags := []string{}
 	if len(r.RiskFlagsRaw) > 0 {
@@ -89,6 +98,10 @@ func toModelRow(r historyRow) (model.RequestHistoryRow, error) {
 		SessionID:        r.SessionID,
 		ProjectName:      r.ProjectName,
 		SessionState:     r.SessionState,
+		SessionCWD:       r.SessionCWD,
+		SessionTitle:     r.SessionTitle,
+		SessionShortKey:  model.SessionShortKeyOf(r.SessionKey, r.SessionAgentID),
+		SessionSubAgent:  strings.TrimSpace(r.SessionAgentID) != "",
 		TokenID:          r.TokenID,
 		TokenName:        r.TokenName,
 		WaitUntil:        r.WaitUntil,

@@ -116,11 +116,17 @@ export type SetupStatus = z.infer<typeof setupStatusSchema>
 
 // kind/status 解析按普通字符串收：封闭词汇之外的值只影响展示分支，
 // 不允许让整页解析失败。
+// 会话短标识三元组（票 02）：title 是用户自定义的会话标题（空串表示
+// 没有）、short_key 取标识末 4 位、sub_agent 标记子代理行；旧服务端
+// 缺键按空值收。
 export const requestSessionSchema = z.object({
   id: z.string(),
   project_name: z.string(),
   cwd: z.string(),
   state: z.string(),
+  title: z.string().default(''),
+  short_key: z.string().default(''),
+  sub_agent: z.boolean().default(false),
 })
 
 export const requestTokenSchema = z.object({
@@ -313,6 +319,12 @@ export const sessionSummarySchema = z.object({
   token_name: z.string().optional(),
   last_event_at: z.string().nullable().optional(),
   created_at: z.string().optional(),
+  // 短标识三元组（票 02）：display_name 是标题优先的展示名（后端恒带），
+  // short_key 取标识末 4 位，sub_agent 标记子代理行。旧服务端缺键按
+  // 空值收，解析不失败。
+  display_name: z.string(),
+  short_key: z.string().default(''),
+  sub_agent: z.boolean().default(false),
 })
 
 // 会话详情：列表条目加排队指令数与首见/结束时间点（api.md 第 8 节）。
@@ -384,14 +396,29 @@ export const auditListSchema = z.object({
 
 // —— 提醒（api.md 第 9 节 notice.created 的载荷） ——
 
+// 提醒携带的会话摘要块（票 03，spec 4.5）：与 REST 条目的 session 块、
+// notice.created 载荷同形。exists=false 表示会话行已被到期清理（块里
+// 只带 id）；块内字段缺键按空值收。
+export const noticeSessionSchema = z.object({
+  id: z.string(),
+  display_name: z.string().default(''),
+  short_key: z.string().default(''),
+  sub_agent: z.boolean().default(false),
+  exists: z.boolean().default(false),
+})
+
+export type NoticeSession = z.infer<typeof noticeSessionSchema>
+
 // 载荷形态由票 11/13 落地，这里按“提醒的摘要视图”宽松收：能拿到标题就
 // 展示标题，其余字段存在才渲染。TODO(11/13)：形态定稿后收紧此 schema。
+// session 块可选（票 03）：旧载荷没有该键时容忍，按 undefined 收。
 export const noticePayloadSchema = z.object({
   id: z.string().optional(),
   kind: z.string().optional(),
   title: z.string().optional(),
   body: z.string().optional(),
   session_id: z.string().optional(),
+  session: noticeSessionSchema.optional(),
   // 值守挂起因超时结束时非空（ADR-0007、票 02）；旧载荷缺键按空收。
   hold_ended_at: z.string().nullable().optional(),
   created_at: z.string().optional(),
@@ -455,6 +482,7 @@ export type NoticePayload = z.infer<typeof noticePayloadSchema>
 // —— 提醒列表（api.md 第 7 节 GET /notices，票 13 落地） ——
 
 // REST 列表条目：body 是解密后的正文（到期清理置空后为空串）。
+// session 块可选（票 03）：旧服务端没有该键时容忍，按 undefined 收。
 export const noticeItemSchema = z.object({
   id: z.string(),
   kind: z.string(),
@@ -463,6 +491,7 @@ export const noticeItemSchema = z.object({
   read_at: z.string().nullable(),
   created_at: z.string(),
   session_id: z.string(),
+  session: noticeSessionSchema.optional(),
   // 非空表示这次值守挂起因超时结束（“等待已结束”）；旧响应缺键按空收。
   hold_ended_at: z.string().nullable().optional(),
 })

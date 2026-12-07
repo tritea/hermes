@@ -265,6 +265,12 @@ func (s *Store) GetRequestViewByID(ctx context.Context, userID, requestID string
 	view.ProjectName = sess.ProjectName
 	view.SessionCWD = sess.CWD
 	view.SessionState = sess.State
+	// 会话短标识三元组（票 02）用 model 的纯函数派生：与历史列表投影的
+	// 派生同一出处，列表、详情与事件载荷三处同形。
+	ref := model.SessionRefOf(sess)
+	view.SessionTitle = sess.Title
+	view.SessionShortKey = ref.ShortKey
+	view.SessionSubAgent = ref.SubAgent
 	// 上报 Token 经会话行追溯：requests 表不存 api_token_id，
 	// 会话的唯一键带它（system-design 1.2）。
 	var tok model.APIToken

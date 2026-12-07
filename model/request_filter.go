@@ -84,9 +84,14 @@ type RequestHistoryRow struct {
 	ProjectName      string
 	SessionState     string
 	SessionCWD       string
-	TokenID          string
-	TokenName        string
-	WaitUntil        *time.Time
+	// 会话短标识三元组（票 02）：repository 从投影行的 title/session_key/
+	// agent_id 派生，transports 直接渲染——列表与详情、事件载荷同形。
+	SessionTitle    string
+	SessionShortKey string
+	SessionSubAgent bool
+	TokenID         string
+	TokenName       string
+	WaitUntil       *time.Time
 }
 
 // RequestStatBucket 是统计分布的一个分桶：键加计数。

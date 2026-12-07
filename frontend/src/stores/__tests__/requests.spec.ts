@@ -27,7 +27,7 @@ function summary(id: string, status = 'pending'): RequestSummary {
     tool_name: 'Bash',
     summary: 'npm test',
     created_at: '2026-01-01T00:00:00Z',
-    session: { id: 's1', project_name: 'hermes', cwd: '/x/hermes', state: 'waiting' },
+    session: { id: 's1', project_name: 'hermes', cwd: '/x/hermes', state: 'waiting', title: '', short_key: 'c3d4', sub_agent: false },
     token: { id: 'u1', name: '工作笔记本' },
     wait_until: null,
     seconds_left: 100,
