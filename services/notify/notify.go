@@ -166,18 +166,14 @@ func newOutboxID() string {
 	return id.String()
 }
 
-// channelEnabled 报告一个渠道在用户设置里是否开启。
+// channelEnabled 报告邮件渠道在用户设置里是否开启。推送没有账号级
+// 开关（ADR-0012）：按设备订阅，有订阅就发——手机上关开关不再影响
+// 电脑，反之亦然。
 func channelEnabled(st *model.UserSettings, channel string) bool {
 	if st == nil {
 		return false
 	}
-	switch channel {
-	case model.OutboxChannelEmail:
-		return st.NotifyEmail
-	case model.OutboxChannelPush:
-		return st.NotifyPush
-	}
-	return false
+	return channel == model.OutboxChannelEmail && st.NotifyEmail
 }
 
 // enqueueForRef 按用户设置把两个渠道的行写进出站表（system-design 3.1
@@ -199,7 +195,9 @@ func (s *Service) enqueueForRef(ctx context.Context, userID, kind, refType, refI
 			CreatedAt: now,
 		})
 	}
-	if channelEnabled(st, model.OutboxChannelPush) && s.pushEnabled && s.push != nil && s.pushSubs != nil {
+	// 推送只看订阅（ADR-0012）：登记过订阅的设备就该收到，账号级
+	// notify_push 不参与判定。
+	if s.pushEnabled && s.push != nil && s.pushSubs != nil {
 		subs, err := s.pushSubs.ListActiveSubscriptions(ctx, userID)
 		if err != nil {
 			return fmt.Errorf("failed to list push subscriptions for enqueue: %w", err)

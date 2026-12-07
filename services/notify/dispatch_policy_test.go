@@ -37,8 +37,8 @@ func TestDispatch_QuietHoursCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分发失败: %v", err)
 	}
-	if res.Cancelled != 1 || len(h.mail.messages) != 0 {
-		t.Fatalf("静默时段应取消且不发信: %+v 邮件=%d", res, len(h.mail.messages))
+	if res.Cancelled != 2 || len(h.mail.messages) != 0 {
+		t.Fatalf("静默时段应取消且不发信（两渠道各行）: %+v 邮件=%d", res, len(h.mail.messages))
 	}
 	found := false
 	for _, e := range h.audit.entries {
@@ -67,8 +67,8 @@ func TestDispatch_QuietHoursRiskException(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分发失败: %v", err)
 	}
-	if res.Sent != 1 || len(h.mail.messages) != 1 {
-		t.Fatalf("高风险请求应照发: %+v 邮件=%d", res, len(h.mail.messages))
+	if res.Sent != 2 || len(h.mail.messages) != 1 {
+		t.Fatalf("高风险请求应照发（两渠道各行）: %+v 邮件=%d", res, len(h.mail.messages))
 	}
 }
 
@@ -89,8 +89,8 @@ func TestDispatch_MutedSourceCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分发失败: %v", err)
 	}
-	if res.Cancelled != 1 || len(h.mail.messages) != 0 {
-		t.Fatalf("静音来源应取消: %+v 邮件=%d", res, len(h.mail.messages))
+	if res.Cancelled != 2 || len(h.mail.messages) != 0 {
+		t.Fatalf("静音来源应取消（两渠道各行）: %+v 邮件=%d", res, len(h.mail.messages))
 	}
 	found := false
 	for _, e := range h.audit.entries {

@@ -56,7 +56,7 @@ func TestDispatch_RequestGoneCancelled(t *testing.T) {
 		t.Fatalf("入队失败: %v", err)
 	}
 	res, err := h.svc.DispatchOnce(context.Background())
-	if err != nil || res.Cancelled != 1 {
+	if err != nil || res.Cancelled != 2 {
 		t.Fatalf("请求已消失的行应取消: %+v %v", res, err)
 	}
 }
@@ -96,7 +96,7 @@ func (brokenSettings) GetSettingsByUserID(context.Context, string) (*model.UserS
 
 func TestDispatch_PushAllFailed(t *testing.T) {
 	h := newHarness(t)
-	pushOn(h)
+	pushOnly(h)
 	h.push.failAll = true
 	h.outbox.rows = append(h.outbox.rows, model.NotificationOutbox{
 		ID: "out-push-fail", UserID: testUser, Channel: model.OutboxChannelPush,

@@ -96,8 +96,8 @@ func TestDispatch_EmailAfterGrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分发失败: %v", err)
 	}
-	if res.Sent != 1 {
-		t.Fatalf("期望 sent=1，得到 %+v", res)
+	if res.Sent != 2 {
+		t.Fatalf("期望 sent=2（邮件+推送），得到 %+v", res)
 	}
 	if len(h.mail.messages) != 1 {
 		t.Fatalf("期望 1 封邮件，得到 %d", len(h.mail.messages))
@@ -136,7 +136,7 @@ func TestDispatch_EmailResolvedBeforeGraceCancelled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分发失败: %v", err)
 	}
-	if res.Cancelled != 1 || len(h.mail.messages) != 0 {
+	if res.Cancelled != 2 || len(h.mail.messages) != 0 {
 		t.Fatalf("宽限期内已解决的请求应取消通知: %+v mail=%d", res, len(h.mail.messages))
 	}
 	row, _ := h.outbox.byID(h.outbox.rows[0].ID)
@@ -258,7 +258,7 @@ func TestDispatch_ThrottleHonorsUserCap(t *testing.T) {
 		h.clk.Advance(5 * time.Second)
 		res, err := h.svc.DispatchOnce(context.Background())
 		requireNoErr(t, err)
-		if res.Sent != 1 || len(h.mail.messages) != 1 {
+		if res.Sent != 2 || len(h.mail.messages) != 1 {
 			t.Fatalf("上限 100 时第 31 条应发送: %+v mail=%d", res, len(h.mail.messages))
 		}
 	})
@@ -292,7 +292,7 @@ func TestDispatch_NoticeEmailSubjectByKind(t *testing.T) {
 		h.clk.Advance(5 * time.Second)
 		res, err := h.svc.DispatchOnce(context.Background())
 		requireNoErr(t, err)
-		if res.Sent != 1 || len(h.mail.messages) != 1 {
+		if res.Sent != 2 || len(h.mail.messages) != 1 {
 			t.Fatalf("kind %q 应发送一封: %+v mail=%d", tc.kind, res, len(h.mail.messages))
 		}
 		if h.mail.messages[0].Subject != tc.subject {

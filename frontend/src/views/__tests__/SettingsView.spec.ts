@@ -8,7 +8,12 @@ import SettingsView from '@/views/SettingsView.vue'
 import { mountWithApp } from '@/test-utils/mount'
 import { useAuthStore } from '@/stores/auth'
 import * as endpoints from '@/api/endpoints'
-import { enablePush as realEnablePush, disablePush as realDisablePush } from '@/push/enroll'
+import {
+  enablePush as realEnablePush,
+  disablePush as realDisablePush,
+  devicePushRegistered as realDevicePushRegistered,
+  pushErrorHint as realPushErrorHint,
+} from '@/push/enroll'
 import type { UserSettings } from '@/api/schema'
 
 vi.mock('@/api/endpoints', () => ({
@@ -21,12 +26,16 @@ vi.mock('@/api/endpoints', () => ({
 vi.mock('@/push/enroll', () => ({
   enablePush: vi.fn(),
   disablePush: vi.fn(),
+  devicePushRegistered: vi.fn(),
+  pushErrorHint: vi.fn(),
 }))
 
 const getSettings = vi.mocked(endpoints.getSettings)
 const patchSettings = vi.mocked(endpoints.patchSettings)
 const enablePush = vi.mocked(realEnablePush)
 const disablePush = vi.mocked(realDisablePush)
+const devicePushRegistered = vi.mocked(realDevicePushRegistered)
+const pushErrorHint = vi.mocked(realPushErrorHint)
 
 function settingsRow(overrides: Partial<UserSettings> = {}): UserSettings {
   return {
@@ -61,6 +70,11 @@ async function flush(times = 3): Promise<void> {
 }
 
 beforeEach(() => {
+  enablePush.mockReset()
+  disablePush.mockReset()
+  devicePushRegistered.mockReset()
+  pushErrorHint.mockReset()
+  pushErrorHint.mockReturnValue(null)
   setActivePinia(createPinia())
   getSettings.mockReset()
   patchSettings.mockReset()
@@ -112,17 +126,27 @@ describe('SettingsView 通知渠道', () => {
     expect(patchSettings).toHaveBeenCalledWith({ notify_email: true })
   })
 
-  it('打开推送开关先登记再 PATCH；未登记成功不 PATCH', async () => {
-    getSettings.mockResolvedValue(settingsRow())
+  it('推送开关反映本设备登记状态：账号级 notify_push 不再左右开关', async () => {
+    getSettings.mockResolvedValue(settingsRow({ notify_push: true }))
+    devicePushRegistered.mockResolvedValue(false)
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+    expect(toggle(wrapper, 'settings-push-toggle').attributes('aria-checked')).toBe('false')
+  })
+
+  it('打开推送开关只登记本设备，不 PATCH notify_push', async () => {
+    getSettings.mockResolvedValue(settingsRow({ notify_push: false }))
+    devicePushRegistered.mockResolvedValue(false)
     patchSettings.mockImplementation((update) => Promise.resolve(settingsRow(update)))
     const wrapper = mountWithApp(SettingsView)
     await flush()
 
-    enablePush.mockResolvedValueOnce('enabled')
+    enablePush.mockResolvedValue('enabled')
     await toggle(wrapper, 'settings-push-toggle').trigger('click')
     await flush()
     expect(enablePush).toHaveBeenCalledTimes(1)
-    expect(patchSettings).toHaveBeenCalledWith({ notify_push: true })
+    expect(patchSettings).not.toHaveBeenCalled()
+    expect(toggle(wrapper, 'settings-push-toggle').attributes('aria-checked')).toBe('true')
   })
 
   it('服务端未配置推送（unavailable）：开关回弹、不 PATCH、有提示', async () => {
@@ -199,17 +223,21 @@ describe('SettingsView 通知渠道', () => {
     expect(document.body.textContent).toContain('请输入 10 到 200 之间的整数')
   })
 
-  it('关闭推送开关走撤销', async () => {
+  it('关闭推送开关只撤销本设备，不 PATCH', async () => {
     getSettings.mockResolvedValue(settingsRow({ notify_push: true }))
+    devicePushRegistered.mockResolvedValue(true)
     patchSettings.mockImplementation((update) => Promise.resolve(settingsRow(update)))
     const wrapper = mountWithApp(SettingsView)
     await flush()
 
+    disablePush.mockResolvedValue(undefined)
     await toggle(wrapper, 'settings-push-toggle').trigger('click')
     await flush()
     expect(disablePush).toHaveBeenCalledTimes(1)
-    expect(patchSettings).toHaveBeenCalledWith({ notify_push: false })
+    expect(patchSettings).not.toHaveBeenCalled()
+    expect(toggle(wrapper, 'settings-push-toggle').attributes('aria-checked')).toBe('false')
   })
+
 })
 
 describe('SettingsView 快捷文案模板（票 P2-04）', () => {

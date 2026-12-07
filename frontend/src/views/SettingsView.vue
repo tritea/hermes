@@ -10,7 +10,7 @@ import { showToast, showConfirmDialog, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { getSettings, patchSettings } from '@/api/endpoints'
 import type { UserSettings } from '@/api/schema'
-import { disablePush, enablePush, pushErrorHint } from '@/push/enroll'
+import { devicePushRegistered, disablePush, enablePush, pushErrorHint } from '@/push/enroll'
 import type { PushEnrollState } from '@/push/enroll'
 import { locales, persistLocale } from '@/i18n'
 import type { Locale } from '@/i18n'
@@ -40,27 +40,18 @@ onMounted(() => {
     .catch(() => undefined) // 读取失败保留 null：开关渲染为关闭
   // 静音来源要列出属主的接入：失败不影响其它设置。
   tokens.load(true).catch(() => undefined)
+  refreshDeviceRegistration()
 })
 
-async function toggleChannel(kind: 'notify_email' | 'notify_push', on: boolean): Promise<void> {
+// toggleChannel 只管邮件：notify_push 是账号级遗留字段，推送开关已改为
+// 按设备（ADR-0012），走 changePush。
+async function toggleChannel(on: boolean): Promise<void> {
   if (channelBusy.value) return
   const previous = settings.value
-  // 本地先行：界面立即反馈；推送登记失败或接口失败时回滚。
-  settings.value = previous ? { ...previous, [kind]: on } : previous
+  settings.value = previous ? { ...previous, notify_email: on } : previous
   channelBusy.value = true
   try {
-    if (kind === 'notify_push' && on) {
-      const state = await enablePush()
-      if (state !== 'enabled') {
-        settings.value = previous
-        showToast(t(state === 'unavailable' ? 'settings.pushUnavailable' : 'settings.pushUnsupported'))
-        return
-      }
-    }
-    if (kind === 'notify_push' && !on) {
-      await disablePush()
-    }
-    settings.value = await patchSettings({ [kind]: on })
+    settings.value = await patchSettings({ notify_email: on })
   } catch (err) {
     settings.value = previous
     if (err instanceof ApiError) {
@@ -73,16 +64,58 @@ async function toggleChannel(kind: 'notify_email' | 'notify_push', on: boolean):
   }
 }
 
+// deviceRegistered 是本设备的推送开关状态：来自本浏览器的订阅，而不是
+// 账号级设置——电脑/手机各自开关，互不影响（ADR-0012）。
+const deviceRegistered = ref(false)
+
+async function refreshDeviceRegistration(): Promise<void> {
+  try {
+    deviceRegistered.value = await devicePushRegistered()
+  } catch {
+    // 查询失败按未登记处理：开关再开一次就会重新登记。
+  }
+}
+
+// changePush 开/关本设备的推送：开走登记链（服务端未配置、浏览器不支持
+// 或权限失败都回滚并提示），关走撤销。全程不碰账号级 notify_push。
+async function changePush(on: boolean): Promise<void> {
+  if (channelBusy.value) return
+  const previous = deviceRegistered.value
+  deviceRegistered.value = on
+  channelBusy.value = true
+  try {
+    if (on) {
+      const state = await enablePush()
+      if (state !== 'enabled') {
+        deviceRegistered.value = previous
+        showToast(t(state === 'unavailable' ? 'settings.pushUnavailable' : 'settings.pushUnsupported'))
+        return
+      }
+    } else {
+      await disablePush()
+    }
+  } catch (err) {
+    deviceRegistered.value = previous
+    if (err instanceof ApiError) {
+      showToast(err.message)
+    } else {
+      showToast(t(pushErrorHint(err) ?? 'settings.channelFailed'))
+    }
+  } finally {
+    channelBusy.value = false
+  }
+}
+
 function onEmailChange(value: boolean | number | string): void {
-  toggleChannel('notify_email', value === true).catch(() => undefined)
+  toggleChannel(value === true).catch(() => undefined)
 }
 
 function onPushChange(value: boolean | number | string): void {
-  toggleChannel('notify_push', value === true).catch(() => undefined)
+  changePush(value === true).catch(() => undefined)
 }
 
 const emailOn = computed(() => settings.value?.notify_email ?? false)
-const pushOn = computed(() => settings.value?.notify_push ?? false)
+const pushOn = computed(() => deviceRegistered.value)
 
 // —— 等待参数（api.md 第 10 节 PATCH /settings 的数值字段）：输入即存，
 // 空值跳过（null 表示“未改动”，不是“清零”）——

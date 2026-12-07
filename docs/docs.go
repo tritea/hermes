@@ -2293,7 +2293,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "返回当前用户的设置：通知渠道开关（notify_email、notify_push）与每渠道每小时通知上限（notify_hourly_cap）、等待参数（grace_seconds、wait_seconds、followup_seconds、instruction_ttl_hours）、超时拒绝、语言（api.md 第 10 节）。presence_seconds 已随 ADR-0007 移除，不再返回。",
+                "description": "返回当前用户的设置：邮件渠道开关（notify_email；notify_push 是遗留字段，推送已改为按设备订阅——ADR-0012，不再参与判定）与每渠道每小时通知上限（notify_hourly_cap）、等待参数（grace_seconds、wait_seconds、followup_seconds、instruction_ttl_hours）、超时拒绝、语言（api.md 第 10 节）。presence_seconds 已随 ADR-0007 移除，不再返回。",
                 "produces": [
                     "application/json"
                 ],

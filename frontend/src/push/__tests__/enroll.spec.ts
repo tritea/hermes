@@ -2,7 +2,7 @@
 // 浏览器不支持时优雅降级、服务端 404（未配置）降级、完整登记链把
 // 订阅交给服务端、撤销订阅删除服务端订阅行。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { disablePush, enablePush, pushErrorHint, pushSupported, urlBase64ToUint8Array } from '@/push/enroll'
+import { devicePushRegistered, disablePush, enablePush, pushErrorHint, pushSupported, urlBase64ToUint8Array } from '@/push/enroll'
 import * as endpoints from '@/api/endpoints'
 import { ApiError } from '@/api/client'
 
@@ -226,5 +226,22 @@ describe('pushErrorHint', () => {
   it('其它错误与 API 错误不映射（由调用方回退通用文案/服务端消息）', () => {
     expect(pushErrorHint(new TypeError('boom'))).toBeNull()
     expect(pushErrorHint(new ApiError(500, 'internal', '服务器错误'))).toBeNull()
+  })
+})
+
+describe('devicePushRegistered', () => {
+  it('本设备有订阅返回 true，没有或不支持返回 false', async () => {
+    installFakePush(null)
+    expect(await devicePushRegistered()).toBe(false)
+
+    installFakePush({
+      endpoint: 'https://push.example/old',
+      toJSON: () => ({ endpoint: 'https://push.example/old', keys: { p256dh: 'k', auth: 'a' } }),
+      unsubscribe: async () => true,
+    })
+    expect(await devicePushRegistered()).toBe(true)
+
+    removeFakePush()
+    expect(await devicePushRegistered()).toBe(false)
   })
 })

@@ -1,5 +1,6 @@
-// 推送渠道用例：载荷只含标题、Token 名与工具名（票 13 验收），
-// 404/410 禁用订阅，渠道开关生效，没有订阅的行取消。
+// 推送渠道用例（ADR-0012）：推送按设备订阅，账号级 notify_push 不再
+// 参与任何判定——载荷只含标题、Token 名与工具名（票 13 验收），
+// 404/410 禁用订阅，没有可用订阅的行取消。
 package notify
 
 import (
@@ -12,14 +13,14 @@ import (
 	"git.podcode.net/podcode/hermes/model"
 )
 
-// pushOn 把测试用户的设置改成邮件与推送都开。
-func pushOn(h *harness) {
-	h.set.byUser[testUser] = emailOn(true)
+// pushOnly 把设置改成两个账号级开关都关：推送只看订阅，与设置无关。
+func pushOnly(h *harness) {
+	h.set.byUser[testUser] = &model.UserSettings{}
 }
 
 func TestDispatch_PushPayloadSummaryFree(t *testing.T) {
 	h := newHarness(t)
-	pushOn(h)
+	pushOnly(h)
 	h.clk.Advance(1 * time.Second)
 	if err := h.svc.EnqueueRequestNotification(context.Background(), testUser, testReq, h.clk.Now()); err != nil {
 		t.Fatalf("入队失败: %v", err)
@@ -29,8 +30,8 @@ func TestDispatch_PushPayloadSummaryFree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分发失败: %v", err)
 	}
-	if res.Sent != 2 { // 邮件 + 推送
-		t.Fatalf("期望 sent=2（两渠道），得到 %+v", res)
+	if res.Sent != 1 { // 只有推送：账号开关已不参与判定
+		t.Fatalf("期望 sent=1（推送），得到 %+v", res)
 	}
 	if len(h.push.sent) != 1 {
 		t.Fatalf("期望 1 次推送，得到 %d", len(h.push.sent))
@@ -64,7 +65,7 @@ func TestDispatch_PushPayloadSummaryFree(t *testing.T) {
 
 func TestDispatch_PushNoticePayload(t *testing.T) {
 	h := newHarness(t)
-	pushOn(h)
+	pushOnly(h)
 	h.clk.Advance(1 * time.Second)
 	if err := h.svc.EnqueueNoticeNotification(context.Background(), testUser, testNotice); err != nil {
 		t.Fatalf("入队失败: %v", err)
@@ -73,8 +74,8 @@ func TestDispatch_PushNoticePayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分发失败: %v", err)
 	}
-	if res.Sent != 2 {
-		t.Fatalf("提醒通知默认立即送出: %+v", res)
+	if res.Sent != 1 {
+		t.Fatalf("提醒通知默认立即送出（只推送）: %+v", res)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(h.push.sent[len(h.push.sent)-1].payload, &payload); err != nil {
@@ -87,7 +88,7 @@ func TestDispatch_PushNoticePayload(t *testing.T) {
 
 func TestDispatch_PushSubscriptionGoneDisables(t *testing.T) {
 	h := newHarness(t)
-	pushOn(h)
+	pushOnly(h)
 	h.push.gone = map[string]bool{"https://push.example/abc": true}
 	h.clk.Advance(1 * time.Second)
 	if err := h.svc.EnqueueNoticeNotification(context.Background(), testUser, testNotice); err != nil {
@@ -97,46 +98,42 @@ func TestDispatch_PushSubscriptionGoneDisables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分发失败: %v", err)
 	}
-	if res.Sent != 1 || res.Failed != 0 { // 邮件成功，推送全 gone 记一次失败
-		t.Fatalf("推送全 gone 应按失败计: %+v", res)
+	// 没有 email 行；推送全 gone 按重试语义留在 pending（第一次失败不计
+	// Failed），订阅已标禁用。
+	if res.Sent != 0 || res.Failed != 0 {
+		t.Fatalf("首次全 gone 应留待重试: %+v", res)
+	}
+	if len(h.subs.disabled) != 1 || h.subs.disabled[0] != "https://push.example/abc" {
+		t.Fatalf("gone 的订阅应被禁用: %v", h.subs.disabled)
 	}
 	if len(h.subs.disabled) != 1 || h.subs.disabled[0] != "https://push.example/abc" {
 		t.Fatalf("gone 的订阅应被禁用: %v", h.subs.disabled)
 	}
 }
 
-func TestDispatch_PushDisabledInSettingsOnlyAffectsPush(t *testing.T) {
-	h := newHarness(t) // 邮件开、推送关
+func TestDispatch_PushIgnoresAccountToggle(t *testing.T) {
+	// 手机上关掉开关不再影响电脑（ADR-0012）：账号级 notify_push 完全
+	// 不参与判定，有订阅就发。
+	h := newHarness(t) // 邮件开、推送关（旧语义下推送会被取消）
 	h.clk.Advance(1 * time.Second)
 	if err := h.svc.EnqueueNoticeNotification(context.Background(), testUser, testNotice); err != nil {
 		t.Fatalf("入队失败: %v", err)
 	}
-	// 入队时推送关：只有 email 行。现在把推送行手工塞进队列，
-	// 分发时设置里推送已关——只取消推送行，邮件照发（渠道开关生效）。
-	h.outbox.rows = append(h.outbox.rows, model.NotificationOutbox{
-		ID: "out-push-off", UserID: testUser, Channel: model.OutboxChannelPush,
-		Kind: model.OutboxKindNoticeFinished, RefType: model.OutboxRefTypeNotice,
-		RefID: testNotice, NotBefore: h.clk.Now(), Status: model.OutboxStatusPending,
-		CreatedAt: h.clk.Now(),
-	})
 	res, err := h.svc.DispatchOnce(context.Background())
 	if err != nil {
 		t.Fatalf("分发失败: %v", err)
 	}
-	if res.Sent != 1 || res.Cancelled != 1 {
-		t.Fatalf("关推送只应影响推送行: %+v", res)
+	if res.Sent != 2 {
+		t.Fatalf("推送不随账号开关关闭: %+v", res)
 	}
-	if len(h.push.sent) != 0 {
-		t.Fatalf("推送关时不应发推送: %d", len(h.push.sent))
-	}
-	if len(h.mail.messages) != 1 {
-		t.Fatalf("关推送不应影响邮件: %d", len(h.mail.messages))
+	if len(h.push.sent) != 1 || len(h.mail.messages) != 1 {
+		t.Fatalf("两个渠道都应送达: %+v", res)
 	}
 }
 
 func TestDispatch_PushWithoutSubscriptionCancelled(t *testing.T) {
 	h := newHarness(t)
-	pushOn(h)
+	pushOnly(h)
 	h.subs.subs[testUser] = nil // 订阅在入队后才消失
 	h.outbox.rows = append(h.outbox.rows, model.NotificationOutbox{
 		ID: "out-push-nosub", UserID: testUser, Channel: model.OutboxChannelPush,
@@ -153,27 +150,27 @@ func TestDispatch_PushWithoutSubscriptionCancelled(t *testing.T) {
 	}
 }
 
-func TestEnqueue_BothChannelsOff_NoRows(t *testing.T) {
+func TestEnqueue_NoEmailAndNoSubscription_NoRows(t *testing.T) {
 	h := newHarness(t)
-	h.set.byUser[testUser] = &model.UserSettings{}
+	pushOnly(h)
+	h.subs.subs[testUser] = nil // 邮件关、没有订阅：两边都无行
 	h.clk.Advance(1 * time.Second)
 	if err := h.svc.EnqueueRequestNotification(context.Background(), testUser, testReq, h.clk.Now()); err != nil {
 		t.Fatalf("入队失败: %v", err)
 	}
 	if len(h.outbox.rows) != 0 {
-		t.Fatalf("渠道全关不应产生行: %d", len(h.outbox.rows))
+		t.Fatalf("无邮件渠道且无订阅不应产生行: %d", len(h.outbox.rows))
 	}
 }
 
 func TestEnqueue_PushRequiresActiveSubscription(t *testing.T) {
 	h := newHarness(t)
-	pushOn(h)
-	h.subs.subs[testUser] = nil // 开着开关但没有订阅：不入队推送行
+	pushOnly(h) // 账号开关全关：有订阅照样入队推送行（ADR-0012）
 	h.clk.Advance(1 * time.Second)
 	if err := h.svc.EnqueueRequestNotification(context.Background(), testUser, testReq, h.clk.Now()); err != nil {
 		t.Fatalf("入队失败: %v", err)
 	}
-	if len(h.outbox.rows) != 1 || h.outbox.rows[0].Channel != model.OutboxChannelEmail {
-		t.Fatalf("无订阅时只应有 email 行: %+v", h.outbox.rows)
+	if len(h.outbox.rows) != 1 || h.outbox.rows[0].Channel != model.OutboxChannelPush {
+		t.Fatalf("有订阅时应有 push 行（与开关无关）: %+v", h.outbox.rows)
 	}
 }

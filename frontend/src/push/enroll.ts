@@ -58,6 +58,17 @@ export async function enablePush(): Promise<PushEnrollState> {
   return 'enabled'
 }
 
+// devicePushRegistered 报告本浏览器是否已有活动订阅。推送开关是按
+// 设备的（ADR-0012）：账号级 notify_push 不再参与判定，每台设备的
+// 开关只反映本机的登记状态。
+export async function devicePushRegistered(): Promise<boolean> {
+  if (!pushSupported()) return false
+  const registration = await navigator.serviceWorker.getRegistration('/')
+  if (!registration?.active) return false
+  const sub = await registration.pushManager.getSubscription().catch(() => null)
+  return sub !== null
+}
+
 // pushErrorHint 把登记链路里的浏览器异常翻译成界面提示键：权限被拒
 // 与非安全上下文（HTTP 访问、证书错误）是最常见的两类失败，值得点明
 // 真实原因，而不是一句笼统的“保存失败”。识别不了的返回 null，调用方

@@ -52,7 +52,9 @@ func (s *Service) dispatchRow(ctx context.Context, row model.NotificationOutbox,
 		s.log.Warn("failed to read settings for dispatch", "outbox_id", row.ID, "err", err)
 		return
 	}
-	if !channelEnabled(st, row.Channel) {
+	// 渠道开关只管邮件（ADR-0012）：推送按设备订阅，行的存在就意味着
+	// 有一台设备登记过，账号级开关不再参与。
+	if row.Channel == model.OutboxChannelEmail && !channelEnabled(st, row.Channel) {
 		s.cancel(ctx, row, result, "channel disabled in user settings")
 		return
 	}
