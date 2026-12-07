@@ -91,7 +91,7 @@ export default {
   },
   inbox: {
     title: '收件箱',
-    pending: '待处理的请求',
+    pending: '待处理',
     pendingCount: '{count} 条待处理',
     empty: '没有待处理的请求，一切都在掌控中',
     notices: '最近的提醒',
@@ -110,6 +110,11 @@ export default {
     noticeTurnFailedBody: 'AI 服务报错导致这轮工作异常结束，回电脑看看详情。',
     noticePermissionTitle: '本机有确认在等',
     noticePermissionBody: 'Hermes 无法代答，请在电脑前处理',
+    stopPendingTitle: '一轮工作结束，等你继续',
+    stopPendingPlaceholder: '输入下一条指令…',
+    stopPendingSend: '发送并继续',
+    stopPendingSent: '已发送，Claude 会继续',
+    stopPendingHint: '仅在值守等待窗口内有效；窗口结束后指令会在下一次轮次送达。',
   },
   history: {
     title: '历史',

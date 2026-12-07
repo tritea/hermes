@@ -54,7 +54,7 @@ func TestWatchHoldInstructionArrives(t *testing.T) {
 	row := h.sessionRow(t, sess.ID)
 	assert.Equal(t, model.ClaudeSessionStateRunning, row.State)
 	assert.Nil(t, row.FollowupUntil, "指令到达即关窗")
-	assert.Nil(t, h.noticeRow(t).HoldEndedAt, "指令续做时不标等待已结束")
+	assert.NotNil(t, h.noticeRow(t).HoldEndedAt, "指令续做即等待结束，提醒标为等待已结束")
 
 	// 待发通知已取消。
 	rows := h.outboxRows(t)
@@ -128,7 +128,7 @@ func TestWatchHoldCtxCancel(t *testing.T) {
 	row := h.sessionRow(t, sess.ID)
 	assert.Equal(t, model.ClaudeSessionStateIdle, row.State)
 	assert.Nil(t, row.FollowupUntil)
-	assert.Nil(t, h.noticeRow(t).HoldEndedAt, "断开收尾不标等待已结束")
+	assert.NotNil(t, h.noticeRow(t).HoldEndedAt, "断开收尾即等待结束，提醒标为等待已结束")
 	for _, r := range h.outboxRows(t) {
 		assert.Equal(t, model.OutboxStatusCancelled, r.Status, "断开时取消待发通知")
 	}

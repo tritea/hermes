@@ -276,7 +276,7 @@ func TestStopWatchOnInstructionContinues(t *testing.T) {
 
 	var after model.Notice
 	require.NoError(t, h.DB.Where("id = ?", notice.ID).First(&after).Error)
-	assert.Nil(t, after.HoldEndedAt, "指令续做时不标等待已结束")
+	assert.NotNil(t, after.HoldEndedAt, "指令续做即等待结束，提醒标为等待已结束")
 	for _, row := range outboxRows(t, h) {
 		assert.Equal(t, model.OutboxStatusCancelled, row.Status, "指令续做时取消待发通知")
 	}
@@ -300,7 +300,7 @@ func TestStopWatchOnDisconnect(t *testing.T) {
 
 	var after model.Notice
 	require.NoError(t, h.DB.Where("id = ?", notice.ID).First(&after).Error)
-	assert.Nil(t, after.HoldEndedAt, "断开收尾不标等待已结束")
+	assert.NotNil(t, after.HoldEndedAt, "断开收尾即等待结束，提醒标为等待已结束")
 	for _, row := range outboxRows(t, h) {
 		assert.Equal(t, model.OutboxStatusCancelled, row.Status, "断开时取消待发通知")
 	}

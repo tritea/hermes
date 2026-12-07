@@ -177,7 +177,7 @@ func TestStopFlow_FollowupWindowInstruction(t *testing.T) {
 	}
 	var notice model.Notice
 	require.NoError(t, k.DB.Where("user_id = ?", uid).First(&notice).Error)
-	assert.Nil(t, notice.HoldEndedAt, "指令续做时不标等待已结束")
+	assert.NotNil(t, notice.HoldEndedAt, "指令续做即等待结束，提醒标为等待已结束")
 
 	// 续做后的结束（ADR-0009）：仍要开窗口并产生第二条提醒——续做后的
 	// 那一轮工作真正完成了，用户需要知道。

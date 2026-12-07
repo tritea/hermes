@@ -130,9 +130,11 @@ func (s *Service) holdStop(ctx context.Context, in StopInput) (StopResult, error
 			return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomeHeld}, nil
 		case <-ctx.Done():
 			// 对端断开（Claude Code 超时或退出）：取消待发通知，回空
-			// 回应（写不写出都一样），会话落回 idle。
+			// 回应（写不写出都一样），会话落回 idle。等待同样结束——收件箱
+			// 的待处理卡片靠它从“等待中”移走。
 			s.patchSession(dbCtx, &in.Session, idlePatch())
 			s.cancelNotice(dbCtx, in.UserID, notice.ID, cancelReasonDisconnect)
+			s.markHoldEnded(dbCtx, in.UserID, notice.ID)
 			return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomeHeld}, nil
 		case <-subC:
 			// 任何总线事件都可能是本会话的指令到达：认领（via=followup）
@@ -142,10 +144,20 @@ func (s *Service) holdStop(ctx context.Context, in StopInput) (StopResult, error
 				continue
 			}
 			// 指令已认领：关窗、会话回到 running、取消待发通知，带指令续做。
+			// 这次等待也结束了（被指令取代），提醒标为“等待已结束”。
 			s.patchSession(dbCtx, &in.Session, runningPatch())
 			s.cancelNotice(dbCtx, in.UserID, notice.ID, cancelReasonInstruction)
+			s.markHoldEnded(dbCtx, in.UserID, notice.ID)
 			return StopResult{Response: model.BlockHookResponse(claimed.Context), Outcome: model.HookOutcomeHeld}, nil
 		}
+	}
+}
+
+// markHoldEnded 把提醒标为“等待已结束”；失败只进日志（收尾路径不能让
+// 一次上报失败）。到点、对端断开与指令续做三条收尾路径都调用。
+func (s *Service) markHoldEnded(ctx context.Context, userID, noticeID string) {
+	if err := s.notices.MarkHoldEnded(ctx, userID, noticeID); err != nil {
+		s.log.Warn("failed to mark notice hold ended", "notice_id", noticeID, "err", err)
 	}
 }
 

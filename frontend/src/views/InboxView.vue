@@ -3,11 +3,12 @@
 // 挂载时全量拉一次 pending 列表、提醒列表与 Token 列表（后者只为判断
 // 是否从未建过 Token，用于空态引导）；后续由长轮询事件增量维护
 //（realtime wiring → requests/notices store）。点开提醒即标记已读。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { showToast, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
+import { createInstruction } from '@/api/endpoints'
 import type { DecisionBody } from '@/api/endpoints'
 import RequestCard from '@/components/RequestCard.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -15,6 +16,7 @@ import ShortcutHelp from '@/components/ShortcutHelp.vue'
 import { useKeyboardShortcuts } from '@/keyboard/shortcuts'
 import { useRequestsStore } from '@/stores/requests'
 import { useNoticesStore } from '@/stores/notices'
+import type { NoticesEntry } from '@/stores/notices'
 import { useTokensStore } from '@/stores/tokens'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -30,9 +32,57 @@ const tokenCount = computed<number | null>(() => (tokensLoaded.value ? tokens.it
 
 onMounted(() => {
   refresh().catch(() => undefined)
-  notices.load().catch(() => undefined)
+  notices.load(true).catch(() => undefined)
   tokens.load(true).catch(() => undefined)
 })
+
+// 值守挂起中的 Stop 在“待处理”里给一个继续输入框（ADR-0009）：提醒在
+// 挂起开始时创建，此期间收到的指令经总线立即送达并让 Claude 续做。
+// hold_ended_at 为空的 turn_finished 才算待处理；窗口最长 600 秒，超过
+// 11 分钟的旧提醒按已结束处理（防止升级前遗留的空标记一直挂着）。
+const stopPendingWindowMs = 11 * 60 * 1000
+const stopPending = computed(() =>
+  notices.items.filter((item) => {
+    if (item.kind !== 'turn_finished' || item.holdEndedAt !== null || item.sessionId === '') {
+      return false
+    }
+    const at = Date.parse(item.createdAt)
+    return Number.isNaN(at) || Date.now()-at <= stopPendingWindowMs
+  }),
+)
+const stopReply = ref<Record<string, string>>({})
+const stopSending = ref('')
+
+// 挂起结束时服务端只改提醒行、不发事件：待处理卡片存在期间每 5 秒补拉
+// 一次提醒列表，窗口一关卡片就移回“最近的提醒”。
+let stopPollTimer: number | undefined
+onMounted(() => {
+  stopPollTimer = window.setInterval(() => {
+    if (stopPending.value.length > 0) notices.load(true).catch(() => undefined)
+  }, 5000)
+})
+onUnmounted(() => {
+  if (stopPollTimer !== undefined) window.clearInterval(stopPollTimer)
+})
+
+async function sendStopReply(item: NoticesEntry): Promise<void> {
+  const text = (stopReply.value[item.id] ?? '').trim()
+  if (text === '' || stopSending.value !== '') return
+  stopSending.value = item.id
+  try {
+    await createInstruction(item.sessionId, text, true, false)
+    stopReply.value[item.id] = ''
+    showSuccessToast(t('inbox.stopPendingSent'))
+    // 指令到达后服务端会把提醒标成等待已结束；稍后补拉一次列表。
+    window.setTimeout(() => {
+      notices.load(true).catch(() => undefined)
+    }, 600)
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
+  } finally {
+    stopSending.value = ''
+  }
+}
 
 // —— 值守中的 Token 提示条（ADR-0007）：只列有效且开着值守的 Token ——
 const watchTokens = computed(() => tokens.watchTokens)
@@ -55,7 +105,7 @@ async function disableAllWatch(): Promise<void> {
 async function refresh(): Promise<void> {
   loadFailed.value = false
   try {
-    await requests.refreshPending()
+    await Promise.all([requests.refreshPending(), notices.load(true)])
   } catch (err) {
     loadFailed.value = true
     showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
@@ -203,7 +253,7 @@ function readNotice(id: string): void {
       <van-empty v-else-if="loadFailed" image="error" :description="t('common.loadFailed')">
         <van-button size="small" plain type="primary" @click="refresh">{{ t('common.retry') }}</van-button>
       </van-empty>
-      <div v-else-if="pendingItems.length === 0" data-testid="inbox-empty">
+      <div v-else-if="pendingItems.length === 0 && stopPending.length === 0" data-testid="inbox-empty">
         <EmptyState :text="t('inbox.empty')" />
       </div>
       <div v-else class="inbox-page__list" data-testid="inbox-list">
@@ -213,6 +263,34 @@ function readNotice(id: string): void {
           :item="item"
           :selected="item.id === selectedItem?.id"
         />
+        <div v-for="item in stopPending" :key="item.id" class="stop-pending card" data-testid="stop-pending">
+          <div class="stop-pending__head">
+            <span class="stop-pending__title">{{ t('inbox.stopPendingTitle') }}</span>
+            <span class="stop-pending__project">{{ item.title }}</span>
+          </div>
+          <p v-if="item.body !== ''" class="stop-pending__body">{{ item.body }}</p>
+          <van-field
+            v-model="stopReply[item.id]"
+            type="textarea"
+            rows="2"
+            autosize
+            :placeholder="t('inbox.stopPendingPlaceholder')"
+            data-testid="stop-pending-input"
+          />
+          <van-button
+            round
+            block
+            type="primary"
+            size="small"
+            :loading="stopSending === item.id"
+            :disabled="(stopReply[item.id] ?? '').trim() === ''"
+            data-testid="stop-pending-send"
+            @click="sendStopReply(item)"
+          >
+            {{ t('inbox.stopPendingSend') }}
+          </van-button>
+          <p class="stop-pending__hint">{{ t('inbox.stopPendingHint') }}</p>
+        </div>
       </div>
 
       <!-- 从未建过 Token 的空态引导：创建 Token → 接入 Claude Code -->
@@ -312,6 +390,50 @@ function readNotice(id: string): void {
 
   &__notices {
     overflow: hidden;
+  }
+}
+
+.stop-pending {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+  padding: var(--sp-4);
+
+  &__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  &__title {
+    font-size: var(--fs-14);
+    font-weight: 600;
+    color: var(--ink-1);
+  }
+
+  &__project {
+    min-width: 0;
+    font-size: var(--fs-12);
+    color: var(--ink-4);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__body {
+    margin: 0;
+    font-size: var(--fs-13);
+    color: var(--ink-3);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  &__hint {
+    margin: 0;
+    font-size: var(--fs-11);
+    color: var(--ink-4);
   }
 }
 

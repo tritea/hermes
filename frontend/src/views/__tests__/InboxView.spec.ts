@@ -15,12 +15,14 @@ vi.mock('@/api/endpoints', () => ({
   patchToken: vi.fn(),
   markNoticeRead: vi.fn(),
   submitDecision: vi.fn(),
+  createInstruction: vi.fn(),
 }))
 
 const listRequests = vi.mocked(endpoints.listRequests)
 const listNotices = vi.mocked(endpoints.listNotices)
 const listTokens = vi.mocked(endpoints.listTokens)
 const patchToken = vi.mocked(endpoints.patchToken)
+const createInstruction = vi.mocked(endpoints.createInstruction)
 
 const RouterLinkStub = { template: '<a><slot /></a>' }
 
@@ -79,6 +81,7 @@ beforeEach(() => {
   listNotices.mockReset()
   listTokens.mockReset()
   patchToken.mockReset()
+  createInstruction.mockReset()
   listRequests.mockResolvedValue([])
   listNotices.mockResolvedValue([])
   listTokens.mockResolvedValue([])
@@ -97,6 +100,36 @@ describe('InboxView 提醒“等待已结束”', () => {
     expect(rows).toHaveLength(2)
     expect(rows[0]?.find('[data-testid="inbox-notice-hold-ended"]').text()).toBe('等待已结束')
     expect(rows[1]?.find('[data-testid="inbox-notice-hold-ended"]').exists()).toBe(false)
+  })
+})
+
+describe('InboxView 值守挂起中的 Stop 待处理', () => {
+  it('挂起未结束时在待处理里给出继续输入框，发送调用下指令接口', async () => {
+    listNotices.mockResolvedValue([
+      noticeRow('n1', null, 'turn_finished'),
+    ])
+    // 刚结束的一轮（11 分钟窗口内）才算待处理。
+    listNotices.mockResolvedValue([{ ...noticeRow('n1', null, 'turn_finished'), created_at: new Date().toISOString() }])
+    const wrapper = mountInbox()
+    await flush()
+
+    const card = wrapper.find('[data-testid="stop-pending"]')
+    expect(card.exists()).toBe(true)
+    await card.find('textarea').setValue('把剩下的测试跑完')
+    await card.find('[data-testid="stop-pending-send"]').trigger('click')
+    await flush()
+
+    expect(createInstruction).toHaveBeenCalledWith('s-1', '把剩下的测试跑完', true, false)
+  })
+
+  it('等待已结束的提醒不进入待处理', async () => {
+    listNotices.mockResolvedValue([
+      { ...noticeRow('n1', '2026-01-01T00:01:00Z', 'turn_finished'), created_at: new Date().toISOString() },
+    ])
+    const wrapper = mountInbox()
+    await flush()
+
+    expect(wrapper.find('[data-testid="stop-pending"]').exists()).toBe(false)
   })
 })
 

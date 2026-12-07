@@ -91,7 +91,7 @@ export default {
   },
   inbox: {
     title: 'Inbox',
-    pending: 'Pending requests',
+    pending: 'Pending',
     pendingCount: '{count} pending',
     empty: 'No pending requests. All quiet.',
     notices: 'Recent notices',
@@ -109,7 +109,12 @@ export default {
     noticeTurnFailedTitle: 'A turn ended with an error',
     noticeTurnFailedBody: 'An API error ended this turn early. Check the details when you are back.',
     noticePermissionTitle: 'A confirmation is waiting on your machine',
-    noticePermissionBody: 'Hermes cannot answer it — handle it at the computer.',
+    noticePermissionBody: 'Hermes cannot answer this — handle it at your computer',
+    stopPendingTitle: 'Turn finished — waiting for you',
+    stopPendingPlaceholder: 'Next instruction…',
+    stopPendingSend: 'Send & continue',
+    stopPendingSent: 'Sent — Claude will continue',
+    stopPendingHint: 'Only effective while the watch wait is open; after it ends the instruction is delivered on the next turn.',
   },
   history: {
     title: 'History',
