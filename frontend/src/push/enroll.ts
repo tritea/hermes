@@ -58,6 +58,21 @@ export async function enablePush(): Promise<PushEnrollState> {
   return 'enabled'
 }
 
+// pushErrorHint 把登记链路里的浏览器异常翻译成界面提示键：权限被拒
+// 与非安全上下文（HTTP 访问、证书错误）是最常见的两类失败，值得点明
+// 真实原因，而不是一句笼统的“保存失败”。识别不了的返回 null，调用方
+// 回退通用文案；ApiError 也不映射——服务端消息本身已可读。
+export function pushErrorHint(err: unknown): string | null {
+  if (err instanceof ApiError) return null
+  const name = (err as { name?: unknown })?.name
+  const message = String((err as { message?: unknown })?.message ?? '')
+  if (name === 'NotAllowedError') return 'settings.pushPermissionDenied'
+  if (name === 'SecurityError' || /insecure|secure context|ssl|not supported/i.test(message)) {
+    return 'settings.pushInsecureContext'
+  }
+  return null
+}
+
 // disablePush 撤销订阅：推送服务端退订 + 服务端删除订阅行。两边都尽力
 // 而为：订阅本来就不存在时同样算成功。worker 还没活动（刚注册、安装
 // 中）时不会有可用订阅：按空操作返回，不冒 AbortError 的险。

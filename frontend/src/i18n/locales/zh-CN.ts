@@ -327,6 +327,8 @@ export default {
     pushEnabling: '正在登记推送…',
     pushUnavailable: '服务端未启用浏览器推送',
     pushUnsupported: '当前浏览器不支持推送',
+    pushPermissionDenied: '通知权限被拒绝：请在浏览器设置里允许本站通知后重试',
+    pushInsecureContext: '浏览器推送需要 HTTPS（或 localhost）访问',
     channelFailed: '通知渠道设置保存失败',
     timing: '提醒与等待',
     graceSeconds: '通知延迟',

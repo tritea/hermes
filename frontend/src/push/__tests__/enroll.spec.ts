@@ -2,8 +2,9 @@
 // 浏览器不支持时优雅降级、服务端 404（未配置）降级、完整登记链把
 // 订阅交给服务端、撤销订阅删除服务端订阅行。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { disablePush, enablePush, pushSupported, urlBase64ToUint8Array } from '@/push/enroll'
+import { disablePush, enablePush, pushErrorHint, pushSupported, urlBase64ToUint8Array } from '@/push/enroll'
 import * as endpoints from '@/api/endpoints'
+import { ApiError } from '@/api/client'
 
 vi.mock('@/api/endpoints', () => ({
   getVapidKey: vi.fn(),
@@ -203,5 +204,27 @@ describe('disablePush', () => {
   it('环境不支持时直接返回', async () => {
     await disablePush()
     expect(deletePushSubscription).not.toHaveBeenCalled()
+  })
+})
+
+describe('pushErrorHint', () => {
+  it('权限被拒映射到权限提示', () => {
+    expect(pushErrorHint(new DOMException('permission denied', 'NotAllowedError'))).toBe(
+      'settings.pushPermissionDenied',
+    )
+  })
+
+  it('非安全上下文映射到 HTTPS 提示', () => {
+    expect(
+      pushErrorHint(new DOMException("The URL protocol of this origin ('http://x') is not supported", 'SecurityError')),
+    ).toBe('settings.pushInsecureContext')
+    expect(pushErrorHint(new TypeError('Failed to register a ServiceWorker: An SSL certificate error occurred'))).toBe(
+      'settings.pushInsecureContext',
+    )
+  })
+
+  it('其它错误与 API 错误不映射（由调用方回退通用文案/服务端消息）', () => {
+    expect(pushErrorHint(new TypeError('boom'))).toBeNull()
+    expect(pushErrorHint(new ApiError(500, 'internal', '服务器错误'))).toBeNull()
   })
 })

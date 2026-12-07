@@ -10,7 +10,7 @@ import { showToast, showConfirmDialog, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { getSettings, patchSettings } from '@/api/endpoints'
 import type { UserSettings } from '@/api/schema'
-import { disablePush, enablePush } from '@/push/enroll'
+import { disablePush, enablePush, pushErrorHint } from '@/push/enroll'
 import type { PushEnrollState } from '@/push/enroll'
 import { locales, persistLocale } from '@/i18n'
 import type { Locale } from '@/i18n'
@@ -63,7 +63,11 @@ async function toggleChannel(kind: 'notify_email' | 'notify_push', on: boolean):
     settings.value = await patchSettings({ [kind]: on })
   } catch (err) {
     settings.value = previous
-    showToast(err instanceof ApiError ? err.message : t('settings.channelFailed'))
+    if (err instanceof ApiError) {
+      showToast(err.message)
+    } else {
+      showToast(t(pushErrorHint(err) ?? 'settings.channelFailed'))
+    }
   } finally {
     channelBusy.value = false
   }

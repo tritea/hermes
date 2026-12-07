@@ -326,6 +326,8 @@ export default {
     pushChannelHint: 'Only title, integration name and tool name',
     pushEnabling: 'Enabling push…',
     pushUnavailable: 'Browser push is not enabled on the server',
+    pushPermissionDenied: 'Notification permission denied — allow notifications for this site in browser settings and retry',
+    pushInsecureContext: 'Browser push requires HTTPS (or localhost)',
     pushUnsupported: 'This browser does not support push',
     channelFailed: 'Failed to save notification settings',
     timing: 'Notifications & waiting',
