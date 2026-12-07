@@ -3,7 +3,7 @@
 // /notices/{id}/read。事件只做增量与保序，列表的权威状态在服务端。
 import { defineStore } from 'pinia'
 import { noticePayloadSchema } from '@/api/schema'
-import type { NoticeItem, NoticePayload } from '@/api/schema'
+import type { NoticeItem, NoticePayload, NoticeSession } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import type { StreamEvent } from '@/api/schema'
 import { listNotices, markNoticeRead } from '@/api/endpoints'
@@ -20,6 +20,9 @@ export interface NoticesEntry {
   readAt: string | null
   createdAt: string
   sessionId: string
+  // session 是提醒携带的会话摘要块（票 03/04）：null 表示旧服务端载荷
+  // 没有该键，收件箱行的会话标签按“会话已清理”降级。
+  session: NoticeSession | null
   // holdEndedAt 非空表示值守挂起因超时结束（“等待已结束”，ADR-0007）。
   holdEndedAt: string | null
   // seq 保序用：REST 来的行没有序号，记 -1（增量事件在前面插入）。
@@ -77,6 +80,7 @@ export const useNoticesStore = defineStore('notices', {
         readAt: null,
         createdAt: notice.created_at ?? ev.created_at,
         sessionId: notice.session_id ?? '',
+        session: notice.session ?? null,
         holdEndedAt: notice.hold_ended_at ?? null,
         seq: ev.seq,
       }
@@ -121,6 +125,7 @@ function noticeEntryOf(row: NoticeItem): NoticesEntry {
     readAt: row.read_at,
     createdAt: row.created_at,
     sessionId: row.session_id,
+    session: row.session ?? null,
     holdEndedAt: row.hold_ended_at ?? null,
     seq: -1,
   }

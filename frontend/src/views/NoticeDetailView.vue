@@ -14,6 +14,7 @@ import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
 import { useNoticesStore } from '@/stores/notices'
 import { isHoldActive } from '@/notices/hold'
+import { noticeViewOf } from '@/notices/view'
 
 const { t } = useI18n({ useScope: 'global' })
 const route = useRoute()
@@ -38,18 +39,12 @@ const holdActive = computed(() => {
   return isHoldActive({ kind: row.kind, createdAt: row.created_at, holdEndedAt: row.hold_ended_at ?? null })
 })
 
-// noticeViewOf 与收件箱卡片同一套类型映射：turn_failed 红、
-// permission_prompt_seen 琥珀、其余用 title 原样。
+// noticeViewOf 与收件箱行同一套类型映射（票 04 抽到 notices/view 共用）：
+// turn_failed 红、permission_prompt_seen 琥珀、其余用 title 原样。
 const view = computed(() => {
   const row = notice.value
   if (row === null) return null
-  if (row.kind === 'turn_failed') {
-    return { icon: 'close', tone: 'failed' as const, title: t('inbox.noticeTurnFailedTitle') }
-  }
-  if (row.kind === 'permission_prompt_seen') {
-    return { icon: 'bell', tone: 'prompt' as const, title: t('inbox.noticePermissionTitle') }
-  }
-  return { icon: '', tone: 'plain' as const, title: row.title !== '' ? row.title : t('inbox.notices') }
+  return noticeViewOf(row, t)
 })
 
 onMounted(() => {
