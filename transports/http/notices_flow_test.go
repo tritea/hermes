@@ -290,3 +290,96 @@ func TestNoticeEndHold_EndsHeldStop(t *testing.T) {
 	require.NoError(t, k.DB.Where("id = ?", notice.ID).First(&notice).Error)
 	assert.NotNil(t, notice.HoldEndedAt, "提醒标等待已结束")
 }
+
+// TestNoticeDetail_Get 提醒详情（票 01，api.md 第 7 节）：GET
+// /notices/{id} 条目与列表同形（id、kind、title、body、read_at、
+// hold_ended_at、created_at、session_id，body 是解密后的正文）；未知或
+// 非属主 404 not_found；hermes_ 凭证 403；未登录 401。
+func TestNoticeDetail_Get(t *testing.T) {
+	k := testkit.New(t)
+	token, uid, sessionID := watchStopUser(t, k, "notice-detail@example.com", "sess-d1")
+	owner := k.Token // 再建第二个用户会覆盖 k.Token，属主凭证先存下来。
+	done := postStopAsync(k, token, stopBody("sess-d1", false))
+
+	var notice model.Notice
+	require.Eventually(t, func() bool {
+		return k.DB.Where("user_id = ? AND claude_session_id = ?", uid, sessionID).First(&notice).Error == nil
+	}, 2*time.Second, 5*time.Millisecond, "挂起开始后必须创建提醒")
+
+	// 200：详情条目八个键一个不少；挂起中的提醒 hold_ended_at 还是空。
+	// 断言用 assert 不用 require：路由缺失时也要走完挂起收尾（drainStop），
+	// 否则挂着的 Stop 会让测试服务器关不掉。
+	status, env := k.DoJSON(http.MethodGet, "/api/v1/notices/"+notice.ID, owner, nil)
+	assert.Equal(t, http.StatusOK, status, "详情接口必须 200：%+v", env.Error)
+	var item map[string]any
+	require.NoError(t, json.Unmarshal(env.Data, &item))
+	for _, key := range []string{"id", "kind", "title", "body", "read_at", "hold_ended_at", "created_at", "session_id"} {
+		assert.Contains(t, item, key, "详情条目必须有 %s 键", key)
+	}
+	assert.Equal(t, notice.ID, item["id"])
+	assert.Equal(t, model.NoticeKindTurnFinished, item["kind"])
+	assert.Equal(t, "hermes", item["title"], "标题取项目名")
+	assert.Equal(t, "第一轮完成", item["body"], "正文是解密后的最后一条回复")
+	assert.Nil(t, item["read_at"])
+	assert.Nil(t, item["hold_ended_at"], "挂起中的提醒还没有等待已结束时间")
+	assert.Equal(t, sessionID, item["session_id"])
+	assert.NotEmpty(t, item["created_at"])
+
+	// 键集合与列表条目完全一致：前端用同一个 noticeItemSchema 解析两种条目。
+	status, env = k.DoJSON(http.MethodGet, "/api/v1/notices?page=1&limit=20", owner, nil)
+	assert.Equal(t, http.StatusOK, status, "列表接口必须 200：%+v", env.Error)
+	var list struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &list))
+	assert.Len(t, list.Items, 1)
+	if len(list.Items) == 1 {
+		assert.ElementsMatch(t, keysOf(list.Items[0]), keysOf(item), "详情条目的键集合必须与列表条目一致")
+	}
+
+	// 挂起耗完后详情条目也带等待已结束时间；标已读后 read_at 落进条目。
+	drainStop(t, k, done)
+	status, env = k.DoJSON(http.MethodGet, "/api/v1/notices/"+notice.ID, owner, nil)
+	assert.Equal(t, http.StatusOK, status, "详情接口必须 200：%+v", env.Error)
+	require.NoError(t, json.Unmarshal(env.Data, &item))
+	assert.NotNil(t, item["hold_ended_at"], "挂起到点后详情条目带等待已结束时间")
+	status, _ = k.DoJSON(http.MethodPost, "/api/v1/notices/"+notice.ID+"/read", owner, nil)
+	assert.Equal(t, http.StatusNoContent, status)
+	status, env = k.DoJSON(http.MethodGet, "/api/v1/notices/"+notice.ID, owner, nil)
+	assert.Equal(t, http.StatusOK, status, "详情接口必须 200：%+v", env.Error)
+	require.NoError(t, json.Unmarshal(env.Data, &item))
+	assert.NotNil(t, item["read_at"], "标已读后详情条目带 read_at")
+
+	// 鉴权四态：未登录 401；hermes_ 凭证 403（API Token 只能上报 hook）；
+	// 未知 id 与非属主 id 都按 404 not_found（api.md 第 1 节）。
+	other := k.NewUser("notice-detail-other@example.com", "password-123")
+	authCases := []struct {
+		name  string
+		token string
+		id    string
+		want  int
+		code  string
+	}{
+		{"未登录", "", notice.ID, http.StatusUnauthorized, "unauthorized"},
+		{"hermes_凭证", token, notice.ID, http.StatusForbidden, "forbidden"},
+		{"未知id", owner, "notice-missing", http.StatusNotFound, "not_found"},
+		{"非属主id", other, notice.ID, http.StatusNotFound, "not_found"},
+	}
+	for _, tc := range authCases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, env := k.DoJSON(http.MethodGet, "/api/v1/notices/"+tc.id, tc.token, nil)
+			assert.Equal(t, tc.want, status)
+			require.NotNil(t, env.Error)
+			assert.Equal(t, tc.code, env.Error.Code)
+		})
+	}
+}
+
+// keysOf 收集 JSON 对象的键：断言详情与列表条目同形用。
+func keysOf(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	return keys
+}

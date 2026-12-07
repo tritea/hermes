@@ -1316,6 +1316,70 @@
                 }
             }
         },
+        "/api/v1/notices/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回属主的一条提醒，条目与列表同形：id、kind、title、body、session_id、read_at、hold_ended_at、created_at。body 是解密后的正文。目标不存在或不属于当前用户按 404（api.md 第 1 节）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "通知"
+                ],
+                "summary": "提醒详情",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "提醒 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/httpx.Envelope"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/http.NoticeItemDoc"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "401": {
+                        "description": "unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "403": {
+                        "description": "forbidden：API Token 只能上报 hook 事件",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "not_found：提醒不存在，或不属于当前用户",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/notices/{id}/end": {
             "post": {
                 "security": [

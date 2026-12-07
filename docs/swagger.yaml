@@ -1796,6 +1796,45 @@ paths:
       summary: 提醒列表
       tags:
       - 通知
+  /api/v1/notices/{id}:
+    get:
+      description: 返回属主的一条提醒，条目与列表同形：id、kind、title、body、session_id、read_at、hold_ended_at、created_at。body
+        是解密后的正文。目标不存在或不属于当前用户按 404（api.md 第 1 节）。
+      parameters:
+      - description: 提醒 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.NoticeItemDoc'
+              type: object
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：提醒不存在，或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 提醒详情
+      tags:
+      - 通知
   /api/v1/notices/{id}/end:
     post:
       description: 结束一次值守挂起（Stop 等待），让 Claude Code 的那一轮立即结束，204。只对一轮工作结束的提醒有效，其他类型的提醒返回

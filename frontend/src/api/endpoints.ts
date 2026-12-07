@@ -12,6 +12,7 @@ import {
   hookConfigSchema,
   instructionSchema,
   issuedLoginSchema,
+  noticeItemSchema,
   noticesListSchema,
   requestsListSchema,
   requestDetailSchema,
@@ -365,6 +366,11 @@ export function listNotices(page: number, limit: number): Promise<NoticeItem[]> 
     path: `/notices?page=${page}&limit=${limit}`,
     schema: noticesListSchema,
   }).then((r) => r.data.items)
+}
+
+// getNotice 取单条提醒详情（票 01）：条目与列表同形，正文已解密。
+export function getNotice(id: string): Promise<NoticeItem> {
+  return request({ method: 'GET', path: `/notices/${id}`, schema: noticeItemSchema }).then((r) => r.data)
 }
 
 export function markNoticeRead(id: string): Promise<void> {

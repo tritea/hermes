@@ -20,6 +20,7 @@ func registerNoticeRoutes(api gin.IRouter, deps Deps) {
 	h := &noticeHandlers{notices: deps.Notices, log: deps.Log}
 	g := api.Group("/notices", requestMeta(), requireAuth(deps))
 	g.GET("", h.list)
+	g.GET("/:id", h.detail)
 	g.POST("/:id/read", h.markRead)
 	g.POST("/:id/end", h.endHold)
 }
@@ -27,6 +28,7 @@ func registerNoticeRoutes(api gin.IRouter, deps Deps) {
 // noticesService 是通知接口的能力，由 services/notices.Service 实现。
 type noticesService interface {
 	List(ctx context.Context, userID string, page, limit int) ([]model.Notice, int64, error)
+	Get(ctx context.Context, userID, noticeID string) (*model.Notice, error)
 	MarkRead(ctx context.Context, userID, noticeID string) (*model.Notice, error)
 	EndHold(ctx context.Context, userID, noticeID string) error
 }
@@ -90,6 +92,30 @@ func (h *noticeHandlers) markRead(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+// detail 处理 GET /notices/{id}（票 01，api.md 第 7 节）：单条提醒详情，
+// 条目与列表同形（正文已解密）。未知或不属于当前用户一律 404（api.md
+// 第 1 节），不泄露是否存在。
+//
+//	@Summary		提醒详情
+//	@Description	返回属主的一条提醒，条目与列表同形：id、kind、title、body、session_id、read_at、hold_ended_at、created_at。body 是解密后的正文。目标不存在或不属于当前用户按 404（api.md 第 1 节）。
+//	@Tags			通知
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"提醒 ID"
+//	@Success		200	{object}	httpx.Envelope{data=http.NoticeItemDoc}
+//	@Failure		401	{object}	httpx.Envelope	"unauthorized"
+//	@Failure		403	{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
+//	@Failure		404	{object}	httpx.Envelope	"not_found：提醒不存在，或不属于当前用户"
+//	@Router			/api/v1/notices/{id} [get]
+func (h *noticeHandlers) detail(c *gin.Context) {
+	row, err := h.notices.Get(c.Request.Context(), userIDOf(c), c.Param("id"))
+	if err != nil {
+		writeServiceError(c, h.log, err)
+		return
+	}
+	httpx.OK(c, http.StatusOK, noticeItemView(row))
 }
 
 // endHold 处理 POST /notices/{id}/end（ADR-0011）：结束一次值守挂起，

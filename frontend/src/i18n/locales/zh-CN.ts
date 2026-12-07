@@ -89,6 +89,11 @@ export default {
     toSetup: '前往初始化',
     loadFailed: '无法读取初始化状态，请稍后重试',
   },
+  notices: {
+    detailTitle: '提醒详情',
+    missing: '提醒不存在，或不属于当前用户',
+    holdActive: '等待中',
+  },
   inbox: {
     title: '收件箱',
     pending: '待处理',

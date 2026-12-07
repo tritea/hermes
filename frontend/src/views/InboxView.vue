@@ -6,6 +6,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { showToast, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { createInstruction, endNoticeHold } from '@/api/endpoints'
@@ -18,8 +19,10 @@ import { useRequestsStore } from '@/stores/requests'
 import { useNoticesStore } from '@/stores/notices'
 import type { NoticesEntry } from '@/stores/notices'
 import { useTokensStore } from '@/stores/tokens'
+import { isHoldActive } from '@/notices/hold'
 
 const { t } = useI18n({ useScope: 'global' })
+const router = useRouter()
 const requests = useRequestsStore()
 const notices = useNoticesStore()
 const tokens = useTokensStore()
@@ -38,17 +41,13 @@ onMounted(() => {
 
 // 值守挂起中的 Stop 在“待处理”里给一个继续输入框（ADR-0009）：提醒在
 // 挂起开始时创建，此期间收到的指令经总线立即送达并让 Claude 续做。
-// hold_ended_at 为空的 turn_finished 才算待处理；窗口最长 600 秒，超过
-// 11 分钟的旧提醒按已结束处理（防止升级前遗留的空标记一直挂着）。
-const stopPendingWindowMs = 11 * 60 * 1000
+// “等待中”的判定与提醒详情共用 notices/hold.ts 的 isHoldActive。
 const stopPending = computed(() =>
-  notices.items.filter((item) => {
-    if (item.kind !== 'turn_finished' || item.holdEndedAt !== null || item.sessionId === '') {
-      return false
-    }
-    const at = Date.parse(item.createdAt)
-    return Number.isNaN(at) || Date.now()-at <= stopPendingWindowMs
-  }),
+  notices.items.filter(
+    (item) =>
+      item.sessionId !== '' &&
+      isHoldActive({ kind: item.kind, createdAt: item.createdAt, holdEndedAt: item.holdEndedAt }),
+  ),
 )
 const stopReply = ref<Record<string, string>>({})
 const stopSending = ref('')
@@ -219,9 +218,11 @@ function noticeViewOf(item: { kind: string; title: string; body: string }): Noti
   return { icon: '', tone: 'plain', title: noticeTitle(item.title), body: item.body }
 }
 
-// readNotice 打开（点击）一条提醒：标记已读。
-function readNotice(id: string): void {
-  notices.markRead(id).catch(() => undefined)
+// readNotice 打开（点击）一条提醒：未读的标一次已读，并跳到提醒详情
+// （票 01）。已读的再点只跳转，不重复标。
+function readNotice(item: NoticesEntry): void {
+  if (item.readAt === null) notices.markRead(item.id).catch(() => undefined)
+  router.push(`/notices/${item.id}`)
 }
 </script>
 
@@ -351,7 +352,7 @@ function readNotice(id: string): void {
           class="inbox-notice"
           :class="{ 'inbox-notice--unread': item.readAt === null }"
           data-testid="inbox-notice"
-          @click="readNotice(item.id)"
+          @click="readNotice(item)"
         >
           <span v-if="noticeViewOf(item).icon !== ''" class="inbox-notice__icon" :class="`inbox-notice__icon--${noticeViewOf(item).tone}`">
             <van-icon :name="noticeViewOf(item).icon" />

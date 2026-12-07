@@ -17,6 +17,7 @@ export const routes: RouteRecordRaw[] = [
   { path: '/', name: 'inbox', component: () => import('@/views/InboxView.vue') },
   { path: '/history', name: 'history', component: () => import('@/views/HistoryView.vue') },
   { path: '/requests/:id', name: 'request-detail', component: () => import('@/views/RequestDetailView.vue') },
+  { path: '/notices/:id', name: 'notice-detail', component: () => import('@/views/NoticeDetailView.vue') },
   { path: '/sessions', name: 'sessions', component: () => import('@/views/SessionsView.vue') },
   { path: '/sessions/:id', name: 'session-detail', component: () => import('@/views/SessionDetailView.vue') },
   { path: '/tokens', name: 'tokens', component: () => import('@/views/TokensView.vue') },

@@ -153,6 +153,16 @@ func (s *Service) List(ctx context.Context, userID string, page, limit int) ([]m
 	return s.store.ListNoticesByUser(ctx, userID, page, limit)
 }
 
+// Get 取属主的一条提醒（票 01，api.md 第 7 节）：详情接口的单条读取，
+// 正文已解密。查不到或不属主一律 404，不泄露是否存在（ADR-0006）。
+func (s *Service) Get(ctx context.Context, userID, noticeID string) (*model.Notice, error) {
+	row, err := s.store.GetNoticeByID(ctx, userID, noticeID)
+	if err != nil {
+		return nil, wrapNotFound(err)
+	}
+	return row, nil
+}
+
 // MarkRead 标记属主的一条提醒已读（api.md 第 7 节）：幂等——已经读过的
 // 再标一次仍成功；未知或非属主 404，不泄露是否存在。
 func (s *Service) MarkRead(ctx context.Context, userID, noticeID string) (*model.Notice, error) {

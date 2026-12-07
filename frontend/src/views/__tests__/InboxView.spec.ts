@@ -23,8 +23,16 @@ const listRequests = vi.mocked(endpoints.listRequests)
 const listNotices = vi.mocked(endpoints.listNotices)
 const listTokens = vi.mocked(endpoints.listTokens)
 const patchToken = vi.mocked(endpoints.patchToken)
+const markNoticeRead = vi.mocked(endpoints.markNoticeRead)
 const createInstruction = vi.mocked(endpoints.createInstruction)
 const endNoticeHold = vi.mocked(endpoints.endNoticeHold)
+
+const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
+
+// vue-router 的 useRouter（票 01）：点提醒卡片跳详情页 /notices/{id}。
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: pushMock, replace: pushMock }),
+}))
 
 const RouterLinkStub = { template: '<a><slot /></a>' }
 
@@ -83,8 +91,10 @@ beforeEach(() => {
   listNotices.mockReset()
   listTokens.mockReset()
   patchToken.mockReset()
+  markNoticeRead.mockReset()
   createInstruction.mockReset()
   endNoticeHold.mockReset()
+  pushMock.mockReset()
   listRequests.mockResolvedValue([])
   listNotices.mockResolvedValue([])
   listTokens.mockResolvedValue([])
@@ -103,6 +113,32 @@ describe('InboxView 提醒“等待已结束”', () => {
     expect(rows).toHaveLength(2)
     expect(rows[0]?.find('[data-testid="inbox-notice-hold-ended"]').text()).toBe('等待已结束')
     expect(rows[1]?.find('[data-testid="inbox-notice-hold-ended"]').exists()).toBe(false)
+  })
+})
+
+describe('InboxView 提醒点击进详情（票 01）', () => {
+  it('点击提醒卡片：标已读并跳到 /notices/{id}', async () => {
+    listNotices.mockResolvedValue([noticeRow('n1', null)])
+    const wrapper = mountInbox()
+    await flush()
+
+    await wrapper.findAll('[data-testid="inbox-notice"]')[0]!.trigger('click')
+    await flush()
+
+    expect(markNoticeRead).toHaveBeenCalledWith('n1')
+    expect(pushMock).toHaveBeenCalledWith('/notices/n1')
+  })
+
+  it('已读的提醒点击仍跳详情，不再重复标已读', async () => {
+    listNotices.mockResolvedValue([{ ...noticeRow('n1', '2026-01-01T00:01:00Z'), read_at: '2026-01-01T00:02:00Z' }])
+    const wrapper = mountInbox()
+    await flush()
+
+    await wrapper.findAll('[data-testid="inbox-notice"]')[0]!.trigger('click')
+    await flush()
+
+    expect(pushMock).toHaveBeenCalledWith('/notices/n1')
+    expect(markNoticeRead).not.toHaveBeenCalled()
   })
 })
 

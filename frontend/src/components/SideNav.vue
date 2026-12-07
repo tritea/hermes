@@ -27,7 +27,7 @@ interface NavItem {
 
 const items = computed<NavItem[]>(() => {
   const base: NavItem[] = [
-    { to: '/', icon: 'notes-o', label: t('nav.inbox'), match: (p) => p === '/' || p.startsWith('/requests') },
+    { to: '/', icon: 'notes-o', label: t('nav.inbox'), match: (p) => p === '/' || p.startsWith('/requests') || p.startsWith('/notices') },
     { to: '/history', icon: 'clock-o', label: t('nav.history'), match: (p) => p.startsWith('/history') },
     { to: '/sessions', icon: 'chat-o', label: t('nav.sessions'), match: (p) => p.startsWith('/sessions') },
     { to: '/tokens', icon: 'certificate', label: t('nav.tokens'), match: (p) => p.startsWith('/tokens') },

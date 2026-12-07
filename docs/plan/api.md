@@ -155,6 +155,7 @@
 | `GET /requests/{id}` | | 请求详情 |
 | `POST /requests/{id}/decision` | 见下 | 200，`{status, response_status}`；已结束时 409 `request_not_pending` |
 | `GET /notices` | `?page&limit` | 提醒列表 |
+| `GET /notices/{id}` | | 提醒详情，条目与列表同形（正文已解密）；非属主 404 |
 | `POST /notices/{id}/read` | | 204 |
 | `POST /notices/{id}/end` | | 204，结束这次值守等待（让 Claude 本轮停止）；非 turn_finished 的提醒 409 |
 

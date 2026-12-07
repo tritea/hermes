@@ -89,6 +89,11 @@ export default {
     toSetup: 'Go to setup',
     loadFailed: 'Could not read the setup status. Please try again.',
   },
+  notices: {
+    detailTitle: 'Notice detail',
+    missing: 'Notice not found, or it does not belong to the current user',
+    holdActive: 'Waiting',
+  },
   inbox: {
     title: 'Inbox',
     pending: 'Pending',
