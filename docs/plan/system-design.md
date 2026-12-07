@@ -25,7 +25,7 @@
 | `purpose` | `hooks`，为以后的其它用途预留 |
 | `watch_mode` | 值守开关，默认 `false`（ADR-0007） |
 | `event_policy` | 逐事件接入开关，JSON 文本（事件路径键到 bool），缺省键视为接入 |
-| `stop_hold_seconds` | 值守开启时一轮工作结束最多挂起的秒数，默认 60，范围 15 到 600 |
+| `stop_hold_seconds` | 值守开启时一轮工作结束最多挂起的秒数，默认 300，范围 15 到 600 |
 | `last_used_at`、`last_used_ip` | 最近使用情况 |
 | `revoked_at`、`expires_at` | 吊销时间，过期时间（可空） |
 Token 明文形态是 `hermes_<public_id>_<secret>`：`public_id` 有 12 个 base64url 字符，`secret` 有 40 个。校验时按 `public_id` 查到记录，再比较 `secret` 的散列。

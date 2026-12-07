@@ -74,7 +74,7 @@ func (s *Service) HandleStop(ctx context.Context, in StopInput) (StopResult, err
 // 调用等待指令到达、挂起到点或对端断开。
 func (s *Service) holdStop(ctx context.Context, in StopInput) (StopResult, error) {
 	params := s.stopParamsFor(ctx, in.UserID)
-	// 时长按 Token 策略的取值范围收紧（15–600，默认 60）：HTTP 路径已由
+	// 时长按 Token 策略的取值范围收紧（15–600，默认 300）：HTTP 路径已由
 	// APIToken.Policy() 归一化，这里再兜一层直接调用方。
 	holdSeconds := in.Policy.StopHoldSeconds
 	if holdSeconds < model.APITokenStopHoldMinSeconds || holdSeconds > model.APITokenStopHoldMaxSeconds {

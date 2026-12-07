@@ -18,7 +18,7 @@ var errNotFound = errors.New("api token not found")
 var errQuotaExceeded = errors.New("api token quota exceeded")
 
 // CreateInput 是创建一条 Token 的输入：名称必填，值守策略可选。
-// WatchMode 缺省 false；EventPolicy 缺省全部接入；StopHoldSeconds 缺省 60。
+// WatchMode 缺省 false；EventPolicy 缺省全部接入；StopHoldSeconds 缺省 300。
 type CreateInput struct {
 	Name            string
 	WatchMode       *bool

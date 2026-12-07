@@ -21,7 +21,7 @@ type APIToken struct {
 	Purpose         string     `gorm:"column:purpose;size:16;not null;default:hooks"`
 	WatchMode       bool       `gorm:"column:watch_mode;not null;default:false"`
 	EventPolicy     string     `gorm:"column:event_policy;type:text;not null;default:''"`
-	StopHoldSeconds int        `gorm:"column:stop_hold_seconds;not null;default:60"`
+	StopHoldSeconds int        `gorm:"column:stop_hold_seconds;not null;default:300"`
 	LastUsedAt      *time.Time `gorm:"column:last_used_at"`
 	LastUsedIP      string     `gorm:"column:last_used_ip;size:64;not null;default:''"`
 	RevokedAt       *time.Time `gorm:"column:revoked_at"`
@@ -42,8 +42,9 @@ const (
 	APITokenNameMinChars = 1
 	APITokenNameMaxChars = 64
 
-	// 值守挂起时长的默认值与取值范围（ADR-0007）：15 到 600 秒，默认 60。
-	APITokenStopHoldDefaultSeconds = 60
+	// 值守挂起时长的默认值与取值范围（ADR-0007、ADR-0010）：15 到 600 秒，
+	// 默认 300——离开电脑时等通知、打开收件箱并输入指令需要几分钟。
+	APITokenStopHoldDefaultSeconds = 300
 	APITokenStopHoldMinSeconds     = 15
 	APITokenStopHoldMaxSeconds     = 600
 )
@@ -130,7 +131,7 @@ type APITokenPolicy struct {
 }
 
 // Policy 返回这条 Token 的完整值守策略。EventPolicy 缺失或畸形时按全部
-// 接入处理；StopHoldSeconds 为 0（旧行或异常值）时回落到默认 60。
+// 接入处理；StopHoldSeconds 为 0（旧行或异常值）时回落到默认 300。
 func (t APIToken) Policy() APITokenPolicy {
 	hold := t.StopHoldSeconds
 	if hold < APITokenStopHoldMinSeconds || hold > APITokenStopHoldMaxSeconds {

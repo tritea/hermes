@@ -53,7 +53,7 @@ type tokenHandlers struct {
 // create 创建 API Token。
 //
 //	@Summary		创建 API Token
-//	@Description	为当前用户创建一条命名的 API Token。`token` 是明文 hermes_<public_id>_<secret>，只在这次回应里出现，服务端只存散列（api.md 第 6 节）。可选值守策略：watch_mode 默认 false；event_policy 是四个事件键（permission-request、stop、user-prompt-submit、session-end）到 bool 的映射，缺省键视为接入，未知键 400；stop_hold_seconds 默认 60，范围 15-600。每个用户最多 20 个有效 Token，超出返回 409。
+//	@Description	为当前用户创建一条命名的 API Token。`token` 是明文 hermes_<public_id>_<secret>，只在这次回应里出现，服务端只存散列（api.md 第 6 节）。可选值守策略：watch_mode 默认 false；event_policy 是四个事件键（permission-request、stop、user-prompt-submit、session-end）到 bool 的映射，缺省键视为接入，未知键 400；stop_hold_seconds 默认 300，范围 15-600。每个用户最多 20 个有效 Token，超出返回 409。
 //	@Tags			API Token
 //	@Accept			json
 //	@Produce		json

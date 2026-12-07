@@ -429,7 +429,7 @@ export function defaultTokenPolicy(): TokenPolicy {
       'user-prompt-submit': true,
       'session-end': true,
     },
-    stop_hold_seconds: 60,
+    stop_hold_seconds: 300,
   }
 }
 

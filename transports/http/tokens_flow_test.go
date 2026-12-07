@@ -52,7 +52,7 @@ func runTokenFlowSuite(t *testing.T) {
 	assert.Nil(t, item["revoked_at"])
 	// 值守策略默认值：关闭、全部事件接入、挂起 60 秒。
 	assert.Equal(t, false, item["watch_mode"])
-	assert.Equal(t, float64(60), item["stop_hold_seconds"])
+	assert.Equal(t, float64(300), item["stop_hold_seconds"])
 	policy, ok := item["event_policy"].(map[string]any)
 	require.True(t, ok, "event_policy 是对象: %T", item["event_policy"])
 	assert.Equal(t, map[string]any{

@@ -91,7 +91,7 @@ function onHoldBlur(): void {
         inputmode="numeric"
         :model-value="holdText"
         :disabled="busy"
-        placeholder="60"
+        placeholder="300"
         data-testid="policy-hold"
         @update:model-value="onHoldInput"
         @blur="onHoldBlur"

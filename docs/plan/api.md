@@ -138,7 +138,7 @@
 | `GET /tokens/hook-config` | `?token_id=&extras=` | 模板与说明：`{public_url, note?, events: [{key, label, required}], hooks, timeouts, instructions: {user, project, extras}}` |
 
 - 名称 1 到 64 个字符。每个用户最多 20 个有效的 Token。
-- 每个 Token 带值守策略（ADR-0007）：`watch_mode` 默认 `false`；`event_policy` 是四个事件键（`permission-request`、`stop`、`user-prompt-submit`、`session-end`）到 bool 的映射，缺省键视为接入，出现未知键返回 400；`stop_hold_seconds` 范围 15 到 600，默认 60。创建后可随时 `PATCH`，修改立即生效，不需要重启 Claude Code。
+- 每个 Token 带值守策略（ADR-0007）：`watch_mode` 默认 `false`；`event_policy` 是四个事件键（`permission-request`、`stop`、`user-prompt-submit`、`session-end`）到 bool 的映射，缺省键视为接入，出现未知键返回 400；`stop_hold_seconds` 范围 15 到 600，默认 300。创建后可随时 `PATCH`，修改立即生效，不需要重启 Claude Code。
 - `event_policy` 在回应里总是补齐四个键，缺省视为接入。`PATCH` 里给出的 `event_policy` 是整张映射的替换值。
 - `GET /tokens/hook-config` 指定 `token_id` 时核心事件只包含该 Token 接入的，未接入的核心事件不出现在 `hooks` 与 `timeouts` 里；值守开启时 `stop` 的超时是 `stop_hold_seconds` 加 30 秒。`events` 清单始终带出两个附加提醒事件（`stop-failure`、`notification`，`required: false`）：它们不在 event_policy 里，只在 `extras` 参数点名（逗号分隔的路径键）时才写进 `hooks` 与 `timeouts`——模板生成是纯函数，未知键忽略。未指定 `token_id` 时返回全部核心事件，并在 `note` 里说明如何按 Token 过滤。别人的 `token_id` 返回 404。
 - 两个附加提醒事件只提醒、不能远程决策：`instructions.extras` 说明这一边界，页面的勾选项默认不选。

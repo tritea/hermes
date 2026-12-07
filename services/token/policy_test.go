@@ -30,7 +30,7 @@ func TestCreatePolicyDefaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.False(t, items[0].WatchMode)
-	assert.Equal(t, 60, items[0].StopHoldSeconds)
+	assert.Equal(t, model.APITokenStopHoldDefaultSeconds, items[0].StopHoldSeconds)
 }
 
 func TestCreatePolicyCustom(t *testing.T) {
