@@ -8,7 +8,7 @@ import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { showToast, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { createInstruction } from '@/api/endpoints'
+import { createInstruction, endNoticeHold } from '@/api/endpoints'
 import type { DecisionBody } from '@/api/endpoints'
 import RequestCard from '@/components/RequestCard.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -52,6 +52,7 @@ const stopPending = computed(() =>
 )
 const stopReply = ref<Record<string, string>>({})
 const stopSending = ref('')
+const stopEnding = ref('')
 
 // 挂起结束时服务端只改提醒行、不发事件：待处理卡片存在期间每 5 秒补拉
 // 一次提醒列表，窗口一关卡片就移回“最近的提醒”。
@@ -64,6 +65,21 @@ onMounted(() => {
 onUnmounted(() => {
   if (stopPollTimer !== undefined) window.clearInterval(stopPollTimer)
 })
+
+// endStopHold 结束这次等待：服务端唤醒挂起、回空回应，Claude 停止本轮。
+async function endStopHold(item: NoticesEntry): Promise<void> {
+  if (stopEnding.value !== '') return
+  stopEnding.value = item.id
+  try {
+    await endNoticeHold(item.id)
+    showSuccessToast(t('inbox.stopPendingEnded'))
+    notices.load(true).catch(() => undefined)
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
+  } finally {
+    stopEnding.value = ''
+  }
+}
 
 async function sendStopReply(item: NoticesEntry): Promise<void> {
   const text = (stopReply.value[item.id] ?? '').trim()
@@ -277,18 +293,31 @@ function readNotice(id: string): void {
             :placeholder="t('inbox.stopPendingPlaceholder')"
             data-testid="stop-pending-input"
           />
-          <van-button
-            round
-            block
-            type="primary"
-            size="small"
-            :loading="stopSending === item.id"
-            :disabled="(stopReply[item.id] ?? '').trim() === ''"
-            data-testid="stop-pending-send"
-            @click="sendStopReply(item)"
-          >
-            {{ t('inbox.stopPendingSend') }}
-          </van-button>
+          <div class="stop-pending__actions">
+            <van-button
+              round
+              block
+              type="primary"
+              size="small"
+              :loading="stopSending === item.id"
+              :disabled="(stopReply[item.id] ?? '').trim() === ''"
+              data-testid="stop-pending-send"
+              @click="sendStopReply(item)"
+            >
+              {{ t('inbox.stopPendingSend') }}
+            </van-button>
+            <van-button
+              round
+              block
+              plain
+              size="small"
+              :loading="stopEnding === item.id"
+              data-testid="stop-pending-end"
+              @click="endStopHold(item)"
+            >
+              {{ t('inbox.stopPendingEnd') }}
+            </van-button>
+          </div>
           <p class="stop-pending__hint">{{ t('inbox.stopPendingHint') }}</p>
         </div>
       </div>
@@ -428,6 +457,15 @@ function readNotice(id: string): void {
     color: var(--ink-3);
     white-space: pre-wrap;
     word-break: break-word;
+  }
+
+  &__actions {
+    display: flex;
+    gap: var(--sp-2);
+
+    > * {
+      flex: 1;
+    }
   }
 
   &__hint {

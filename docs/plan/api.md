@@ -156,6 +156,7 @@
 | `POST /requests/{id}/decision` | 见下 | 200，`{status, response_status}`；已结束时 409 `request_not_pending` |
 | `GET /notices` | `?page&limit` | 提醒列表 |
 | `POST /notices/{id}/read` | | 204 |
+| `POST /notices/{id}/end` | | 204，结束这次值守等待（让 Claude 本轮停止）；非 turn_finished 的提醒 409 |
 
 - 列表筛选（P2-01）：`status` 取 `pending`（默认，收件箱）、`done`（全部终态）或 `all`；`kind` 是请求类型；`tool_name` 精确匹配；`token_id` 经会话行关联到上报 Token；`session_id` 是会话行 ID；`from`/`to` 是 `created_at` 的闭区间（RFC3339）；`risk=true` 只取 `risk_flags` 非空的行；`decision_via` 取 `web|api|system`；`q` 是 `summary` 的子串匹配（明文 ≤200 字，正文加密，不做全文检索）。全部条件叠加属主隔离。列表条目带 `content_available`：正文超保留期（7 天）被置空后为 `false`，页面据此如实标注“正文已过期清除”。
 

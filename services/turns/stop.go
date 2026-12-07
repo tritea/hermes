@@ -33,6 +33,7 @@ type StopResult struct {
 const (
 	cancelReasonInstruction = "instruction continued the turn during stop hold"
 	cancelReasonDisconnect  = "client disconnected during stop hold"
+	cancelReasonEnded       = "user ended the stop hold"
 )
 
 // HandleStop 处理一轮工作结束（ADR-0007、ADR-0009）：
@@ -136,8 +137,16 @@ func (s *Service) holdStop(ctx context.Context, in StopInput) (StopResult, error
 			s.cancelNotice(dbCtx, in.UserID, notice.ID, cancelReasonDisconnect)
 			s.markHoldEnded(dbCtx, in.UserID, notice.ID)
 			return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomeHeld}, nil
-		case <-subC:
-			// 任何总线事件都可能是本会话的指令到达：认领（via=followup）
+		case ev := <-subC:
+			// 用户在收件箱点了“结束”（ADR-0011）：这一次等待就此收尾，
+			// 回空回应让 Claude 停止本轮；其他会话的事件忽略。
+			if ev.Type == realtime.EventStopHoldEnded && ev.RefID == notice.ID {
+				s.patchSession(dbCtx, &in.Session, idlePatch())
+				s.cancelNotice(dbCtx, in.UserID, notice.ID, cancelReasonEnded)
+				s.markHoldEnded(dbCtx, in.UserID, notice.ID)
+				return StopResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomeHeld}, nil
+			}
+			// 其他总线事件都可能是本会话的指令到达：认领（via=followup）
 			// 以数据库为准，认领不到（别人的指令、误唤醒）就继续等。
 			claimed := s.claim(dbCtx, in.UserID, in.Session.ID, model.InstructionDeliveredViaFollowup, in.HookEventID)
 			if claimed.Context == "" {

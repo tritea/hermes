@@ -371,6 +371,12 @@ export function markNoticeRead(id: string): Promise<void> {
   return request({ method: 'POST', path: `/notices/${id}/read`, schema: voidSchema }).then(() => undefined)
 }
 
+// endNoticeHold 结束一次值守挂起（ADR-0011）：挂起中的 Stop 立即放行，
+// Claude 结束本轮；只对一轮工作结束的提醒有效。
+export function endNoticeHold(id: string): Promise<void> {
+  return request({ method: 'POST', path: `/notices/${id}/end`, schema: voidSchema }).then(() => undefined)
+}
+
 // —— 设置与浏览器推送（api.md 第 10 节，票 13 落地） ——
 
 export function getSettings(): Promise<UserSettings> {

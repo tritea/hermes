@@ -21,12 +21,14 @@ func registerNoticeRoutes(api gin.IRouter, deps Deps) {
 	g := api.Group("/notices", requestMeta(), requireAuth(deps))
 	g.GET("", h.list)
 	g.POST("/:id/read", h.markRead)
+	g.POST("/:id/end", h.endHold)
 }
 
 // noticesService 是通知接口的能力，由 services/notices.Service 实现。
 type noticesService interface {
 	List(ctx context.Context, userID string, page, limit int) ([]model.Notice, int64, error)
 	MarkRead(ctx context.Context, userID, noticeID string) (*model.Notice, error)
+	EndHold(ctx context.Context, userID, noticeID string) error
 }
 
 type noticeHandlers struct {
@@ -84,6 +86,29 @@ func (h *noticeHandlers) list(c *gin.Context) {
 func (h *noticeHandlers) markRead(c *gin.Context) {
 	_, err := h.notices.MarkRead(c.Request.Context(), userIDOf(c), c.Param("id"))
 	if err != nil {
+		writeServiceError(c, h.log, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// endHold 处理 POST /notices/{id}/end（ADR-0011）：结束一次值守挂起，
+// 204。只对一轮工作结束的提醒有效：挂起中的 Stop 会立即回空回应，
+// Claude 结束本轮。目标不存在或不属于当前用户 404；其他类型的提醒 409。
+//
+//	@Summary		结束值守等待
+//	@Description	结束一次值守挂起（Stop 等待），让 Claude Code 的那一轮立即结束，204。只对一轮工作结束的提醒有效，其他类型的提醒返回 409 conflict；目标不存在或不属于当前用户按 404。幂等：等待已结束时再调用仍 204。
+//	@Tags			通知
+//	@Security		BearerAuth
+//	@Param			id	path		string	true	"提醒 ID"
+//	@Success		204	{object}	httpx.Envelope
+//	@Failure		401	{object}	httpx.Envelope	"unauthorized"
+//	@Failure		403	{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
+//	@Failure		404	{object}	httpx.Envelope	"not_found：提醒不存在，或不属于当前用户"
+//	@Failure		409	{object}	httpx.Envelope	"conflict：不是一轮工作结束的提醒"
+//	@Router			/api/v1/notices/{id}/end [post]
+func (h *noticeHandlers) endHold(c *gin.Context) {
+	if err := h.notices.EndHold(c.Request.Context(), userIDOf(c), c.Param("id")); err != nil {
 		writeServiceError(c, h.log, err)
 		return
 	}

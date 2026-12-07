@@ -1796,6 +1796,42 @@ paths:
       summary: 提醒列表
       tags:
       - 通知
+  /api/v1/notices/{id}/end:
+    post:
+      description: 结束一次值守挂起（Stop 等待），让 Claude Code 的那一轮立即结束，204。只对一轮工作结束的提醒有效，其他类型的提醒返回
+        409 conflict；目标不存在或不属于当前用户按 404。幂等：等待已结束时再调用仍 204。
+      parameters:
+      - description: 提醒 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "403":
+          description: forbidden：API Token 只能上报 hook 事件
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：提醒不存在，或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "409":
+          description: conflict：不是一轮工作结束的提醒
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 结束值守等待
+      tags:
+      - 通知
   /api/v1/notices/{id}/read:
     post:
       description: 标记属主的一条提醒已读，204。幂等：已读过的再标一次仍 204。目标不存在或不属于当前用户按 404（api.md 第 1

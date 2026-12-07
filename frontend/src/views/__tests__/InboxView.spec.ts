@@ -16,6 +16,7 @@ vi.mock('@/api/endpoints', () => ({
   markNoticeRead: vi.fn(),
   submitDecision: vi.fn(),
   createInstruction: vi.fn(),
+  endNoticeHold: vi.fn(),
 }))
 
 const listRequests = vi.mocked(endpoints.listRequests)
@@ -23,6 +24,7 @@ const listNotices = vi.mocked(endpoints.listNotices)
 const listTokens = vi.mocked(endpoints.listTokens)
 const patchToken = vi.mocked(endpoints.patchToken)
 const createInstruction = vi.mocked(endpoints.createInstruction)
+const endNoticeHold = vi.mocked(endpoints.endNoticeHold)
 
 const RouterLinkStub = { template: '<a><slot /></a>' }
 
@@ -82,6 +84,7 @@ beforeEach(() => {
   listTokens.mockReset()
   patchToken.mockReset()
   createInstruction.mockReset()
+  endNoticeHold.mockReset()
   listRequests.mockResolvedValue([])
   listNotices.mockResolvedValue([])
   listTokens.mockResolvedValue([])
@@ -120,6 +123,19 @@ describe('InboxView 值守挂起中的 Stop 待处理', () => {
     await flush()
 
     expect(createInstruction).toHaveBeenCalledWith('s-1', '把剩下的测试跑完', true, false)
+  })
+
+  it('结束等待按钮调用结束接口', async () => {
+    listNotices.mockResolvedValue([
+      { ...noticeRow('n1', null, 'turn_finished'), created_at: new Date().toISOString() },
+    ])
+    const wrapper = mountInbox()
+    await flush()
+
+    await wrapper.find('[data-testid="stop-pending-end"]').trigger('click')
+    await flush()
+
+    expect(endNoticeHold).toHaveBeenCalledWith('n1')
   })
 
   it('等待已结束的提醒不进入待处理', async () => {

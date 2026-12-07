@@ -114,6 +114,8 @@ export default {
     stopPendingPlaceholder: '输入下一条指令…',
     stopPendingSend: '发送并继续',
     stopPendingSent: '已发送，Claude 会继续',
+    stopPendingEnd: '结束等待',
+    stopPendingEnded: '已结束这次等待',
     stopPendingHint: '仅在值守等待窗口内有效；窗口结束后指令会在下一次轮次送达。',
   },
   history: {

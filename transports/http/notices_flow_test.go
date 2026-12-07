@@ -264,3 +264,29 @@ func postStopAsync(k *testkit.Kit, token string, body []byte) <-chan testkit.Hoo
 	go func() { done <- k.PostHookRaw(token, "stop", body) }()
 	return done
 }
+
+// TestNoticeEndHold_EndsHeldStop 挂起中从收件箱点“结束等待”（ADR-0011）：
+// 204，挂起的 Stop 立即回空回应（不需要推进时钟），提醒标等待已结束。
+func TestNoticeEndHold_EndsHeldStop(t *testing.T) {
+	k := testkit.New(t)
+	token, uid, sessionID := watchStopUser(t, k, "end-hold@example.com", "sess-end")
+	done := postStopAsync(k, token, stopBody("sess-end", false))
+
+	var notice model.Notice
+	require.Eventually(t, func() bool {
+		return k.DB.Where("user_id = ? AND claude_session_id = ?", uid, sessionID).First(&notice).Error == nil
+	}, 2*time.Second, 5*time.Millisecond, "挂起开始后必须创建提醒")
+
+	status, env := k.DoJSON(http.MethodPost, "/api/v1/notices/"+notice.ID+"/end", k.Token, nil)
+	require.Equal(t, http.StatusNoContent, status, "%+v", env.Error)
+
+	select {
+	case res := <-done:
+		assert.Equal(t, http.StatusOK, res.Status)
+		assert.Equal(t, "{}", string(res.Body))
+	case <-time.After(2 * time.Second):
+		t.Fatal("结束等待必须让挂起的 Stop 立即返回")
+	}
+	require.NoError(t, k.DB.Where("id = ?", notice.ID).First(&notice).Error)
+	assert.NotNil(t, notice.HoldEndedAt, "提醒标等待已结束")
+}

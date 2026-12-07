@@ -24,6 +24,9 @@ type Event struct {
 const (
 	EventRequestCreated = "request.created"
 	EventRequestUpdated = "request.updated"
+	// EventStopHoldEnded 用户在收件箱结束一次值守挂起（ADR-0011）：只走
+	// 进程内总线，唤醒挂起循环回空回应，不进用户事件流。
+	EventStopHoldEnded = "stop.hold_ended"
 )
 
 // Bus 是进程内总线。零值不可用，用 NewBus 构造。

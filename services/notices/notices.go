@@ -120,6 +120,24 @@ func wrapNotFound(err error) error {
 	return err
 }
 
+// EndHold 结束一次值守挂起（ADR-0011）：用户从收件箱点“结束”时调用。
+// 只接受一轮工作结束的提醒；把结束信号发到总线唤醒挂起循环（回空回应，
+// Claude 停止本轮），并把提醒标为等待已结束（幂等）。总线不可用时只标
+// 提醒——挂起循环会等到超时，不会误以为指令继续。
+func (s *Service) EndHold(ctx context.Context, userID, noticeID string) error {
+	row, err := s.store.GetNoticeByID(ctx, userID, noticeID)
+	if err != nil {
+		return wrapNotFound(err)
+	}
+	if row.Kind != model.NoticeKindTurnFinished {
+		return services.NewError(409, model.CodeConflict, "只有一轮工作结束的提醒可以结束等待")
+	}
+	if s.bus != nil {
+		s.bus.Publish(userID, realtime.Event{Type: realtime.EventStopHoldEnded, RefID: noticeID})
+	}
+	return s.MarkHoldEnded(ctx, userID, noticeID)
+}
+
 // noticesDefaultLimit 是分页参数缺省时的每页条数（传输层也有自己的
 // 默认与上限，这里是服务层的兜底）。
 const noticesDefaultLimit = 20

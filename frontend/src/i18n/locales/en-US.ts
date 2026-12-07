@@ -114,6 +114,8 @@ export default {
     stopPendingPlaceholder: 'Next instruction…',
     stopPendingSend: 'Send & continue',
     stopPendingSent: 'Sent — Claude will continue',
+    stopPendingEnd: 'End wait',
+    stopPendingEnded: 'Wait ended',
     stopPendingHint: 'Only effective while the watch wait is open; after it ends the instruction is delivered on the next turn.',
   },
   history: {

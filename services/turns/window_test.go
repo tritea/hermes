@@ -204,3 +204,34 @@ func noticeIDOf(t *testing.T, h *harness) string {
 	t.Helper()
 	return h.noticeRow(t).ID
 }
+
+// TestWatchHoldEndedFromInbox 用户在收件箱点“结束”（ADR-0011）：总线事件
+// 唤醒挂起，回空回应让 Claude 停止本轮；提醒标等待已结束，待发通知取消。
+func TestWatchHoldEndedFromInbox(t *testing.T) {
+	h := start(t)
+	sess := registerSession(t, h, "sess-end")
+	done := h.stopAsync(h.stopInput(sess, nil))
+
+	require.Eventually(t, func() bool {
+		return h.sessionRow(t, sess.ID).FollowupUntil != nil
+	}, 2*time.Second, 5*time.Millisecond, "值守挂起必须先开启")
+	notice := h.noticeRow(t)
+	require.Nil(t, notice.HoldEndedAt)
+
+	h.Bus.Publish(h.UserID, realtime.Event{Type: realtime.EventStopHoldEnded, RefID: notice.ID})
+
+	select {
+	case res := <-done:
+		assert.Equal(t, model.HookResponseEmpty, res.Response.Kind)
+		assert.Equal(t, model.HookOutcomeHeld, res.Outcome)
+	case <-time.After(2 * time.Second):
+		t.Fatal("结束等待必须唤醒挂起")
+	}
+	row := h.sessionRow(t, sess.ID)
+	assert.Equal(t, model.ClaudeSessionStateIdle, row.State)
+	assert.Nil(t, row.FollowupUntil, "结束等待关窗")
+	assert.NotNil(t, h.noticeRow(t).HoldEndedAt, "提醒标等待已结束")
+	for _, r := range h.outboxRows(t) {
+		assert.Equal(t, model.OutboxStatusCancelled, r.Status, "结束等待取消待发通知")
+	}
+}
