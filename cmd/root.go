@@ -1,4 +1,4 @@
-// Package cmd 是 cobra 命令行：serve、migrate、admin。
+// Package cmd 是 cobra 命令行：serve、migrate、admin、reencrypt、vapid。
 // 三个子命令共用同一份配置装载逻辑。
 package cmd
 
@@ -30,7 +30,7 @@ func NewRootCmd() *cobra.Command {
 		SilenceErrors: true, // 错误由 Execute 统一打印，避免重复两行
 	}
 	root.PersistentFlags().StringVar(&configPath, "config", "", "配置文件路径（默认按 etc/config.yaml、/config/config.yaml、/data/config.yaml 顺序查找）")
-	root.AddCommand(newServeCmd(), newMigrateCmd(), newAdminCmd(), newReencryptCmd())
+	root.AddCommand(newServeCmd(), newMigrateCmd(), newAdminCmd(), newReencryptCmd(), newVapidCmd())
 	return root
 }
 

@@ -16,7 +16,7 @@
 | `auth.jwt_secret` | ≥ 32 字节随机 | 能伪造任意用户的 Access Token；轮换后所有登录需要重新登录 |
 | `crypto.master_keys` + `crypto.active_key` | 每把 ≥ 32 字节 base64，激活编号指向其中一把 | 能解密全部请求正文与提醒正文；轮换是**加新钥并切换激活**（旧数据读时解密），旧钥删除前必须先重加密（`hermes reencrypt`） |
 | `mail.smtp.*` | SMTP 账号与口令 | 只能借域名发信；换口令即轮换 |
-| `webpush.vapid_*` | 可选；公钥 + 私钥成对 | 私钥泄漏可给该域名发推送；换一对后浏览器订阅要重新登记 |
+| `webpush.vapid_*` | 可选；公钥 + 私钥成对，用 `hermes vapid gen` 生成 | 私钥泄漏可给该域名发推送；换一对后浏览器订阅要重新登记 |
 
 启动即校验：缺密钥、长度不足、`public_url` 不是 HTTPS 绝对地址都会退出（system-design 第 5 节）。不要把密钥放进环境变量文件后提交；轮换过的密钥按泄漏处理。
 

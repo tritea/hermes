@@ -208,7 +208,7 @@ hooks:                            # 默认值与上限，见 system-design 第 6
   max_holds_global: 2000
   max_body_bytes: 262144          # hook 请求体上限 256 KiB
 webpush:                          # 可选；不配则 GET /push/vapid-key 返回 404
-  vapid_public_key: "REPLACE_base64url"    # webpush.GenerateVAPIDKeys() 生成，见 4.14
+  vapid_public_key: "REPLACE_base64url"    # hermes vapid gen 生成
   vapid_private_key: "REPLACE_base64url"
   vapid_subject: "mailto:admin@example.com"
 log:
