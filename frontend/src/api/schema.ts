@@ -325,6 +325,11 @@ export const sessionSummarySchema = z.object({
   display_name: z.string(),
   short_key: z.string().default(''),
   sub_agent: z.boolean().default(false),
+  // 待处理请求计数（票 06，spec 4.4）：该会话仍处 pending 的请求行数，
+  // 列表用它显示“N 条待处理”、只在大于 0 时显示。default 在内层：旧服务端
+  // 缺键时解析结果仍是 0（不是 undefined），解析不失败；外层 optional 只
+  // 放宽静态类型，存量手写 fixture 才能省略这个键。
+  pending_requests: z.number().default(0).optional(),
 })
 
 // 会话详情：列表条目加排队指令数与首见/结束时间点（api.md 第 8 节）。

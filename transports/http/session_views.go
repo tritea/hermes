@@ -32,7 +32,7 @@ type sessionViewHandlers struct {
 // list 处理 GET /sessions?state=&page&limit（api.md 第 8 节）。
 //
 //	@Summary		会话列表
-//	@Description	分页返回当前用户的会话（api.md 第 8 节）：状态、来源 Token、项目目录与最近活动，最近活动的在前。
+//	@Description	分页返回当前用户的会话（api.md 第 8 节）：状态、来源 Token、项目目录与最近活动，最近活动的在前。state 与 pending_requests（票 06）是读视图层的值：有 pending 请求就是 waiting；ended_at 非空就是 ended；存的是 waiting 但已无 pending 就是 running；其余照存值。校正只影响回应，不改库、不发 session.updated。
 //	@Tags			会话
 //	@Produce		json
 //	@Security		BearerAuth
@@ -69,7 +69,7 @@ func (h *sessionViewHandlers) list(c *gin.Context) {
 // detail 处理 GET /sessions/{id}（api.md 第 8 节）：会话摘要加排队指令数。
 //
 //	@Summary		会话详情
-//	@Description	返回当前用户的一条会话：摘要与排队中的指令数（api.md 第 8 节）。未知或不属于当前用户按 404（api.md 第 2 节）。
+//	@Description	返回当前用户的一条会话：摘要与排队中的指令数（api.md 第 8 节）。state 与 pending_requests 的读视图校正与列表一致（票 06）。未知或不属于当前用户按 404（api.md 第 2 节）。
 //	@Tags			会话
 //	@Produce		json
 //	@Security		BearerAuth
@@ -135,23 +135,28 @@ func (h *sessionViewHandlers) events(c *gin.Context) {
 // Token、项目目录与最近活动。title 只在用户自定义了会话标题时非空。
 // 短标识三元组（票 02）由 model.SessionRefOf 派生：display_name 标题优先、
 // short_key 取标识末 4 位、sub_agent 标记子代理行；属主语义不变——行
-// 已经过属主条件，派生是纯函数。
+// 已经过属主条件，派生是纯函数。state 与 pending_requests（票 06）由
+// services/sessions 在读时补齐：state 是校正后的值（有 pending 就是
+// waiting、ended_at 非空就是 ended、存值 waiting 且无 pending 就是
+// running、其余照存值），pending_requests 只数 status=pending 的请求行，
+// 没有就是 0；校正只影响回应，不改库、不发 session.updated。
 func sessionView(v *model.ClaudeSessionView) gin.H {
 	sess := &v.ClaudeSession
 	ref := model.SessionRefOf(*sess)
 	return gin.H{
-		"id":            sess.ID,
-		"state":         sess.State,
-		"token_name":    v.TokenName,
-		"title":         sess.Title,
-		"project_name":  sess.ProjectName,
-		"cwd":           sess.CWD,
-		"model":         sess.Model,
-		"last_event_at": timeStrOf(sess.LastEventAt),
-		"created_at":    sess.CreatedAt.UTC().Format(time.RFC3339),
-		"display_name":  ref.DisplayName,
-		"short_key":     ref.ShortKey,
-		"sub_agent":     ref.SubAgent,
+		"id":               sess.ID,
+		"state":            sess.State,
+		"token_name":       v.TokenName,
+		"title":            sess.Title,
+		"project_name":     sess.ProjectName,
+		"cwd":              sess.CWD,
+		"model":            sess.Model,
+		"last_event_at":    timeStrOf(sess.LastEventAt),
+		"created_at":       sess.CreatedAt.UTC().Format(time.RFC3339),
+		"display_name":     ref.DisplayName,
+		"short_key":        ref.ShortKey,
+		"sub_agent":        ref.SubAgent,
+		"pending_requests": v.PendingRequests,
 	}
 }
 

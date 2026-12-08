@@ -9,6 +9,29 @@ export function formatDate(iso: string): string {
   return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`
 }
 
+// RelativeTime 是相对时间的取值：单位键给 i18n 拼文案（time.justNow /
+// time.minutesAgo / time.hoursAgo，后两个带 {n} 参数），absolute 直接给
+// formatDate 的绝对文本——函数不碰文案，双语由 i18n 层负责（票 06）。
+export type RelativeTime =
+  | { unit: 'justNow' }
+  | { unit: 'minutes'; count: number }
+  | { unit: 'hours'; count: number }
+  | { unit: 'absolute'; text: string }
+
+// formatRelative 把时间点折算成相对时间的取值（票 06，spec 4.4）：
+// 1 分钟内算“刚刚”，24 小时内给分钟/小时数（向下取整），更早或解析失败
+// 回退绝对时间（formatDate，解析失败时它原样返回 iso）。now 由调用方
+// 传入：组件用当前时刻，测试用固定基准，用例不看真实时钟。
+export function formatRelative(iso: string, now: Date): RelativeTime {
+  const at = new Date(iso)
+  if (Number.isNaN(at.getTime())) return { unit: 'absolute', text: iso }
+  const elapsed = Math.floor((now.getTime() - at.getTime()) / 1000)
+  if (elapsed < 60) return { unit: 'justNow' }
+  if (elapsed < 3600) return { unit: 'minutes', count: Math.floor(elapsed / 60) }
+  if (elapsed < 24 * 3600) return { unit: 'hours', count: Math.floor(elapsed / 3600) }
+  return { unit: 'absolute', text: formatDate(iso) }
+}
+
 // formatClock 把秒数拼成 M:SS（不足 1 小时）或 H:MM:SS；不为负。
 export function formatClock(totalSeconds: number): string {
   const seconds = Math.max(0, Math.floor(totalSeconds))

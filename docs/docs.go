@@ -2049,7 +2049,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "分页返回当前用户的会话（api.md 第 8 节）：状态、来源 Token、项目目录与最近活动，最近活动的在前。",
+                "description": "分页返回当前用户的会话（api.md 第 8 节）：状态、来源 Token、项目目录与最近活动，最近活动的在前。state 与 pending_requests（票 06）是读视图层的值：有 pending 请求就是 waiting；ended_at 非空就是 ended；存的是 waiting 但已无 pending 就是 running；其余照存值。校正只影响回应，不改库、不发 session.updated。",
                 "produces": [
                     "application/json"
                 ],
@@ -2106,7 +2106,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "返回当前用户的一条会话：摘要与排队中的指令数（api.md 第 8 节）。未知或不属于当前用户按 404（api.md 第 2 节）。",
+                "description": "返回当前用户的一条会话：摘要与排队中的指令数（api.md 第 8 节）。state 与 pending_requests 的读视图校正与列表一致（票 06）。未知或不属于当前用户按 404（api.md 第 2 节）。",
                 "produces": [
                     "application/json"
                 ],
@@ -3795,6 +3795,10 @@ const docTemplate = `{
                 "model": {
                     "type": "string"
                 },
+                "pending_requests": {
+                    "description": "PendingRequests 是该会话仍处 pending 的请求行数（票 06）：不含\n终态、不含他人、不含值守等待中的提醒，没有就是 0。",
+                    "type": "integer"
+                },
                 "project_name": {
                     "type": "string"
                 },
@@ -3805,6 +3809,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "state": {
+                    "description": "State 是校正后的状态（票 06，spec 4.4）：读视图层按 pending 计数与\nended_at 重算，库里状态机不变。",
                     "type": "string",
                     "enum": [
                         "running",
@@ -3905,6 +3910,10 @@ const docTemplate = `{
                 "model": {
                     "type": "string"
                 },
+                "pending_requests": {
+                    "description": "PendingRequests 是该会话仍处 pending 的请求行数（票 06）：不含\n终态、不含他人、不含值守等待中的提醒，没有就是 0。",
+                    "type": "integer"
+                },
                 "project_name": {
                     "type": "string"
                 },
@@ -3912,6 +3921,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "state": {
+                    "description": "State 是校正后的状态（票 06，spec 4.4）：读视图层按 pending 计数与\nended_at 重算，库里状态机不变。",
                     "type": "string",
                     "enum": [
                         "running",

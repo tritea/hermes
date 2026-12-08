@@ -225,6 +225,8 @@ CSV 导出：列固定为 `id, created_at, kind, tool_name, summary, status, dec
 
 会话条目（列表与详情同形）带短标识三元组（票 02，spec 4.1）：`display_name` 是展示名——标题优先（用户在 Claude Code 里 `/rename` 过才有），没有标题回退项目名；`short_key` 是会话标识的末 4 位（主会话取 `session_key`、子代理行取 `agent_id`，转小写，不足 4 位取全长）；`sub_agent` 标记子代理行（子代理是独立的会话行）。短标识只给人对照，分组与跳转一律用会话行 ID。
 
+条目与详情另带 `pending_requests`（票 06，spec 4.4）：该会话、该属主仍处 `pending` 的请求行数——不含终态、不含他人、不含值守等待中的提醒（那是“可以继续”，不是“必须处理”），没有就是 0。`state` 是读视图层校正后的值：有 pending 请求就是 `waiting`；`ended_at` 非空就是 `ended`；存的是 `waiting` 但已无 pending 就是 `running`；其余照存值。校正只影响回应，不改库里的状态机，也不发 `session.updated`。`state` 查询参数仍按存值过滤。
+
 ## 9. 事件流
 
 | 方法与路径 | 请求 | 回应 |

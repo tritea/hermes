@@ -30,6 +30,15 @@ type InstructionCounter interface {
 	CountQueuedBySession(ctx context.Context, userID, sessionID string, now time.Time) (int64, error)
 }
 
+// PendingRequestCounter 是待处理请求的计数能力，由 repository/pendingrequest
+// 实现（票 06，spec 4.4）：一条 GROUP BY 查询数出属主各会话仍处 pending 的
+// 请求行数。列表页按页的会话 ID 批量计数（一次 IN 查询，不逐会话 N+1），
+// 详情复用同一方法、只传一个 ID。计数只认 pending：终态不算，别人的请求
+// 不串数（user_id 条件，ADR-0006），值守等待中的提醒不在请求表里、天然不计。
+type PendingRequestCounter interface {
+	CountPendingBySessions(ctx context.Context, userID string, sessionIDs []string) (map[string]int64, error)
+}
+
 // EventReader 是入口记录的读取能力，由 repository/hookevent.Store 实现：
 // 事件时间线读 hook_events（只含元数据，不含载荷内容）。
 type EventReader interface {
@@ -37,11 +46,14 @@ type EventReader interface {
 }
 
 // Config 是构造参数，全部必填（Log 允许为 nil，用 slog.Default()）。
+// Pending 允许为 nil：只有不装配计数仓储的单元测试会缺省，此时跳过
+// 计数与状态校正，视图原样返回；生产装配恒有（internal/app）。
 type Config struct {
 	Clock        clock.Clock
 	Sessions     SessionStore
 	Instructions InstructionCounter
 	Events       EventReader
+	Pending      PendingRequestCounter
 }
 
 // Service 是会话视图域服务。
@@ -50,6 +62,7 @@ type Service struct {
 	sessions     SessionStore
 	instructions InstructionCounter
 	events       EventReader
+	pending      PendingRequestCounter
 }
 
 // New 按配置构造服务。
@@ -59,6 +72,7 @@ func New(cfg Config) *Service {
 		sessions:     cfg.Sessions,
 		instructions: cfg.Instructions,
 		events:       cfg.Events,
+		pending:      cfg.Pending,
 	}
 }
 
@@ -70,7 +84,8 @@ type ListInput struct {
 }
 
 // List 分页返回属主的会话视图（api.md 第 8 节 GET /sessions）：
-// state 过滤取会话状态封闭词汇。
+// state 过滤取会话状态封闭词汇。条目另带 pending_requests 计数，state
+// 按读视图校正（票 06，spec 4.4）——只影响回应，不写库、不发事件。
 func (s *Service) List(ctx context.Context, userID string, in ListInput) ([]model.ClaudeSessionView, int64, error) {
 	if in.State != "" && !model.IsValidClaudeSessionState(in.State) {
 		return nil, 0, services.ValidationError([]model.FieldIssue{{Field: "state", Rule: "oneof"}})
@@ -81,11 +96,20 @@ func (s *Service) List(ctx context.Context, userID string, in ListInput) ([]mode
 	if in.Limit < 1 || in.Limit > 100 {
 		in.Limit = 20
 	}
-	return s.sessions.ListClaudeSessionViewsByUser(ctx, userID, in.State, in.Page, in.Limit)
+	views, total, err := s.sessions.ListClaudeSessionViewsByUser(ctx, userID, in.State, in.Page, in.Limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	corrected, err := s.correctViews(ctx, userID, views)
+	if err != nil {
+		return nil, 0, err
+	}
+	return corrected, total, nil
 }
 
 // Get 取属主的一条会话视图与排队指令数（api.md 第 8 节 GET /sessions/{id}）：
-// 未知或不属于该用户一律 404（api.md 第 2 节，不泄露是否存在）。
+// 未知或不属于该用户一律 404（api.md 第 2 节，不泄露是否存在）。条目另带
+// pending_requests 计数，state 按读视图校正（与 List 同一规则，票 06）。
 func (s *Service) Get(ctx context.Context, userID, sessionID string) (*model.ClaudeSessionView, int64, error) {
 	view, err := s.sessions.GetClaudeSessionViewByID(ctx, userID, sessionID)
 	if err != nil {
@@ -98,7 +122,43 @@ func (s *Service) Get(ctx context.Context, userID, sessionID string) (*model.Cla
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to count queued instructions: %w", err)
 	}
-	return view, queued, nil
+	// 经 correctViews 拷贝后返回：不回写仓储给的原视图（不可变更新，
+	// 也防调用方经由返回值改到别处持有的行值）。
+	corrected, err := s.correctViews(ctx, userID, []model.ClaudeSessionView{*view})
+	if err != nil {
+		return nil, 0, err
+	}
+	return &corrected[0], queued, nil
+}
+
+// correctViews 给视图补 pending_requests 计数并按读视图校正 state
+// （票 06，spec 4.4）。有 pending 就是 waiting；ended_at 非空就是 ended；
+// 存的是 waiting 但已无 pending 就是 running；其余照存值（规则见
+// EffectiveSessionState）。只改拷贝出的视图，不写库、不发事件。
+// Pending 计数仓储缺省（nil）时跳过：没有计数就没有校正依据，视图原样
+// 返回——生产装配恒有该依赖，缺省只出现在单元测试的记录型仓储里。
+func (s *Service) correctViews(ctx context.Context, userID string, views []model.ClaudeSessionView) ([]model.ClaudeSessionView, error) {
+	if s.pending == nil || len(views) == 0 {
+		return views, nil
+	}
+	ids := make([]string, 0, len(views))
+	for i := range views {
+		ids = append(ids, views[i].ClaudeSession.ID)
+	}
+	counts, err := s.pending.CountPendingBySessions(ctx, userID, ids)
+	if err != nil {
+		// 计数失败让接口失败，不静默成 0（票 06）：0 会把“在等”伪装成
+		// “没事”，比 5xx 更误导。
+		return nil, fmt.Errorf("failed to count pending requests: %w", err)
+	}
+	out := make([]model.ClaudeSessionView, len(views))
+	for i := range views {
+		v := views[i] // 值拷贝：不改仓储返回的切片元素
+		v.PendingRequests = counts[v.ClaudeSession.ID]
+		v.ClaudeSession.State = EffectiveSessionState(v.ClaudeSession.State, v.ClaudeSession.EndedAt, v.PendingRequests)
+		out[i] = v
+	}
+	return out, nil
 }
 
 // EventsInput 是事件时间线的查询参数。

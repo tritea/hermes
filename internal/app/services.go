@@ -287,12 +287,15 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Tx:       tx,
 		Log:      deps.Log,
 	})
-	// 会话视图（票 14）：列表、详情与事件时间线（只含元数据）。
+	// 会话视图（票 14）：列表、详情与事件时间线（只含元数据）。票 06 起
+	// 另挂 pending 计数仓储：列表与详情的 pending_requests 与读视图状态
+	// 校正的依据（只读查询，repository/pendingrequest）。
 	sessionsSvc := servicessessions.New(servicessessions.Config{
 		Clock:        deps.Clock,
 		Sessions:     sessionrepo.NewStore(db),
 		Instructions: instructionStore,
 		Events:       hookeventrepo.NewStore(db),
+		Pending:      pendingrequestrepo.NewStore(db),
 	})
 	// 首次初始化（票 01）：管理员不存在时提供一次性初始化码、状态查询
 	// 与提交接口。用户创建复用 account，登录发行复用 auth。

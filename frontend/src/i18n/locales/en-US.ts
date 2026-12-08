@@ -16,6 +16,13 @@ export default {
     loadFailed: 'Failed to load',
     retry: 'Retry',
   },
+  time: {
+    // Relative-time copy (ticket 06): formatRelative supplies the unit key
+    // and the number; both languages are assembled here.
+    justNow: 'just now',
+    minutesAgo: '{n} min ago',
+    hoursAgo: '{n} h ago',
+  },
   nav: {
     inbox: 'Inbox',
     history: 'History',
@@ -279,6 +286,7 @@ export default {
     stateWaiting: 'Waiting',
     stateIdle: 'Idle',
     stateEnded: 'Ended',
+    pendingCount: '{n} pending',
     empty: 'No sessions yet',
     detailTitle: 'Session',
     instructions: 'Instruction queue',

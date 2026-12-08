@@ -409,19 +409,26 @@ type AdminAuditPageDoc struct {
 // SessionViewDoc 是会话列表条目（api.md 第 8 节）。display_name /
 // short_key / sub_agent 是会话短标识三元组（票 02）：display_name 标题
 // 优先（没有标题用项目名），short_key 取标识末 4 位，sub_agent 标记
-// 子代理行。
+// 子代理行。state 是读视图校正后的值（票 06）：有 pending 请求就是
+// waiting；ended_at 非空就是 ended；存的是 waiting 但已无 pending 就是
+// running；其余照存值——校正只影响回应，不改库、不发 session.updated。
 type SessionViewDoc struct {
-	ID          string     `json:"id"`
-	State       string     `json:"state" example:"running" enums:"running,waiting,idle,ended"`
-	TokenName   string     `json:"token_name"`
-	ProjectName string     `json:"project_name"`
-	CWD         string     `json:"cwd"`
-	Model       string     `json:"model"`
-	LastEventAt *time.Time `json:"last_event_at"`
-	CreatedAt   time.Time  `json:"created_at"`
-	DisplayName string     `json:"display_name"`
-	ShortKey    string     `json:"short_key"`
-	SubAgent    bool       `json:"sub_agent"`
+	ID string `json:"id"`
+	// State 是校正后的状态（票 06，spec 4.4）：读视图层按 pending 计数与
+	// ended_at 重算，库里状态机不变。
+	State string `json:"state" example:"running" enums:"running,waiting,idle,ended"`
+	// PendingRequests 是该会话仍处 pending 的请求行数（票 06）：不含
+	// 终态、不含他人、不含值守等待中的提醒，没有就是 0。
+	PendingRequests int64      `json:"pending_requests"`
+	TokenName       string     `json:"token_name"`
+	ProjectName     string     `json:"project_name"`
+	CWD             string     `json:"cwd"`
+	Model           string     `json:"model"`
+	LastEventAt     *time.Time `json:"last_event_at"`
+	CreatedAt       time.Time  `json:"created_at"`
+	DisplayName     string     `json:"display_name"`
+	ShortKey        string     `json:"short_key"`
+	SubAgent        bool       `json:"sub_agent"`
 }
 
 // SessionsPageDoc 是会话列表的回应壳（分页 meta 见包络）。
@@ -429,7 +436,8 @@ type SessionsPageDoc struct {
 	Items []SessionViewDoc `json:"items"`
 }
 
-// SessionDetailDoc 是会话详情：列表条目加排队指令数。
+// SessionDetailDoc 是会话详情：列表条目加排队指令数。state 与
+// pending_requests 的读视图校正与列表一致（票 06）。
 type SessionDetailDoc struct {
 	SessionViewDoc
 	QueuedInstructions int64      `json:"queued_instructions"`

@@ -119,6 +119,8 @@ queued ──▶ delivered   被某次事件带走
 | `waiting` | 有 `pending` 的请求 |
 | `idle` | 一轮工作结束，且不在追问窗口内 |
 | `ended` | 收到会话结束事件，或超过 30 天不活跃 |
+
+会话列表与详情的 `state` 在读视图层按事实校正（票 06）：有 pending 请求就是 `waiting`、`ended_at` 非空就是 `ended`、存值 `waiting` 且已无 pending 就是 `running`，其余照存值——校正只影响回应，不改库里的状态机，也不发事件（决策热路径不回写状态、SessionEnd 只记时间点，读端点按同一份事实给出可信状态）。
 ### 2.4 用户状态
 `pending` 在验证码验证通过后变为 `active`。管理员可以在 `active` 与 `disabled` 之间切换。被停用的用户不能登录，其 API Token 立即失效。停用用户时，该用户正在挂起的调用立即回空回应，对应的请求转入 `abandoned`。
 ## 3. 核心流程

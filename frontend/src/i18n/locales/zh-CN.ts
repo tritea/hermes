@@ -16,6 +16,12 @@ export default {
     loadFailed: '加载失败',
     retry: '重试',
   },
+  time: {
+    // 相对时间的文案（票 06）：formatRelative 只给单位键与数字，双语在这里拼。
+    justNow: '刚刚',
+    minutesAgo: '{n} 分钟前',
+    hoursAgo: '{n} 小时前',
+  },
   nav: {
     inbox: '收件箱',
     history: '历史',
@@ -279,6 +285,7 @@ export default {
     stateWaiting: '等待决策',
     stateIdle: '空闲',
     stateEnded: '已结束',
+    pendingCount: '{n} 条待处理',
     empty: '还没有会话',
     detailTitle: '会话详情',
     instructions: '指令队列',

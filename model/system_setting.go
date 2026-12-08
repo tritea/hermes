@@ -112,9 +112,15 @@ type AdminStats struct {
 const AuditTargetSystemSetting = "system_setting"
 
 // ClaudeSessionView 是会话列表与详情的视图载荷：会话行加上来源
-// Token 的名字（ticket 14，api.md 第 8 节）。由 repository 拼装。
+// Token 的名字（ticket 14，api.md 第 8 节）。由 repository 拼装；
+// 票 06 起由 services/sessions 在读时补 pending 计数与校正后的状态
+// （PendingRequests 与 ClaudeSession.State，读视图层校正，不改库）。
 type ClaudeSessionView struct {
 	ClaudeSession ClaudeSession
 
 	TokenName string // 上报 Token 的名字（经会话唯一键的 api_token_id 追溯）
+	// PendingRequests 是该会话仍处 pending 的请求行数（票 06）：该用户、
+	// 该会话、status=pending 的行数，不含终态；值守等待中的提醒不算。
+	// 读视图层补齐，库里没有对应列。
+	PendingRequests int64
 }
