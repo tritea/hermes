@@ -6,7 +6,7 @@
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching'
 import { NavigationRoute, registerRoute } from 'workbox-routing'
 import { clientsClaim } from 'workbox-core'
-import { parsePushPayload, planNotificationClick } from '@/push/payload'
+import { notificationTagOf, parsePushPayload, planNotificationClick } from '@/push/payload'
 import type { ClickableWindow } from '@/push/payload'
 
 declare let self: ServiceWorkerGlobalScope
@@ -30,7 +30,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      tag: 'hermes-push',
+      // tag 按 url 派生（票 07，spec 4.6）：不同条目堆叠、同条目覆盖。
+      tag: notificationTagOf(payload),
       data: { url: payload.url },
     }),
   )

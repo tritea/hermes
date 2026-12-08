@@ -22,10 +22,18 @@ export function parsePushPayload(raw: unknown): PushPayload | undefined {
 }
 
 // notificationTarget 决定点击通知的去处：载荷带了站内深链就用它
-//（请求详情 /requests/:id 或会话详情 /sessions/:id），否则回收件箱。
+//（请求详情 /requests/:id、提醒详情 /notices/:id 或会话详情
+// /sessions/:id），否则回收件箱。
 export function notificationTarget(data: unknown): string {
   const parsed = parsePushPayload(data)
   return parsed?.url ?? '/'
+}
+
+// notificationTagOf 派生通知的 tag（票 07，spec 4.6）：按载荷 url 派生后
+// 不同条目各占一条通知（固定 tag 会让后到的推送把先前的顶掉），同 url 的
+// 更新覆盖旧条。
+export function notificationTagOf(payload: { url: string }): string {
+  return `hermes-${payload.url}`
 }
 
 // ClickableWindow 是 Service Worker 里窗口客户端的最小能力：focus 必有，

@@ -315,23 +315,48 @@ func (s *Store) ListRequestViewsByUser(ctx context.Context, userID string, onlyP
 }
 
 // GetRequestNotificationMeta 取属主一条请求的通知源字段（状态、工具名、
-// 摘要与上报 Token 名）。请求行不解密；Token 经会话行追溯。任何一段
-// 缺失或不属于该用户一律 model.ErrNotFound。
+// 摘要、上报 Token 名与会话来源，票 07）。请求行不解密；Token 经会话行
+// 追溯；现有的 JOIN 已带会话行，多取 project_name / session_key /
+// agent_id，短标识经 SessionShortKeyOf 派生。任何一段缺失或不属于该用户
+// 一律 model.ErrNotFound。
 func (s *Store) GetRequestNotificationMeta(ctx context.Context, userID, requestID string) (*model.RequestNotificationMeta, error) {
-	var meta model.RequestNotificationMeta
+	// 平铺的扫描目标：多取的会话列不进 model（短标识由纯函数派生），
+	// RiskFlags 与直接扫进 meta 的序列化行为保持一致。
+	var row struct {
+		Status      string   `gorm:"column:status"`
+		ToolName    string   `gorm:"column:tool_name"`
+		Summary     string   `gorm:"column:summary"`
+		RiskFlags   []string `gorm:"column:risk_flags;serializer:json"`
+		TokenID     string   `gorm:"column:token_id"`
+		TokenName   string   `gorm:"column:token_name"`
+		ProjectName string   `gorm:"column:project_name"`
+		SessionKey  string   `gorm:"column:session_key"`
+		AgentID     string   `gorm:"column:agent_id"`
+	}
 	err := dbtx.From(ctx, s.db).
 		Table("requests").
 		Select("requests.status, requests.tool_name, requests.summary, requests.risk_flags, "+
-			"api_tokens.id AS token_id, api_tokens.name AS token_name").
+			"api_tokens.id AS token_id, api_tokens.name AS token_name, "+
+			"claude_sessions.project_name AS project_name, "+
+			"claude_sessions.session_key AS session_key, claude_sessions.agent_id AS agent_id").
 		Joins("JOIN claude_sessions ON claude_sessions.id = requests.claude_session_id").
 		Joins("JOIN api_tokens ON api_tokens.id = claude_sessions.api_token_id").
 		Where("requests.user_id = ? AND requests.id = ?", userID, requestID).
-		Take(&meta).Error
+		Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, fmt.Errorf("request %s 不存在: %w", requestID, model.ErrNotFound)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get request notification meta: %w", err)
 	}
-	return &meta, nil
+	return &model.RequestNotificationMeta{
+		Status:      row.Status,
+		ToolName:    row.ToolName,
+		Summary:     row.Summary,
+		TokenName:   row.TokenName,
+		ProjectName: row.ProjectName,
+		ShortKey:    model.SessionShortKeyOf(row.SessionKey, row.AgentID),
+		TokenID:     row.TokenID,
+		RiskFlags:   row.RiskFlags,
+	}, nil
 }

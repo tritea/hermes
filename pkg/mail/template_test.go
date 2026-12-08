@@ -69,6 +69,29 @@ func TestRenderRequestPending_SummaryOnly(t *testing.T) {
 	require.Contains(t, body, "https://hermes.test/requests/req-1")
 }
 
+// 来源行（票 07）：有项目与短标识时渲染“来源：项目 · 短标识”，缺项
+// 整行不渲染（来源行不出现“来源：”前缀）。
+func TestRenderRequestPending_SourceLine(t *testing.T) {
+	body, err := RenderRequestPending(RequestPendingData{
+		TokenName: "工作笔记本",
+		ToolName:  "Bash",
+		Summary:   "npm test -- --watch",
+		Source:    "hermes · a1b2",
+		Link:      "https://hermes.test/requests/req-1",
+	})
+	require.NoError(t, err)
+	require.Contains(t, body, "来源：hermes · a1b2")
+
+	missing, err := RenderRequestPending(RequestPendingData{
+		TokenName: "工作笔记本",
+		ToolName:  "Bash",
+		Summary:   "npm test -- --watch",
+		Link:      "https://hermes.test/requests/req-1",
+	})
+	require.NoError(t, err)
+	require.NotContains(t, missing, "来源：")
+}
+
 func TestRenderNoticeFinished_ContainsTitleAndLink(t *testing.T) {
 	body, err := RenderNoticeFinished(NoticeFinishedData{
 		Title: "hermes",
@@ -77,4 +100,24 @@ func TestRenderNoticeFinished_ContainsTitleAndLink(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, body, "hermes")
 	require.Contains(t, body, "https://hermes.test/")
+}
+
+// 来源行与提醒详情链接（票 07）：有项目与短标识时渲染来源行；缺项整行
+// 不渲染；链接原样出现在正文里。
+func TestRenderNoticeFinished_SourceLine(t *testing.T) {
+	body, err := RenderNoticeFinished(NoticeFinishedData{
+		Title:  "hermes",
+		Source: "hermes · a1b2",
+		Link:   "https://hermes.test/notices/n-1",
+	})
+	require.NoError(t, err)
+	require.Contains(t, body, "来源：hermes · a1b2")
+	require.Contains(t, body, "https://hermes.test/notices/n-1")
+
+	missing, err := RenderNoticeFinished(NoticeFinishedData{
+		Title: "hermes",
+		Link:  "https://hermes.test/notices/n-1",
+	})
+	require.NoError(t, err)
+	require.NotContains(t, missing, "来源：")
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"git.podcode.net/podcode/hermes/model"
@@ -149,7 +150,7 @@ func (s *Service) sendRow(ctx context.Context, row model.NotificationOutbox, met
 	case model.OutboxChannelEmail:
 		s.sendEmail(ctx, row, s.emailContentOf(row, meta), now, result)
 	case model.OutboxChannelPush:
-		s.sendPush(ctx, row, requestPushPayloadOf(meta.ToolName, meta.TokenName, row.RefID), now, result)
+		s.sendPush(ctx, row, requestPushPayloadOf(meta.ToolName, meta.TokenName, meta.ProjectName, meta.ShortKey, row.RefID), now, result)
 	default:
 		s.cancel(ctx, row, result, "unknown channel")
 	}
@@ -163,14 +164,14 @@ func (s *Service) sendNoticeRow(ctx context.Context, row model.NotificationOutbo
 		s.cancel(ctx, row, result, "notice gone")
 		return
 	case err != nil:
-		s.log.Warn("failed to read notice for dispatch", "outbox_id", row.ID, "err", err)
+		s.log.Warn("failed to read notice push meta", "outbox_id", row.ID, "err", err)
 		return
 	}
 	switch row.Channel {
 	case model.OutboxChannelEmail:
-		s.sendEmail(ctx, row, noticeEmailContentOf(noticeSubjectOf(meta.Kind), meta.Title, s.inboxLink()), now, result)
+		s.sendEmail(ctx, row, noticeEmailContentOf(noticeSubjectOf(meta.Kind), meta, row.RefID, s.publicURL), now, result)
 	case model.OutboxChannelPush:
-		s.sendPush(ctx, row, noticePushPayloadOf(meta.Title, meta.Kind, meta.SessionID), now, result)
+		s.sendPush(ctx, row, noticePushPayloadOf(meta, row.RefID), now, result)
 	default:
 		s.cancel(ctx, row, result, "unknown channel")
 	}
@@ -196,7 +197,8 @@ type emailContent struct {
 	Data    any
 }
 
-// emailContentOf 拼请求类邮件内容：摘要之外不带任何工具输入。
+// emailContentOf 拼请求类邮件内容：摘要之外不带任何工具输入；来源行
+// “项目 · 短标识”（票 07）缺项时整行不渲染（模板按空值省略）。
 func (s *Service) emailContentOf(row model.NotificationOutbox, meta *model.RequestNotificationMeta) emailContent {
 	return emailContent{
 		Subject: mail.SubjectRequestPending,
@@ -204,17 +206,23 @@ func (s *Service) emailContentOf(row model.NotificationOutbox, meta *model.Reque
 			TokenName: meta.TokenName,
 			ToolName:  meta.ToolName,
 			Summary:   meta.Summary,
+			Source:    sourceLineOf(meta.ProjectName, meta.ShortKey),
 			Link:      requestLink(s.publicURL, row.RefID),
 		},
 	}
 }
 
-// noticeEmailContentOf 拼提醒类邮件内容：按类型分派的主题（票 P2-02）
-// 加标题与收件箱链接。
-func noticeEmailContentOf(subject, title, inboxLink string) emailContent {
+// noticeEmailContentOf 拼提醒类邮件内容：按类型分派的主题（票 P2-02）、
+// 标题、来源行（票 07）与提醒详情链接（票 07：不再落收件箱根路径，
+// inboxLink 随之删除）。
+func noticeEmailContentOf(subject string, meta *model.NoticeNotificationMeta, noticeID, publicURL string) emailContent {
 	return emailContent{
 		Subject: subject,
-		Data:    mail.NoticeFinishedData{Title: title, Link: inboxLink},
+		Data: mail.NoticeFinishedData{
+			Title:  meta.Title,
+			Source: sourceLineOf(meta.ProjectName, meta.ShortKey),
+			Link:   noticeLink(publicURL, noticeID),
+		},
 	}
 }
 
@@ -223,9 +231,9 @@ func requestLink(publicURL, requestID string) string {
 	return trimSlash(publicURL) + "/requests/" + requestID
 }
 
-// inboxLink 是收件箱的链接。
-func (s *Service) inboxLink() string {
-	return trimSlash(s.publicURL) + "/"
+// noticeLink 是提醒详情的深链（票 07，前端路由 /notices/:id）。
+func noticeLink(publicURL, noticeID string) string {
+	return trimSlash(publicURL) + "/notices/" + noticeID
 }
 
 // trimSlash 去掉结尾的斜杠：public_url 配置带不带斜杠都能拼出合法链接。
@@ -265,33 +273,63 @@ func renderEmailBody(data any) (string, error) {
 	}
 }
 
-// pushPayload 是浏览器推送的载荷：只有标题、正文与深链（票 13 验收：
-// 推送只含标题、Token 名、工具名——请求类标题是工具名、正文是 Token 名，
-// 绝没有摘要与工具输入；提醒类标题是提醒标题）。
+// pushPayload 是浏览器推送的载荷：只有标题、正文与深链（票 07，spec 4.6：
+// 只含标题与来源元数据——请求类标题是工具名、正文是“接入 · 项目 · 短标识”；
+// 提醒类标题用类型文案、正文同格式；绝没有摘要、命令与最后一条回复）。
 type pushPayload struct {
 	Title string `json:"title"`
 	Body  string `json:"body"`
 	URL   string `json:"url"`
 }
 
-// requestPushPayloadOf 拼请求类推送载荷：标题是工具名，正文是 Token 名，
-// 深链是请求详情。
-func requestPushPayloadOf(toolName, tokenName, requestID string) pushPayload {
-	return pushPayload{Title: toolName, Body: tokenName, URL: "/requests/" + requestID}
+// requestPushPayloadOf 拼请求类推送载荷：标题是工具名，正文是来源三元组
+// “接入 · 项目 · 短标识”（票 07，spec 4.6 拍板 4），深链是请求详情。
+func requestPushPayloadOf(toolName, tokenName, projectName, shortKey, requestID string) pushPayload {
+	return pushPayload{Title: toolName, Body: joinNonEmptyOf(tokenName, projectName, shortKey), URL: "/requests/" + requestID}
 }
 
-// noticePushPayloadOf 拼提醒类推送载荷：标题是提醒标题；已知类型带上
-// 会话详情深链（票 P2-04），缺会话 ID 或未知类型回收件箱。
-func noticePushPayloadOf(title, kind, sessionID string) pushPayload {
-	url := "/"
+// noticePushPayloadOf 拼提醒类推送载荷：标题按类型取固定文案（票 07），
+// 正文是同一来源三元组，深链一律直达提醒详情 /notices/{id}——不再依赖
+// 会话行拼 /sessions/{id}（票 P2-04 的会话深链随之作废）。
+func noticePushPayloadOf(meta *model.NoticeNotificationMeta, noticeID string) pushPayload {
+	return pushPayload{
+		Title: noticePushTitleOf(meta.Kind, meta.Title),
+		Body:  joinNonEmptyOf(meta.TokenName, meta.ProjectName, meta.ShortKey),
+		URL:   "/notices/" + noticeID,
+	}
+}
+
+// noticePushTitleOf 按提醒类型取推送标题的固定文案（spec 4.6）：一轮
+// 工作结束、一轮工作异常结束、本机有确认在等（常量在 model）。未知类型
+// 退回提醒标题。
+func noticePushTitleOf(kind, fallback string) string {
 	switch kind {
-	case model.NoticeKindTurnFinished, model.NoticeKindTurnFailed,
-		model.NoticeKindPermissionPromptSeen:
-		if sessionID != "" {
-			url = "/sessions/" + sessionID
+	case model.NoticeKindTurnFinished:
+		return model.NoticeTitleFallback
+	case model.NoticeKindTurnFailed:
+		return model.NoticeTitleTurnFailed
+	case model.NoticeKindPermissionPromptSeen:
+		return model.NoticeTitlePermissionPromptSeen
+	}
+	return fallback
+}
+
+// joinNonEmptyOf 用“ · ”连接非空段：缺项省略段，分隔符不打头不打尾
+// （spec 4.6）。纯函数。
+func joinNonEmptyOf(parts ...string) string {
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if strings.TrimSpace(part) != "" {
+			kept = append(kept, part)
 		}
 	}
-	return pushPayload{Title: title, Body: "", URL: url}
+	return strings.Join(kept, " · ")
+}
+
+// sourceLineOf 拼邮件“来源”行的内容：“项目 · 短标识”（票 07）；都缺
+// 时返回空串，模板整行不渲染。
+func sourceLineOf(projectName, shortKey string) string {
+	return joinNonEmptyOf(projectName, shortKey)
 }
 
 // marshalPushPayload 编码推送载荷：字段是封闭的三键集合，

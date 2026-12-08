@@ -240,6 +240,7 @@ CSV 导出：列固定为 `id, created_at, kind, tool_name, summary, status, dec
 | `request.created` | 请求的摘要视图 |
 | `request.updated` | 请求的摘要视图，状态或剩余时间有变化 |
 | `notice.created` | 提醒的摘要视图 |
+| `notice.updated` | 提醒的摘要视图（与 `notice.created` 同形，不含正文）：标记已读成功或值守挂起结束（到点、指令续做、对端断开、用户点结束）各发一条，载荷带当前 `read_at` / `hold_ended_at` 与 `session` 块；重复标记（幂等未改行）不发（票 08，spec 4.7） |
 | `session.updated` | 会话的摘要视图 |
 | `instruction.updated` | 指令对象 |
 

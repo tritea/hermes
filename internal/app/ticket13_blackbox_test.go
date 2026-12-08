@@ -198,14 +198,16 @@ func TestTicket13_NoticeEmailAndPush(t *testing.T) {
 	assert.Contains(t, messages[0].Body, "hermes")
 	assert.Contains(t, messages[0].Body, "https://hermes.test/")
 
-	// 推送：载荷是封闭的三键集合（title、body、url）。
+	// 推送：载荷是封闭的三键集合（title、body、url）。票 07 起提醒推送
+	// 标题用类型文案、正文是“接入 · 项目 · 短标识”、深链进提醒详情。
 	calls := k.Push.Sent()
 	require.Len(t, calls, 1)
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal(calls[0].Payload, &payload))
 	require.Len(t, payload, 3)
-	assert.Equal(t, "hermes", payload["title"])
-	assert.Equal(t, "/sessions/"+notice.ClaudeSessionID, payload["url"], "提醒推送直达会话详情（票 P2-04）")
+	assert.Equal(t, "一轮工作结束", payload["title"])
+	assert.Contains(t, payload["body"], "hermes", "正文含项目名段")
+	assert.Equal(t, "/notices/"+notice.ID, payload["url"], "提醒推送直达提醒详情（票 07）")
 	assert.NotContains(t, string(calls[0].Payload), "第一轮完成", "推送不得携带提醒正文")
 
 	// 收尾：值守挂起走完，挂起的 Stop 回空回应。

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -140,13 +141,51 @@ func (s *Store) MarkNoticeHoldEnded(ctx context.Context, userID, noticeID string
 	return result.RowsAffected > 0, nil
 }
 
+// GetNoticeRow 取属主的一条提醒行（不解密正文）：已读与挂起结束的
+// notice.updated 事件载荷要读行拼摘要视图（票 08），正文不参与。
+// 查不到或不属于该用户一律 model.ErrNotFound。
+func (s *Store) GetNoticeRow(ctx context.Context, userID, noticeID string) (*model.Notice, error) {
+	return s.getNoticeRow(ctx, userID, noticeID)
+}
+
 // GetNoticeNotificationMeta 取属主一条提醒的通知源字段（标题与类型，
-// 邮件主题按类型分派，票 P2-02）。查不到或不属于该用户一律
-// model.ErrNotFound。
+// 邮件主题按类型分派，票 P2-02；票 07 起另带来源：接入名、项目名、
+// 短标识与子代理标记经 LEFT JOIN 会话行带出——会话行被到期清理时
+// ProjectName/ShortKey/SubAgent 留空，spec 4.6 的缺项省略交给分发器）。
+// 查不到或不属于该用户一律 model.ErrNotFound。
 func (s *Store) GetNoticeNotificationMeta(ctx context.Context, userID, noticeID string) (*model.NoticeNotificationMeta, error) {
-	row, err := s.getNoticeRow(ctx, userID, noticeID)
-	if err != nil {
-		return nil, err
+	var row struct {
+		Title       string `gorm:"column:title"`
+		Kind        string `gorm:"column:kind"`
+		SessionID   string `gorm:"column:claude_session_id"`
+		TokenName   string `gorm:"column:token_name"`
+		ProjectName string `gorm:"column:project_name"`
+		SessionKey  string `gorm:"column:session_key"`
+		AgentID     string `gorm:"column:agent_id"`
 	}
-	return &model.NoticeNotificationMeta{Title: row.Title, Kind: row.Kind, SessionID: row.ClaudeSessionID}, nil
+	err := dbtx.From(ctx, s.db).
+		Table("notices").
+		Select("notices.title, notices.kind, notices.claude_session_id, "+
+			"api_tokens.name AS token_name, "+
+			"claude_sessions.project_name AS project_name, "+
+			"claude_sessions.session_key AS session_key, claude_sessions.agent_id AS agent_id").
+		Joins("LEFT JOIN claude_sessions ON claude_sessions.id = notices.claude_session_id").
+		Joins("LEFT JOIN api_tokens ON api_tokens.id = claude_sessions.api_token_id").
+		Where("notices.user_id = ? AND notices.id = ?", userID, noticeID).
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("notice %s 不存在: %w", noticeID, model.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get notice notification meta: %w", err)
+	}
+	return &model.NoticeNotificationMeta{
+		Title:       row.Title,
+		Kind:        row.Kind,
+		SessionID:   row.SessionID,
+		TokenName:   row.TokenName,
+		ProjectName: row.ProjectName,
+		ShortKey:    model.SessionShortKeyOf(row.SessionKey, row.AgentID),
+		SubAgent:    strings.TrimSpace(row.AgentID) != "",
+	}, nil
 }

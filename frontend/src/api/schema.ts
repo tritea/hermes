@@ -43,6 +43,7 @@ export const StreamEventType = {
   RequestCreated: 'request.created',
   RequestUpdated: 'request.updated',
   NoticeCreated: 'notice.created',
+  NoticeUpdated: 'notice.updated',
   SessionUpdated: 'session.updated',
   InstructionUpdated: 'instruction.updated',
 } as const
@@ -417,6 +418,7 @@ export type NoticeSession = z.infer<typeof noticeSessionSchema>
 // 载荷形态由票 11/13 落地，这里按“提醒的摘要视图”宽松收：能拿到标题就
 // 展示标题，其余字段存在才渲染。TODO(11/13)：形态定稿后收紧此 schema。
 // session 块可选（票 03）：旧载荷没有该键时容忍，按 undefined 收。
+// read_at 可选（票 08）：notice.created 不带该键，notice.updated 按需带。
 export const noticePayloadSchema = z.object({
   id: z.string().optional(),
   kind: z.string().optional(),
@@ -424,6 +426,7 @@ export const noticePayloadSchema = z.object({
   body: z.string().optional(),
   session_id: z.string().optional(),
   session: noticeSessionSchema.optional(),
+  read_at: z.string().nullable().optional(),
   // 值守挂起因超时结束时非空（ADR-0007、票 02）；旧载荷缺键按空收。
   hold_ended_at: z.string().nullable().optional(),
   created_at: z.string().optional(),

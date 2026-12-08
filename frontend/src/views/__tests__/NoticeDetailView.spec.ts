@@ -4,16 +4,19 @@
 // 并入票 05）：不再调 getClaudeSession，直接用条目自带的 session 块
 // （display_name/short_key）；块缺失或 exists=false 降级为“会话已清理”
 // 且不可点击。
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import type { VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import NoticeDetailView from '@/views/NoticeDetailView.vue'
 import { isHoldActive } from '@/notices/hold'
 import { mountWithApp } from '@/test-utils/mount'
+import { StreamEventType } from '@/api/schema'
 import type { NoticeItem, NoticeSession, SessionDetail } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
 import { ApiError } from '@/api/client'
 import { formatDate } from '@/utils/format'
+import { useNoticesStore } from '@/stores/notices'
 
 vi.mock('@/api/endpoints', () => ({
   getNotice: vi.fn(),
@@ -249,5 +252,44 @@ describe('NoticeDetailView 会话行降级（票 01 收尾：块缺失 / exists=
     expect(row.text()).toBe('会话已清理')
     await row.trigger('click')
     expect(pushMock).not.toHaveBeenCalled()
+  })
+})
+
+// —— 票 08（spec 4.7）：详情页去掉 5 秒补拉，随本条 id 的 notice.updated
+// 事件刷新挂起状态。 ——
+describe('NoticeDetailView 事件驱动（票 08）：轮询删除', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('挂起中不再设置 5 秒补拉定时器', async () => {
+    vi.useFakeTimers()
+    const setSpy = vi.spyOn(window, 'setInterval')
+    const wrapper = mountNotice()
+    for (let i = 0; i < 6; i++) await nextTick()
+    await vi.runAllTimersAsync()
+
+    const polled = setSpy.mock.calls.filter(([, delay]) => delay === 5000)
+    expect(polled, '详情页不得再设 5 秒补拉（notice.updated 事件取代）').toEqual([])
+    wrapper.unmount()
+  })
+
+  it('notice.updated 事件（本条 id）刷新挂起状态：动作区收起、显示等待已结束', async () => {
+    const wrapper = mountNotice()
+    await flush()
+    expect(wrapper.find('[data-testid="notice-hold-actions"]').exists()).toBe(true)
+
+    const notices = useNoticesStore()
+    notices.applyEvent({
+      seq: 3,
+      type: StreamEventType.NoticeUpdated,
+      ref_id: 'n-1',
+      payload: { hold_ended_at: new Date().toISOString() },
+      created_at: '2026-01-02T00:00:00Z',
+    })
+    await flush()
+    expect(wrapper.find('[data-testid="notice-hold-actions"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="notice-hold-ended"]').text()).toBe('等待已结束')
   })
 })

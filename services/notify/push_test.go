@@ -63,9 +63,18 @@ func TestDispatch_PushPayloadSummaryFree(t *testing.T) {
 	}
 }
 
+// TestDispatch_PushNoticePayload 提醒类推送的新契约（票 07，spec 4.6
+// 拍板 4：正文统一“接入 · 项目 · 短标识”，保留接入名）：标题用类型
+// 文案（不再是项目名），正文是三段式来源，深链一律直达提醒详情
+// /notices/{id}（不再依赖会话行拼 /sessions/{id}）。旧契约（title=hermes、
+// url=/sessions/{id}）随本票作废，本用例随之改写。
 func TestDispatch_PushNoticePayload(t *testing.T) {
 	h := newHarness(t)
 	pushOnly(h)
+	h.ntcs.byID[testNotice] = &model.NoticeNotificationMeta{
+		Title: "hermes", Kind: model.NoticeKindTurnFinished, SessionID: testSession,
+		TokenName: "工作笔记本", ProjectName: "hermes", ShortKey: "a1b2",
+	}
 	h.clk.Advance(1 * time.Second)
 	if err := h.svc.EnqueueNoticeNotification(context.Background(), testUser, testNotice); err != nil {
 		t.Fatalf("入队失败: %v", err)
@@ -81,8 +90,17 @@ func TestDispatch_PushNoticePayload(t *testing.T) {
 	if err := json.Unmarshal(h.push.sent[len(h.push.sent)-1].payload, &payload); err != nil {
 		t.Fatalf("载荷不是合法 JSON: %v", err)
 	}
-	if payload["title"] != "hermes" || payload["url"] != "/sessions/"+testSession {
-		t.Fatalf("提醒推送载荷不对: %v", payload)
+	if len(payload) != 3 || payload["title"] == nil || payload["body"] == nil || payload["url"] == nil {
+		t.Fatalf("载荷键不是封闭的三键集合: %v", payload)
+	}
+	if payload["title"] != model.NoticeTitleFallback {
+		t.Fatalf("标题应是类型文案 %q（不是提醒标题 %q）: %v", model.NoticeTitleFallback, "hermes", payload["title"])
+	}
+	if payload["body"] != "工作笔记本 · hermes · a1b2" {
+		t.Fatalf("正文应是“接入 · 项目 · 短标识”: %v", payload["body"])
+	}
+	if payload["url"] != "/notices/"+testNotice {
+		t.Fatalf("深链应直达提醒详情: %v", payload["url"])
 	}
 }
 

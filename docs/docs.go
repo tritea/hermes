@@ -4171,6 +4171,7 @@ const docTemplate = `{
                         "request.created",
                         "request.updated",
                         "notice.created",
+                        "notice.updated",
                         "session.updated",
                         "instruction.updated"
                     ],

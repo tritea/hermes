@@ -2,10 +2,10 @@
 // 提醒详情（票 01，会话行随票 05 收尾）：按类型分派的标题与图标、会话
 // 行、时间、“等待中 / 等待已结束”标签与正文全文；值守等待中的
 // turn_finished 给出与收件箱卡片相同的“发送并继续 / 结束等待”。打开时
-// 未读才标已读；等待期间每 5 秒补拉一次（票 08 落地后改事件驱动），
-// 窗口结束或离开页面即停。会话行直接用条目自带的 session 块（票 03）
-// 渲染，不再调会话接口。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+// 未读才标已读。挂起状态随 notice.updated 事件刷新（票 08，spec 4.7）：
+// 本条 id 的更新补丁到 store 后原地合并，不再 5 秒轮询补拉。会话行直接
+// 用条目自带的 session 块（票 03）渲染，不再调会话接口。
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast, showSuccessToast } from 'vant'
@@ -30,9 +30,8 @@ const missing = ref(false)
 const loadFailed = ref(false)
 const reply = ref('')
 const acting = ref(false)
-// markedRead 防重复：打开未读提醒只标一次已读，轮询重拉不再触发。
+// markedRead 防重复：打开未读提醒只标一次已读。
 const markedRead = ref(false)
-let pollTimer: number | undefined
 
 // holdActive 与收件箱待处理卡片同一判定（notices/hold.ts）。
 const holdActive = computed(() => {
@@ -65,7 +64,20 @@ onMounted(() => {
   load().catch(() => undefined)
 })
 
-onBeforeUnmount(stopPolling)
+// 本条 id 的 notice.updated 补丁（票 08，spec 4.7）：store 的 applyEvent
+// 记下每条提醒的更新（条目不必在列表里，推送深链直进也能收到），这里
+// 原地合并进当前条目——挂起结束或已读状态变化立即反映，不再轮询补拉。
+const updatedPatch = computed(() => notices.updates[noticeID.value])
+watch(updatedPatch, (patch) => {
+  const row = notice.value
+  if (row === null || patch === undefined) return
+  notice.value = {
+    ...row,
+    read_at: patch.readAt !== undefined ? patch.readAt : row.read_at,
+    hold_ended_at: patch.holdEndedAt !== undefined ? patch.holdEndedAt : row.hold_ended_at,
+    session: patch.session !== undefined ? patch.session : row.session,
+  }
+})
 
 async function load(): Promise<void> {
   if (noticeID.value === '') return
@@ -75,8 +87,6 @@ async function load(): Promise<void> {
     loadFailed.value = false
     notice.value = row
     markReadOnce(row)
-    if (holdActive.value) startPolling()
-    else stopPolling()
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
       missing.value = true
@@ -111,32 +121,9 @@ function markReadOnce(row: NoticeItem): void {
   void runQuietly(markNoticeRead(row.id))
 }
 
-// 轮询只在等待窗口内跑：窗口结束（hold_ended_at 落值）或离开页面即停。
-function startPolling(): void {
-  if (pollTimer !== undefined) return
-  pollTimer = window.setInterval(() => {
-    if (!holdActive.value) {
-      stopPolling()
-      return
-    }
-    getNotice(noticeID.value)
-      .then((row) => {
-        notice.value = row
-        if (!holdActive.value) stopPolling()
-      })
-      .catch(() => undefined)
-  }, 5000)
-}
-
-function stopPolling(): void {
-  if (pollTimer !== undefined) {
-    window.clearInterval(pollTimer)
-    pollTimer = undefined
-  }
-}
-
 // sendReply 发送并继续：给该会话下一条“下一轮结束”指令，挂起中的 Stop
-// 经总线立即送达（ADR-0008/0011）。
+// 经总线立即送达（ADR-0008/0011）。等待结束由 notice.updated 事件推回
+// 本页（票 08），无需手动补拉。
 async function sendReply(): Promise<void> {
   const row = notice.value
   const text = reply.value.trim()
@@ -155,6 +142,7 @@ async function sendReply(): Promise<void> {
 }
 
 // endWait 结束这次值守等待：挂起中的 Stop 立即回空回应（ADR-0011）。
+// 标记成功后的 notice.updated 事件会合并进本页（票 08）。
 async function endWait(): Promise<void> {
   const row = notice.value
   if (row === null || acting.value) return

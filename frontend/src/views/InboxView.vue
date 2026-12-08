@@ -3,8 +3,9 @@
 // + 最近的提醒。分组与排序在 views/inbox/inboxGroups.ts 纯函数里，卡片
 // 渲染拆在 InboxGroupCard / RequestCard / StopPendingCard / NoticeRow；
 // 本页只负责装配：数据加载、值守提示条、空态引导与键盘（J/K 跟显示
-// 顺序，D/H 作用于选中请求）。
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+// 顺序，D/H 作用于选中请求）。值守等待的收尾由 notice.updated 事件推
+// 进 store（票 08，spec 4.7），不再轮询提醒列表。
+import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -43,21 +44,6 @@ onMounted(() => {
 // —— 分组（票 04）：组序 = 组内最新条目时间倒序，组内先请求卡片后
 // 值守卡片，全部在 buildInboxGroups 里排好。 ——
 const groups = computed(() => buildInboxGroups(requests.items, notices.items))
-
-// stopPendingCount 还在等待窗口内的值守卡片总数：挂起结束时服务端只改
-// 提醒行、不发事件，卡片存在期间每 5 秒补拉提醒列表（票 08 落地后改
-// 事件驱动）。
-const stopPendingCount = computed(() => groups.value.reduce((sum, group) => sum + group.stopPending.length, 0))
-
-let stopPollTimer: number | undefined
-onMounted(() => {
-  stopPollTimer = window.setInterval(() => {
-    if (stopPendingCount.value > 0) notices.load(true).catch(() => undefined)
-  }, 5000)
-})
-onUnmounted(() => {
-  if (stopPollTimer !== undefined) window.clearInterval(stopPollTimer)
-})
 
 async function refresh(): Promise<void> {
   loadFailed.value = false

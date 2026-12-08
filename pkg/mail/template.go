@@ -89,19 +89,22 @@ func minutes(d time.Duration) int {
 // —— 通知渠道的模板数据（票 13）：摘要之外不带任何工具输入 ———
 
 // RequestPendingData 是请求等待处理邮件的模板数据：只有 Token 名、工具名、
-// 摘要（不超过 200 字符的纯文本，构造时已截断）与链接。完整工具输入
-// （tool_input）绝不进邮件。
+// 摘要（不超过 200 字符的纯文本，构造时已截断）、来源行（票 07：项目 ·
+// 短标识，缺项整行不渲染）与链接。完整工具输入（tool_input）绝不进邮件。
 type RequestPendingData struct {
 	TokenName string
 	ToolName  string
 	Summary   string
+	Source    string
 	Link      string
 }
 
-// NoticeFinishedData 是一轮工作结束提醒邮件的模板数据：标题与链接。
+// NoticeFinishedData 是提醒邮件的模板数据：标题、来源行（票 07：项目 ·
+// 短标识，缺项整行不渲染）与提醒详情链接（票 07 改深链）。
 type NoticeFinishedData struct {
-	Title string
-	Link  string
+	Title  string
+	Source string
+	Link   string
 }
 
 // RenderRequestPending 渲染请求等待处理的邮件正文。

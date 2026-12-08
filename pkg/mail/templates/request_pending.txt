@@ -2,7 +2,8 @@ Hermes 有一个请求等待处理
 
 Token：{{.TokenName}}
 工具：{{.ToolName}}
-摘要：{{.Summary}}
+摘要：{{.Summary}}{{if .Source}}
+来源：{{.Source}}{{end}}
 
 打开下面的链接查看详情与决策（需要登录）：
 {{.Link}}

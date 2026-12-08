@@ -1,4 +1,5 @@
-Hermes 提醒：{{.Title}}
+Hermes 提醒：{{.Title}}{{if .Source}}
+来源：{{.Source}}{{end}}
 
 一轮工作已经结束，打开下面的链接查看（需要登录）：
 {{.Link}}

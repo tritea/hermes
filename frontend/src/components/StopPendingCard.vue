@@ -8,19 +8,18 @@ import { useI18n } from 'vue-i18n'
 import { showToast, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { createInstruction, endNoticeHold } from '@/api/endpoints'
-import { useNoticesStore } from '@/stores/notices'
 import type { NoticesEntry } from '@/stores/notices'
 
 const props = defineProps<{ item: NoticesEntry }>()
 const { t } = useI18n({ useScope: 'global' })
-const notices = useNoticesStore()
 
 const reply = ref('')
 const sending = ref(false)
 const ending = ref(false)
 
 // sendReply 发送并继续：给该会话下一条“下一轮结束”指令，挂起中的 Stop
-// 经总线立即送达。
+// 经总线立即送达。等待结束后服务端发 notice.updated（票 08，spec 4.7），
+// store 原地更新、卡片自动移出待处理——不再延时补拉列表。
 async function sendReply(): Promise<void> {
   const text = reply.value.trim()
   if (text === '' || sending.value) return
@@ -29,10 +28,6 @@ async function sendReply(): Promise<void> {
     await createInstruction(props.item.sessionId, text, true, false)
     reply.value = ''
     showSuccessToast(t('inbox.stopPendingSent'))
-    // 指令到达后服务端把提醒标成等待已结束；稍后补拉一次列表。
-    window.setTimeout(() => {
-      notices.load(true).catch(() => undefined)
-    }, 600)
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
   } finally {
@@ -41,13 +36,13 @@ async function sendReply(): Promise<void> {
 }
 
 // endWait 结束这次等待：服务端唤醒挂起、回空回应，Claude 停止本轮。
+// 收件箱同样靠 notice.updated 事件移除这张卡片（票 08）。
 async function endWait(): Promise<void> {
   if (ending.value) return
   ending.value = true
   try {
     await endNoticeHold(props.item.id)
     showSuccessToast(t('inbox.stopPendingEnded'))
-    notices.load(true).catch(() => undefined)
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
   } finally {

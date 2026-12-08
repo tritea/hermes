@@ -29,6 +29,10 @@ const (
 	UserEventRequestUpdated UserEventType = "request.updated"
 	// UserEventNoticeCreated 新提醒，payload 是提醒的摘要视图。
 	UserEventNoticeCreated UserEventType = "notice.created"
+	// UserEventNoticeUpdated 提醒状态有变化（标记已读、值守等待结束），
+	// payload 是提醒的摘要视图（票 08，spec 4.7）——与 notice.created
+	// 同形，不含加密正文。
+	UserEventNoticeUpdated UserEventType = "notice.updated"
 	// UserEventSessionUpdated 会话状态有变化，payload 是会话的摘要视图。
 	UserEventSessionUpdated UserEventType = "session.updated"
 	// UserEventInstructionUpdated 指令状态有变化，payload 是指令对象。
@@ -42,6 +46,7 @@ func ValidUserEventType(t string) bool {
 	case UserEventRequestCreated,
 		UserEventRequestUpdated,
 		UserEventNoticeCreated,
+		UserEventNoticeUpdated,
 		UserEventSessionUpdated,
 		UserEventInstructionUpdated:
 		return true

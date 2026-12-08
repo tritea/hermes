@@ -76,3 +76,26 @@ describe('planNotificationClick', () => {
     expect(planNotificationClick({ title: 'hermes' }, [noNavigate])).toEqual({ kind: 'open', url: '/' })
   })
 })
+
+describe('notificationTagOf（票 07：SW 的 tag 由 url 派生）', () => {
+  // tagOf 动态取 notificationTagOf：函数落地前这里是 RED（导出缺失），
+  // 动态 import 不破坏本文件既有的用例。
+  async function tagOf(): Promise<(payload: { url: string }) => string> {
+    const mod = (await import('@/push/payload')) as Record<string, unknown>
+    expect(typeof mod.notificationTagOf, 'payload.ts 必须导出 notificationTagOf(payload)').toBe('function')
+    return mod.notificationTagOf as (payload: { url: string }) => string
+  }
+
+  it('tag 是 hermes- 前缀加载荷 url', async () => {
+    const fn = await tagOf()
+    expect(fn({ url: '/requests/r-1' })).toBe('hermes-/requests/r-1')
+    expect(fn({ url: '/notices/n-1' })).toBe('hermes-/notices/n-1')
+  })
+
+  it('不同 url 得到不同 tag，同 url 稳定（堆叠与覆盖的前提）', async () => {
+    const fn = await tagOf()
+    const a = fn({ url: '/requests/r-1' })
+    expect(fn({ url: '/notices/n-1' })).not.toBe(a)
+    expect(fn({ url: '/requests/r-1' })).toBe(a)
+  })
+})

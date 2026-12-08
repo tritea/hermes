@@ -33,6 +33,9 @@ type Transactor interface {
 type NoticeStore interface {
 	CreateNotice(ctx context.Context, n *model.Notice) error
 	GetNoticeByID(ctx context.Context, userID, noticeID string) (*model.Notice, error)
+	// GetNoticeRow 读一行提醒但不解密正文（票 08）：notice.updated 事件
+	// 的摘要载荷需要行上的元数据，正文不参与。
+	GetNoticeRow(ctx context.Context, userID, noticeID string) (*model.Notice, error)
 	ListNoticesByUser(ctx context.Context, userID string, page, limit int) ([]model.Notice, int64, error)
 	MarkNoticeRead(ctx context.Context, userID, noticeID string, at time.Time) (bool, error)
 	MarkNoticeHoldEnded(ctx context.Context, userID, noticeID string, at time.Time) (bool, error)
@@ -221,7 +224,8 @@ func (s *Service) withSessionBlocks(ctx context.Context, userID string, rows []m
 }
 
 // MarkRead 标记属主的一条提醒已读（api.md 第 7 节）：幂等——已经读过的
-// 再标一次仍成功；未知或非属主 404，不泄露是否存在。
+// 再标一次仍成功；未知或非属主 404，不泄露是否存在。写入成功（首标）
+// 追加一条 notice.updated（票 08，spec 4.7）；重复标记不发。
 func (s *Service) MarkRead(ctx context.Context, userID, noticeID string) (*model.Notice, error) {
 	row, err := s.store.GetNoticeByID(ctx, userID, noticeID)
 	if err != nil {
@@ -234,22 +238,62 @@ func (s *Service) MarkRead(ctx context.Context, userID, noticeID string) (*model
 	}
 	if ok {
 		row.ReadAt = ptrOf(now)
+		s.appendUpdatedEvent(ctx, userID, *row)
 	}
 	return row, nil
 }
 
 // MarkHoldEnded 把一条提醒标为“等待已结束”（ADR-0007、票 02）：值守
-// 挂起到点时调用。标记是幂等的——已经标过的行不再改写。查不到、非属主
-// 或已标记都不报错（收尾路径不能让一次上报失败）。
+// 挂起的四条收尾路径（到点、指令续做、对端断开、用户点结束）都经这里。
+// 标记是幂等的——已经标过的行不再改写。写入成功（首标）追加一条
+// notice.updated（票 08，spec 4.7）；重复标记不发。查不到、非属主或
+// 已标记都不报错（收尾路径不能让一次上报失败）。
 func (s *Service) MarkHoldEnded(ctx context.Context, userID, noticeID string) error {
-	ok, err := s.store.MarkNoticeHoldEnded(ctx, userID, noticeID, s.clock.Now())
+	at := s.clock.Now()
+	ok, err := s.store.MarkNoticeHoldEnded(ctx, userID, noticeID, at)
 	if err != nil {
 		return fmt.Errorf("failed to mark notice hold ended: %w", err)
 	}
 	if !ok {
 		s.log.Debug("notice hold-ended marker missed", "notice_id", noticeID)
+		return nil
 	}
+	row, err := s.store.GetNoticeRow(ctx, userID, noticeID)
+	if err != nil {
+		// 事件失败只进日志：标记已生效，不能让它回滚或上抛（spec 第 9 节）。
+		s.log.Warn("failed to read notice for updated event", "notice_id", noticeID, "err", err)
+		return nil
+	}
+	row.HoldEndedAt = ptrOf(at)
+	s.appendUpdatedEvent(ctx, userID, *row)
 	return nil
+}
+
+// appendUpdatedEvent 在标记成功后追加一条 notice.updated（票 08，spec 4.7）：
+// 载荷与 notice.created 同形的摘要视图（带 session 块与当前 read_at /
+// hold_ended_at，不含正文）。session 块经票 03 的 SessionRefReader，取不到
+// （依赖为 nil、查询失败或行已被清理）按只带 id 的空块降级。事件写失败
+// 只进日志，不影响标记本身（spec 第 9 节）；Append 自开事务时提交后自动
+// 唤醒长轮询并发布总线（services/userfeed 的协作契约，与 notice.created
+// 的提交方发布同款）。
+func (s *Service) appendUpdatedEvent(ctx context.Context, userID string, row model.Notice) {
+	if s.feed == nil {
+		return
+	}
+	block := model.NoticeSessionMissingOf(row.ClaudeSessionID)
+	if s.sessions != nil && row.ClaudeSessionID != "" {
+		refs, err := s.sessions.GetSessionRefsByIDs(ctx, userID, []string{row.ClaudeSessionID})
+		if err != nil {
+			// 失败即退回：块按“会话行不在”处理，一条事件不拖垮标记路径。
+			s.log.Warn("failed to read session ref for notice updated event",
+				"notice_id", row.ID, "err", err)
+		} else if ref, ok := refs[row.ClaudeSessionID]; ok {
+			block = model.NoticeSessionOf(ref)
+		}
+	}
+	if _, err := s.feed.Append(ctx, userID, model.UserEventNoticeUpdated, row.ID, noticeSummaryPayload(row, block)); err != nil {
+		s.log.Warn("failed to append notice updated event", "notice_id", row.ID, "err", err)
+	}
 }
 
 // CancelNotification 取消一条提醒还没发出的通知（票 02）：指令续做或

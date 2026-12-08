@@ -1,14 +1,16 @@
 // 收件箱用例（票 03 值守提示条；票 04 起待处理按会话分组与提醒行会话标签）：
 // 票 03：存在值守中的 Token 时显示名称与“全部关闭”，没有则隐藏；全部关闭逐个 PATCH。
 // 票 04：待处理按会话分组、组头会话标签、J/K 跟显示顺序、提醒行会话标签。
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import InboxView from '@/views/InboxView.vue'
 import { mountWithApp } from '@/test-utils/mount'
 import * as endpoints from '@/api/endpoints'
+import { StreamEventType } from '@/api/schema'
 import type { NoticeItem, NoticeSession, RequestSummary, TokenItem, TokenPolicy } from '@/api/schema'
+import { useNoticesStore } from '@/stores/notices'
 
 vi.mock('@/api/endpoints', () => ({
   listRequests: vi.fn(),
@@ -512,5 +514,50 @@ describe('InboxView 提醒行的会话标签（票 04）', () => {
     const tag = wrapper.findAll('[data-testid="inbox-notice"]')[0]!.find('[data-testid="inbox-notice-session"]')
     expect(tag.exists()).toBe(true)
     expect(tag.text()).toBe('会话已清理')
+  })
+})
+
+// —— 票 08（spec 4.7）：收件箱去掉 5 秒轮询，改由 notice.updated 事件
+// 驱动——挂起到点后待处理卡片随事件立即消失，不再有定时器。 ——
+describe('InboxView 事件驱动（票 08）：轮询删除', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('不再设置 5 秒轮询定时器', async () => {
+    vi.useFakeTimers()
+    const setSpy = vi.spyOn(window, 'setInterval')
+    listRequests.mockResolvedValue([requestRow('r-1', 's-1', '2026-01-01T00:12:00Z')])
+    listNotices.mockResolvedValue([holdNotice('n1', 's-1', noticeSession('s-1'))])
+    const wrapper = mountInbox()
+    for (let i = 0; i < 6; i++) await nextTick()
+    // 有限推进而不是 runAllTimersAsync：请求卡片里的 WaitTimer 秒表
+    // （utils/ticker，1 秒一格，与轮询无关）会让假时钟下的“跑完所有
+    // 定时器”永不收敛。推进 6 秒足以让 5 秒轮询（若还在）注册并触发。
+    await vi.advanceTimersByTimeAsync(6000)
+
+    const polled = setSpy.mock.calls.filter(([, delay]) => delay === 5000)
+    expect(polled, 'InboxView 不得再设 5 秒轮询（notice.updated 事件取代）').toEqual([])
+    wrapper.unmount()
+  })
+
+  it('notice.updated 事件注入后待处理值守卡片立即消失', async () => {
+    listRequests.mockResolvedValue([requestRow('r-1', 's-1', '2026-01-01T00:12:00Z')])
+    listNotices.mockResolvedValue([holdNotice('n1', 's-1', noticeSession('s-1'))])
+    const wrapper = mountInbox()
+    await flush()
+    expect(wrapper.find('[data-testid="stop-pending"]').exists()).toBe(true)
+
+    const notices = useNoticesStore()
+    notices.applyEvent({
+      seq: 9,
+      type: StreamEventType.NoticeUpdated,
+      ref_id: 'n1',
+      payload: { hold_ended_at: new Date().toISOString() },
+      created_at: '2026-01-02T00:00:00Z',
+    })
+    await flush()
+    expect(wrapper.find('[data-testid="stop-pending"]').exists()).toBe(false)
   })
 })

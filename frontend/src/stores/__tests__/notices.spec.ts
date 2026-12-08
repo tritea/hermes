@@ -155,3 +155,58 @@ describe('notices store', () => {
     expect(store.items).toHaveLength(0)
   })
 })
+
+describe('notices store 处理 notice.updated（票 08，spec 4.7）', () => {
+  // noticeUpdatedEvent 造一条 notice.updated 事件（ref_id 指向既有条目，
+  // payload 与 notice.created 同形的摘要视图）。
+  function noticeUpdatedEvent(seq: number, refId: string, payload: unknown): StreamEvent {
+    return { seq, type: StreamEventType.NoticeUpdated, ref_id: refId, payload, created_at: '2026-01-02T00:00:00Z' }
+  }
+
+  it('StreamEventType 封闭词汇含 notice.updated（字面量）', () => {
+    expect(StreamEventType.NoticeUpdated).toBe('notice.updated')
+  })
+
+  it('按 ref_id 原地更新 readAt/holdEndedAt/session，不重拉列表', async () => {
+    listNotices.mockResolvedValue([noticeRow('n1', 'hermes', false)])
+    const store = useNoticesStore()
+    await store.load()
+    expect(listNotices).toHaveBeenCalledTimes(1)
+
+    store.applyEvent(
+      noticeUpdatedEvent(9, 'n1', {
+        read_at: '2026-01-02T08:00:00Z',
+        hold_ended_at: '2026-01-02T07:59:00Z',
+        session: { id: 's-1', display_name: '重构收件箱', short_key: 'c3d4', sub_agent: false, exists: true },
+      }),
+    )
+    expect(store.items).toHaveLength(1)
+    expect(store.items[0]?.readAt).toBe('2026-01-02T08:00:00Z')
+    expect(store.items[0]?.holdEndedAt).toBe('2026-01-02T07:59:00Z')
+    expect(store.items[0]?.session?.short_key).toBe('c3d4')
+    expect(store.unreadCount).toBe(0)
+    expect(listNotices).toHaveBeenCalledTimes(1)
+  })
+
+  it('未知 id 忽略', async () => {
+    listNotices.mockResolvedValue([noticeRow('n1', 'hermes', false)])
+    const store = useNoticesStore()
+    await store.load()
+
+    store.applyEvent(noticeUpdatedEvent(3, 'n-unknown', { read_at: '2026-01-02T08:00:00Z' }))
+    expect(store.items).toHaveLength(1)
+    expect(store.items[0]?.id).toBe('n1')
+    expect(store.items[0]?.readAt).toBeNull()
+    expect(store.unreadCount).toBe(1)
+  })
+
+  it('created 之后紧随 updated：同一事件流里先插入再置已读', () => {
+    const store = useNoticesStore()
+    store.applyEvent(noticeEvent(1, 'n2', { title: '新提醒' }))
+    store.applyEvent(noticeUpdatedEvent(2, 'n2', { read_at: '2026-01-02T08:00:00Z', hold_ended_at: null }))
+
+    expect(store.items.map((it) => it.id)).toEqual(['n2'])
+    expect(store.items[0]?.title).toBe('新提醒')
+    expect(store.items[0]?.readAt).toBe('2026-01-02T08:00:00Z')
+  })
+})

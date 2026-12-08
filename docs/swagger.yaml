@@ -847,6 +847,7 @@ definitions:
         - request.created
         - request.updated
         - notice.created
+        - notice.updated
         - session.updated
         - instruction.updated
         example: request.created
