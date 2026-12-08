@@ -1,13 +1,16 @@
 // 提醒详情用例（票 01）：turn_finished 用项目名标题与正文全文、创建
 // 时间；挂起标签与动作区（isHoldActive 与收件箱同一判定）；两个动作的
-// 接口调用与成功提示；打开时已读只标一次；404 空态；会话行跳会话详情。
+// 接口调用与成功提示；打开时已读只标一次；404 空态。会话行（票 01 收尾，
+// 并入票 05）：不再调 getClaudeSession，直接用条目自带的 session 块
+// （display_name/short_key）；块缺失或 exists=false 降级为“会话已清理”
+// 且不可点击。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import NoticeDetailView from '@/views/NoticeDetailView.vue'
 import { isHoldActive } from '@/notices/hold'
 import { mountWithApp } from '@/test-utils/mount'
-import type { NoticeItem, SessionDetail } from '@/api/schema'
+import type { NoticeItem, NoticeSession, SessionDetail } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
 import { ApiError } from '@/api/client'
 import { formatDate } from '@/utils/format'
@@ -45,6 +48,18 @@ function noticeRow(overrides: Partial<NoticeItem> = {}): NoticeItem {
     created_at: new Date().toISOString(),
     session_id: 's-1',
     hold_ended_at: null,
+    ...overrides,
+  }
+}
+
+// noticeSession 造提醒条目自带的会话摘要块（票 03，spec 4.5）。
+function noticeSession(id: string, overrides: Partial<NoticeSession> = {}): NoticeSession {
+  return {
+    id,
+    display_name: '重构收件箱',
+    short_key: 'c3d4',
+    sub_agent: false,
+    exists: true,
     ...overrides,
   }
 }
@@ -95,6 +110,8 @@ beforeEach(() => {
   endNoticeHold.mockReset()
   pushMock.mockReset()
   getNotice.mockResolvedValue(noticeRow())
+  // 票 05 收尾后会话行不再拉会话接口：这里的桩只为了让旧实现下的其余
+  // 用例（动作、已读）保持稳定，落地后自然不再被触达。
   getClaudeSession.mockResolvedValue(sessionRow())
 })
 
@@ -190,16 +207,47 @@ describe('NoticeDetailView', () => {
     expect(wrapper.text()).toContain('提醒不存在，或不属于当前用户')
   })
 
-  it('会话行渲染会话信息，点击进入会话详情', async () => {
+  it('会话行用条目自带的 session 块渲染，点击进入会话详情（票 01 收尾）', async () => {
+    getNotice.mockResolvedValue(noticeRow({ session: noticeSession('s-1', { display_name: '重构收件箱', short_key: 'c3d4' }) }))
     const wrapper = mountNotice()
     await flush()
 
-    expect(getClaudeSession).toHaveBeenCalledWith('s-1')
+    // 数据来自条目本身：不再调 getClaudeSession。
+    expect(getClaudeSession).not.toHaveBeenCalled()
     const row = wrapper.find('[data-testid="notice-session"]')
     expect(row.exists()).toBe(true)
-    expect(row.text()).toContain('hermes')
-    expect(row.text()).toContain('/x/hermes')
+    expect(row.text()).toContain('重构收件箱')
+    expect(row.text()).toContain('c3d4')
     await row.trigger('click')
     expect(pushMock).toHaveBeenCalledWith('/sessions/s-1')
+  })
+})
+
+describe('NoticeDetailView 会话行降级（票 01 收尾：块缺失 / exists=false）', () => {
+  it('条目缺 session 块（旧服务端载荷）时显示“会话已清理”且不可点击', async () => {
+    getNotice.mockResolvedValue(noticeRow()) // 无 session 块
+    const wrapper = mountNotice()
+    await flush()
+
+    expect(getClaudeSession).not.toHaveBeenCalled()
+    const row = wrapper.find('[data-testid="notice-session"]')
+    expect(row.exists()).toBe(true)
+    expect(row.text()).toBe('会话已清理')
+    await row.trigger('click')
+    expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  it('session 块 exists=false（会话行已被到期清理）时同样降级', async () => {
+    // spec 9：会话行被清理后块里只带 id，两个名字都为空。
+    getNotice.mockResolvedValue(noticeRow({ session: noticeSession('s-1', { display_name: '', short_key: '', exists: false }) }))
+    const wrapper = mountNotice()
+    await flush()
+
+    expect(getClaudeSession).not.toHaveBeenCalled()
+    const row = wrapper.find('[data-testid="notice-session"]')
+    expect(row.exists()).toBe(true)
+    expect(row.text()).toBe('会话已清理')
+    await row.trigger('click')
+    expect(pushMock).not.toHaveBeenCalled()
   })
 })

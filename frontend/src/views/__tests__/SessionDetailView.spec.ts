@@ -1,14 +1,22 @@
-// 会话详情用例（票 14）：详情摘要（状态、来源 Token、排队数）与事件
-// 时间线 tab（只含元数据：事件名、处理结果、HTTP 状态、延迟）。
+// 会话详情用例（票 14：详情摘要、事件时间线；票 05：收件箱页签设为默认）：
+// 页签变为 收件箱（默认）/指令队列/时间线；收件箱 tab 的数据来自全局
+// requests、notices store 按会话 ID 过滤（不新拉接口），随长轮询实时更新；
+// 时间线 tab 仍只含元数据（事件名、处理结果、HTTP 状态、延迟）。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import SessionDetailView from '@/views/SessionDetailView.vue'
 import { mountWithApp } from '@/test-utils/mount'
-import type { SessionDetail, SessionEvent, UserSettings } from '@/api/schema'
+import type { NoticeItem, NoticeSession, RequestSummary, SessionDetail, SessionEvent, StreamEvent, UserSettings } from '@/api/schema'
+import { StreamEventType } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
+import { dispatchEvent } from '@/realtime/wiring'
 import { ApiError } from '@/api/client'
 import { useRealtimeStore } from '@/stores/realtime'
 
+// 工厂里列出测试树会碰到的全部端点：收件箱组件（RequestCard /
+// StopPendingCard / NoticeRow）与 requests、notices store 各取所需，
+// 票 05 实现落地后缺一个都会在导入期报“没有这个导出”。
 vi.mock('@/api/endpoints', () => ({
   getClaudeSession: vi.fn(),
   getSettings: vi.fn(),
@@ -16,17 +24,28 @@ vi.mock('@/api/endpoints', () => ({
   createInstruction: vi.fn(),
   cancelInstruction: vi.fn(),
   listSessionEvents: vi.fn(),
+  listRequests: vi.fn(),
+  submitDecision: vi.fn(),
+  listNotices: vi.fn(),
+  markNoticeRead: vi.fn(),
+  endNoticeHold: vi.fn(),
 }))
 
 const getClaudeSession = vi.mocked(endpoints.getClaudeSession)
 const getSettings = vi.mocked(endpoints.getSettings)
 const listInstructions = vi.mocked(endpoints.listInstructions)
 const listSessionEvents = vi.mocked(endpoints.listSessionEvents)
+const listRequests = vi.mocked(endpoints.listRequests)
+const listNotices = vi.mocked(endpoints.listNotices)
+const markNoticeRead = vi.mocked(endpoints.markNoticeRead)
 
-// vue-router 的 useRoute/useRouter：详情页从路由取会话 ID 并提供返回。
+const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
+
+// vue-router 的 useRoute/useRouter：详情页从路由取会话 ID；返回、请求卡
+// 与提醒行的跳转都走 push（票 05 的点击跳转断言要拿到同一个 mock）。
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: 'sess-1' } }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: pushMock }),
 }))
 
 function detailRow(overrides: Partial<SessionDetail> = {}): SessionDetail {
@@ -92,20 +111,124 @@ function settingsRow(overrides: Partial<UserSettings> = {}): UserSettings {
   }
 }
 
+// —— 票 05 的 fixture（与 InboxView.spec 同构）：收件箱 tab 的数据经全局
+// requests、notices store 灌入（mock 端点，视图挂载时触发 store 加载），
+// 本会话 ID 固定为路由参数 sess-1，其它会话用 other-sess。 ——
+
+// sessionBlock 造请求摘要里的 session 块；缺省是“无标题主会话”。
+function sessionBlock(id: string, overrides: Partial<RequestSummary['session']> = {}): RequestSummary['session'] {
+  return {
+    id,
+    project_name: 'hermes',
+    cwd: `/home/${id}`,
+    state: 'waiting',
+    title: '',
+    short_key: '',
+    sub_agent: false,
+    ...overrides,
+  }
+}
+
+// requestRow 造一条待处理请求（requests store 的条目形态，参照 requests.spec.ts）。
+function requestRow(id: string, sessionId: string, createdAt: string, overrides: Partial<RequestSummary> = {}): RequestSummary {
+  return {
+    id,
+    kind: 'permission',
+    status: 'pending',
+    tool_name: 'Bash',
+    summary: `摘要-${id}`,
+    created_at: createdAt,
+    session: sessionBlock(sessionId),
+    token: { id: 't1', name: '工作笔记本' },
+    wait_until: null,
+    seconds_left: 120,
+    ...overrides,
+  }
+}
+
+// noticeSession 造提醒携带的会话摘要块（票 03）。
+function noticeSession(id: string, overrides: Partial<NoticeSession> = {}): NoticeSession {
+  return {
+    id,
+    display_name: '重构收件箱',
+    short_key: 'c3d4',
+    sub_agent: false,
+    exists: true,
+    ...overrides,
+  }
+}
+
+// noticeRow 造一条提醒（notices store 的 REST 行形态）：默认未读、
+// turn_finished、属于本会话。
+function noticeRow(id: string, sessionId: string, overrides: Partial<NoticeItem> = {}): NoticeItem {
+  return {
+    id,
+    kind: 'turn_finished',
+    title: 'hermes',
+    body: '第一轮的输出',
+    read_at: null,
+    created_at: '2026-01-01T00:00:00Z',
+    session_id: sessionId,
+    hold_ended_at: null,
+    ...overrides,
+  }
+}
+
+// holdNotice 造一条值守等待中的提醒（刚创建、等待未结束），用于收件箱
+// tab 的“值守等待”卡片；overrides 里给 hold_ended_at 或旧 created_at
+// 即可造出“等待已结束/已过窗口”的反例。
+function holdNotice(id: string, sessionId: string, overrides: Partial<NoticeItem> = {}): NoticeItem {
+  return { ...noticeRow(id, sessionId, { kind: 'turn_finished' }), created_at: new Date().toISOString(), ...overrides }
+}
+
+// requestCreatedEvent 造一条长轮询会派发的 request.created 实时事件
+// （session.id 与事件载荷同形，票 05 用它验证收件箱随事件实时更新）。
+function requestCreatedEvent(id: string, sessionId: string, seq: number): StreamEvent {
+  return {
+    seq,
+    type: StreamEventType.RequestCreated,
+    ref_id: id,
+    payload: requestRow(id, sessionId, '2026-01-02T00:10:00Z'),
+    created_at: '2026-01-02T00:10:00Z',
+  }
+}
+
+const RouterLinkStub = { template: '<a><slot /></a>' }
+
+function mountDetail(): VueWrapper {
+  return mountWithApp(SessionDetailView, { global: { stubs: { RouterLink: RouterLinkStub } } }) as VueWrapper
+}
+
+// inboxTab 取收件箱页签的容器（票 05 的 DOM 契约：testid 挂在收件箱
+// tab 的面板容器上），卡片断言都 scope 在它之内。
+function inboxTab(wrapper: VueWrapper): DOMWrapper<Element> {
+  return wrapper.find('[data-testid="session-inbox-tab"]')
+}
+
 beforeEach(() => {
   setActivePinia(createPinia())
   getClaudeSession.mockReset()
   getSettings.mockReset()
   listInstructions.mockReset()
   listSessionEvents.mockReset()
+  listRequests.mockReset()
+  listNotices.mockReset()
+  markNoticeRead.mockReset()
+  pushMock.mockReset()
   getClaudeSession.mockResolvedValue(detailRow())
   getSettings.mockResolvedValue(settingsRow())
   listInstructions.mockResolvedValue([])
+  // 票 05 后挂载会加载全局 stores、实时事件会触发时间线重拉：默认给空
+  // 列表，让不关心它们的用例不被 undefined 炸掉。
+  listSessionEvents.mockResolvedValue([])
+  listRequests.mockResolvedValue([])
+  listNotices.mockResolvedValue([])
+  markNoticeRead.mockResolvedValue(undefined)
 })
 
 describe('SessionDetailView', () => {
   it('渲染会话摘要：状态、来源 Token 与排队指令数', async () => {
-    const wrapper = mountWithApp(SessionDetailView)
+    const wrapper = mountDetail()
     await flush()
 
     expect(wrapper.find('[data-testid="session-state"]').text()).toContain('进行中')
@@ -115,12 +238,12 @@ describe('SessionDetailView', () => {
 
   it('时间线 tab 只渲染元数据，不含载荷内容', async () => {
     listSessionEvents.mockResolvedValue([eventRow()])
-    const wrapper = mountWithApp(SessionDetailView)
+    const wrapper = mountDetail()
     await flush()
 
-    // 时间线随 tab 首次进入拉取。
+    // 时间线随 tab 首次进入拉取（票 05 后时间线是第三个页签）。
     const tabs = wrapper.findAll('.van-tab')
-    await tabs.at(1)!.trigger('click')
+    await tabs.at(2)!.trigger('click')
     await flush(6)
 
     expect(listSessionEvents).toHaveBeenCalledWith('sess-1', 1, 20)
@@ -136,10 +259,10 @@ describe('SessionDetailView', () => {
 
   it('会话相关的实时事件到达时重拉时间线', async () => {
     listSessionEvents.mockResolvedValue([eventRow()])
-    const wrapper = mountWithApp(SessionDetailView)
+    const wrapper = mountDetail()
     await flush()
 
-    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+    await wrapper.findAll('.van-tab').at(2)!.trigger('click')
     await flush(6)
     expect(listSessionEvents).toHaveBeenCalledTimes(1)
 
@@ -156,10 +279,10 @@ describe('SessionDetailView', () => {
 
   it('没有事件时空态', async () => {
     listSessionEvents.mockResolvedValue([])
-    const wrapper = mountWithApp(SessionDetailView)
+    const wrapper = mountDetail()
     await flush()
 
-    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+    await wrapper.findAll('.van-tab').at(2)!.trigger('click')
     await flush(6)
 
     expect(wrapper.find('[data-testid="timeline-empty"]').exists()).toBe(true)
@@ -167,7 +290,7 @@ describe('SessionDetailView', () => {
 
   it('会话 404 时空态', async () => {
     getClaudeSession.mockRejectedValue(new ApiError(404, 'not_found', '会话不存在，或不属于当前用户'))
-    const wrapper = mountWithApp(SessionDetailView)
+    const wrapper = mountDetail()
     await flush(8)
 
     expect(wrapper.text()).toContain('会话不存在')
@@ -175,8 +298,12 @@ describe('SessionDetailView', () => {
 
   it('点指令模板填入输入框，仍可继续编辑（票 P2-04）', async () => {
     getSettings.mockResolvedValue(settingsRow({ instruction_templates: ['把测试跑一遍'] }))
-    const wrapper = mountWithApp(SessionDetailView)
+    const wrapper = mountDetail()
     await flush(6)
+
+    // 票 05 后指令队列不再是默认页签：先切进去再断言。
+    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+    await flush()
 
     const chip = wrapper.find('[data-testid="instruction-template"]')
     expect(chip.text()).toBe('把测试跑一遍')
@@ -186,5 +313,221 @@ describe('SessionDetailView', () => {
     expect((textarea.element as HTMLTextAreaElement).value).toBe('把测试跑一遍')
     await textarea.setValue('把测试跑一遍并修复失败')
     expect((textarea.element as HTMLTextAreaElement).value).toBe('把测试跑一遍并修复失败')
+  })
+
+  it('页头返回回 /sessions', async () => {
+    const wrapper = mountDetail()
+    await flush()
+
+    await wrapper.find('[data-testid="header-back"]').trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/sessions')
+  })
+})
+
+describe('SessionDetailView 收件箱页签（票 05）', () => {
+  it('页签变为 收件箱（默认）/指令队列/时间线，挂载即停在收件箱', async () => {
+    const wrapper = mountDetail()
+    await flush()
+
+    expect(wrapper.findAll('.van-tab').map((tab) => tab.text())).toEqual(['收件箱', '指令队列', '时间线'])
+    // 默认选中收件箱：激活页签只有一个，且收件箱面板不用点就已可见。
+    expect(wrapper.findAll('.van-tab--active').map((tab) => tab.text())).toEqual(['收件箱'])
+    expect(inboxTab(wrapper).exists()).toBe(true)
+    expect(inboxTab(wrapper).isVisible()).toBe(true)
+  })
+
+  it('挂载时经全局 stores 加载数据：pending 列表与提醒列表各拉一次', async () => {
+    mountDetail()
+    await flush()
+
+    // 不新拉会话维度的接口：走 store 的标准加载（requests.refreshPending
+    // 与 notices.load 的既有端点签名）。
+    expect(listRequests).toHaveBeenCalledWith('pending', 1, 50)
+    expect(listNotices).toHaveBeenCalledWith(1, 50)
+  })
+
+  it('收件箱列出本会话的待处理请求（创建时间倒序），其它会话的不出现', async () => {
+    listRequests.mockResolvedValue([
+      requestRow('r-old', 'sess-1', '2026-01-01T00:05:00Z'),
+      requestRow('r-new', 'sess-1', '2026-01-01T00:12:00Z'),
+      requestRow('r-other', 'other-sess', '2026-01-01T00:20:00Z'),
+    ])
+    const wrapper = mountDetail()
+    await flush()
+
+    const tab = inboxTab(wrapper)
+    const summaries = tab.findAll('[data-testid="request-card"]').map((card) => card.find('.request-card__summary').text())
+    expect(summaries).toEqual(['摘要-r-new', '摘要-r-old'])
+    expect(tab.text()).not.toContain('摘要-r-other')
+  })
+
+  it('点击请求卡片跳请求详情', async () => {
+    listRequests.mockResolvedValue([requestRow('r-new', 'sess-1', '2026-01-01T00:12:00Z')])
+    const wrapper = mountDetail()
+    await flush()
+
+    await inboxTab(wrapper).find('[data-testid="request-card"]').trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/requests/r-new')
+  })
+
+  it('值守等待卡片：仅本会话且 isHoldActive 的提醒出 Stop 卡', async () => {
+    listNotices.mockResolvedValue([
+      holdNotice('n-hold', 'sess-1'),
+      // 等待已结束（hold_ended_at 非空）与已过窗口（超过 11 分钟）都不算等待中。
+      holdNotice('n-done', 'sess-1', { hold_ended_at: new Date().toISOString() }),
+      holdNotice('n-stale', 'sess-1', { created_at: '2026-01-01T00:00:00Z' }),
+    ])
+    const wrapper = mountDetail()
+    await flush()
+
+    const stops = inboxTab(wrapper).findAll('[data-testid="stop-pending"]')
+    expect(stops).toHaveLength(1)
+  })
+
+  it('本会话最近的提醒以提醒行展示，点击标已读并跳提醒详情', async () => {
+    listNotices.mockResolvedValue([
+      noticeRow('n-1', 'sess-1', { title: 'hermes', body: '第一轮的输出' }),
+      noticeRow('n-other', 'other-sess'),
+    ])
+    const wrapper = mountDetail()
+    await flush()
+
+    const tab = inboxTab(wrapper)
+    const rows = tab.findAll('[data-testid="inbox-notice"]')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.text()).toContain('第一轮的输出')
+
+    // 点击行为与收件箱一致：未读标已读 + 跳 /notices/{id}。
+    await rows[0]!.trigger('click')
+    await flush()
+    expect(markNoticeRead).toHaveBeenCalledWith('n-1')
+    expect(pushMock).toHaveBeenCalledWith('/notices/n-1')
+  })
+
+  it('其它会话的数据不出现在收件箱：请求、值守 Stop 卡与提醒都不出现', async () => {
+    listRequests.mockResolvedValue([requestRow('r-other', 'other-sess', '2026-01-01T00:20:00Z')])
+    listNotices.mockResolvedValue([
+      holdNotice('n-hold-other', 'other-sess'),
+      noticeRow('n-other', 'other-sess'),
+    ])
+    const wrapper = mountDetail()
+    await flush()
+
+    const tab = inboxTab(wrapper)
+    expect(tab.findAll('[data-testid="request-card"]')).toHaveLength(0)
+    expect(tab.findAll('[data-testid="stop-pending"]')).toHaveLength(0)
+    expect(tab.findAll('[data-testid="inbox-notice"]')).toHaveLength(0)
+  })
+
+  it('request.created（本会话）实时出现在收件箱', async () => {
+    const wrapper = mountDetail()
+    await flush()
+    expect(inboxTab(wrapper).findAll('[data-testid="request-card"]')).toHaveLength(0)
+
+    // 长轮询派发一条本会话的 request.created：新卡片即时出现，不用手动刷新。
+    dispatchEvent(requestCreatedEvent('r-live', 'sess-1', 1))
+    await flush()
+
+    const summaries = inboxTab(wrapper).findAll('[data-testid="request-card"]').map((card) => card.find('.request-card__summary').text())
+    expect(summaries).toEqual(['摘要-r-live'])
+  })
+
+  it('request.created（其它会话）不进入本会话的收件箱', async () => {
+    const wrapper = mountDetail()
+    await flush()
+
+    dispatchEvent(requestCreatedEvent('r-live-other', 'other-sess', 1))
+    await flush()
+
+    expect(inboxTab(wrapper).findAll('[data-testid="request-card"]')).toHaveLength(0)
+  })
+
+  it('request.updated 把请求收走后列表实时更新', async () => {
+    listRequests.mockResolvedValue([requestRow('r-1', 'sess-1', '2026-01-01T00:12:00Z')])
+    const wrapper = mountDetail()
+    await flush()
+    expect(inboxTab(wrapper).findAll('[data-testid="request-card"]')).toHaveLength(1)
+
+    dispatchEvent({
+      seq: 1,
+      type: StreamEventType.RequestUpdated,
+      ref_id: 'r-1',
+      payload: requestRow('r-1', 'sess-1', '2026-01-01T00:12:00Z', { status: 'denied' }),
+      created_at: '2026-01-02T00:10:00Z',
+    })
+    await flush()
+
+    expect(inboxTab(wrapper).findAll('[data-testid="request-card"]')).toHaveLength(0)
+  })
+
+  it('三者皆空时显示收件箱空态', async () => {
+    const wrapper = mountDetail()
+    await flush()
+
+    const empty = wrapper.find('[data-testid="session-inbox-empty"]')
+    expect(empty.exists()).toBe(true)
+    expect(empty.text()).toContain('这个会话暂时没有待处理的事')
+  })
+
+  it('有待处理请求而提醒为空：提醒分区显示空态', async () => {
+    listRequests.mockResolvedValue([requestRow('r-1', 'sess-1', '2026-01-01T00:12:00Z')])
+    const wrapper = mountDetail()
+    await flush()
+
+    const tab = inboxTab(wrapper)
+    expect(tab.findAll('[data-testid="request-card"]')).toHaveLength(1)
+    const noticesEmpty = tab.find('[data-testid="session-inbox-notices-empty"]')
+    expect(noticesEmpty.exists()).toBe(true)
+    expect(noticesEmpty.text()).toContain('没有提醒')
+    // 有内容在就不算“整个会话没事”。
+    expect(tab.find('[data-testid="session-inbox-empty"]').exists()).toBe(false)
+  })
+
+  it('请求为空而提醒非空：请求分区显示空态，值守等待不显示空态', async () => {
+    // 旧已读提醒：提醒分区有内容，但既不是待处理请求也不是值守等待。
+    listNotices.mockResolvedValue([noticeRow('n-old', 'sess-1', { read_at: '2026-01-01T00:05:00Z' })])
+    const wrapper = mountDetail()
+    await flush()
+
+    const tab = inboxTab(wrapper)
+    const requestsEmpty = tab.find('[data-testid="session-inbox-requests-empty"]')
+    expect(requestsEmpty.exists()).toBe(true)
+    expect(requestsEmpty.text()).toContain('没有待处理的请求')
+    expect(tab.find('[data-testid="session-inbox-notices-empty"]').exists()).toBe(false)
+    expect(tab.findAll('[data-testid="stop-pending"]')).toHaveLength(0)
+    expect(tab.find('[data-testid="session-inbox-empty"]').exists()).toBe(false)
+  })
+
+  it('指令队列与时间线的原有空态不变', async () => {
+    const wrapper = mountDetail()
+    await flush()
+
+    // 指令队列（第二个页签）：原有空态照旧。
+    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="instructions-empty"]').exists()).toBe(true)
+
+    // 时间线（第三个页签）：原有空态照旧。
+    await wrapper.findAll('.van-tab').at(2)!.trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="timeline-empty"]').exists()).toBe(true)
+  })
+
+  it('摘要卡显示短标识与子代理标记', async () => {
+    getClaudeSession.mockResolvedValue(detailRow({ short_key: 'c3d4', sub_agent: true }))
+    const wrapper = mountDetail()
+    await flush()
+
+    const aside = wrapper.find('.session-detail__aside')
+    expect(aside.exists()).toBe(true)
+    expect(aside.text()).toContain('c3d4')
+    expect(aside.text()).toContain('子代理')
+  })
+
+  it('主会话的摘要卡不显示子代理标记', async () => {
+    const wrapper = mountDetail()
+    await flush()
+
+    expect(wrapper.find('.session-detail__aside').text()).not.toContain('子代理')
   })
 })

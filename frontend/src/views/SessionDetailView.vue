@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// 会话详情（api.md 第 8 节，票 14）：会话摘要、指令队列（列表、提交、
-// 撤销排队中的指令）与事件时间线（只含元数据：事件名、处理结果、
-// HTTP 状态、延迟与请求 ID，不含载荷内容）。
+// 会话详情（api.md 第 8 节，票 14/05）：会话摘要、收件箱页签（本会话的
+// 待处理与提醒，票 05）、指令队列（列表、提交、撤销排队中的指令）与事
+// 件时间线（只含元数据：事件名、处理结果、HTTP 状态、延迟与请求 ID，
+// 不含载荷内容）。
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -11,7 +12,11 @@ import { cancelInstruction, createInstruction, getClaudeSession, getSettings, li
 import type { Instruction, SessionDetail, SessionEvent } from '@/api/schema'
 import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
+import SessionChip from '@/components/SessionChip.vue'
+import SessionInboxPanel from '@/components/SessionInboxPanel.vue'
+import { useNoticesStore } from '@/stores/notices'
 import { useRealtimeStore } from '@/stores/realtime'
+import { useRequestsStore } from '@/stores/requests'
 
 const BODY_MAX = 9000
 
@@ -29,6 +34,9 @@ const loadFailed = ref(false)
 const sessionMissing = ref(false)
 
 const realtime = useRealtimeStore()
+// 收件箱页签（票 05）的数据源：全局 store，由长轮询喂，本页按会话 ID 过滤。
+const requests = useRequestsStore()
+const notices = useNoticesStore()
 
 const body = ref('')
 // 送达时机（ADR-0008）：默认下一轮结束；可同时选择下次提交提示词。
@@ -87,9 +95,36 @@ function stateLabel(detail: SessionDetail): string {
   return key === undefined ? (detail.state ?? '') : t(key)
 }
 
+// identityName 会话展示名（spec 4.1）：title 优先，回退后端拼好的
+// display_name，再回退项目名；与组头、提醒行的取名同一优先级。
+const identityName = computed(() => {
+  const row = session.value
+  if (row === null) return ''
+  if (row.title !== undefined && row.title !== '') return row.title
+  if (row.display_name !== '') return row.display_name
+  return row.project_name ?? ''
+})
+
+// showIdentity 摘要卡的短标识行：名字与短标识都没有就不渲染，避免
+// SessionChip 降级成“会话已清理”误导（会话详情本身存在，行就在）。
+const showIdentity = computed(() => {
+  const row = session.value
+  return row !== null && (identityName.value !== '' || row.short_key !== '')
+})
+
+// ensureInboxStores（票 05）：收件箱页签的数据来自全局 requests/notices
+// store，挂载时补齐加载。requests 只在没拉过时全量拉一次；notices.load
+// 自带“已加载则跳过”，两个入口都不会重复打接口——收件箱页已加载时这里
+// 直接复用内存数据，之后随长轮询实时更新。
+function ensureInboxStores(): void {
+  if (!requests.loadedOnce && !requests.loading) void requests.refreshPending().catch(() => undefined)
+  void notices.load().catch(() => undefined)
+}
+
 onMounted(() => {
   seenSeq = realtime.lastSeq
   refresh().catch(() => undefined)
+  ensureInboxStores()
   getSettings()
     .then((row) => {
       instructionTemplates.value = row.instruction_templates
@@ -218,12 +253,18 @@ function goBack(): void {
     <van-empty v-if="sessionMissing" :description="t('sessions.sessionMissing')" data-testid="session-missing" />
     <template v-else-if="session !== null && !sessionMissing">
       <div class="session-detail__content">
-        <!-- 桌面端两栏：左列会话摘要（吸顶），右列指令队列/时间线；窄宽度堆叠 -->
+        <!-- 桌面端两栏：左列会话摘要（吸顶），右列收件箱/指令队列/时间线；窄宽度堆叠 -->
         <div class="session-detail__panes">
           <aside class="session-detail__aside">
             <van-cell-group inset class="session-detail__meta">
               <van-cell :title="t('sessions.detailTitle')" :value="stateLabel(session)" data-testid="session-state" />
               <van-cell v-if="session.title !== undefined && session.title !== ''" :title="t('sessions.titleLabel')" :value="session.title" data-testid="session-title" />
+              <!-- 短标识与子代理标记（票 05，spec 4.1）：SessionChip 静态形态 -->
+              <van-cell v-if="showIdentity" :title="t('sessions.sessionLabel')" data-testid="session-identity">
+                <template #value>
+                  <SessionChip :name="identityName" :short-key="session.short_key" :sub-agent="session.sub_agent" />
+                </template>
+              </van-cell>
               <van-cell v-if="session.project_name !== undefined" :title="t('request.project')" :value="session.project_name" />
               <van-cell v-if="session.cwd !== undefined" :title="t('request.workingDir')" :label="session.cwd" />
               <van-cell :title="t('sessions.tokenLabel')" :value="session.token_name ?? '—'" />
@@ -234,6 +275,13 @@ function goBack(): void {
 
           <div class="session-detail__main">
             <van-tabs class="session-detail__tabs" @change="switchTab">
+            <!-- 收件箱（票 05）：默认页签，本会话的待处理与提醒都在这里 -->
+            <van-tab :title="t('sessions.inboxTab')" name="inbox">
+              <!-- 注意：prop 名带大写 I，绑定必须写 :sessionID（:session-id
+                   会被 Vue 识别成 sessionId，接不上这个 prop）。 -->
+              <SessionInboxPanel :sessionID="sessionID" />
+            </van-tab>
+
             <!-- 指令队列 -->
             <van-tab :title="t('sessions.instructions')">
               <van-form @submit="send">

@@ -288,6 +288,11 @@ export default {
     pendingCount: '{n} 条待处理',
     empty: '还没有会话',
     detailTitle: '会话详情',
+    // 收件箱页签（票 05，spec 4.3）：本会话的待处理与提醒，默认页签。
+    inboxTab: '收件箱',
+    inboxEmpty: '这个会话暂时没有待处理的事',
+    inboxRequestsEmpty: '没有待处理的请求',
+    inboxNoticesEmpty: '没有提醒',
     instructions: '指令队列',
     instructionsEmpty: '没有指令',
     instructionPlaceholder: '写给这个会话的指令，在下一个可送达的时机交给 Claude',
@@ -308,6 +313,8 @@ export default {
     statusCancelled: '已撤销',
     sessionMissing: '会话不存在，或不属于当前用户。',
     titleLabel: '标题',
+    // 摘要卡的会话标识行（票 05）：展示名 + 短标识 + 子代理标记。
+    sessionLabel: '会话',
     tokenLabel: '来源接入',
     lastEvent: '最近活动',
     queuedLabel: '排队指令',

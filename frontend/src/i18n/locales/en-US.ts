@@ -289,6 +289,11 @@ export default {
     pendingCount: '{n} pending',
     empty: 'No sessions yet',
     detailTitle: 'Session',
+    // Inbox tab (ticket 05, spec 4.3): this session's pending items and notices, the default tab.
+    inboxTab: 'Inbox',
+    inboxEmpty: 'Nothing is waiting in this session',
+    inboxRequestsEmpty: 'No pending requests',
+    inboxNoticesEmpty: 'No notices',
     instructions: 'Instruction queue',
     instructionsEmpty: 'No instructions',
     deliverOn: 'Deliver at',
@@ -309,6 +314,8 @@ export default {
     statusCancelled: 'Cancelled',
     sessionMissing: 'Session not found, or not owned by the current user.',
     titleLabel: 'Title',
+    // Session identity row in the summary card (ticket 05): display name + short key + sub-agent mark.
+    sessionLabel: 'Session',
     tokenLabel: 'Source integration',
     lastEvent: 'Last activity',
     queuedLabel: 'Queued instructions',

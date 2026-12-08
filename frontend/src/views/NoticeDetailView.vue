@@ -1,17 +1,20 @@
 <script setup lang="ts">
-// 提醒详情（票 01）：按类型分派的标题与图标、会话行、时间、“等待中 /
-// 等待已结束”标签与正文全文；值守等待中的 turn_finished 给出与收件箱
-// 卡片相同的“发送并继续 / 结束等待”。打开时未读才标已读；等待期间每
-// 5 秒补拉一次（票 08 落地后改事件驱动），窗口结束或离开页面即停。
+// 提醒详情（票 01，会话行随票 05 收尾）：按类型分派的标题与图标、会话
+// 行、时间、“等待中 / 等待已结束”标签与正文全文；值守等待中的
+// turn_finished 给出与收件箱卡片相同的“发送并继续 / 结束等待”。打开时
+// 未读才标已读；等待期间每 5 秒补拉一次（票 08 落地后改事件驱动），
+// 窗口结束或离开页面即停。会话行直接用条目自带的 session 块（票 03）
+// 渲染，不再调会话接口。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { createInstruction, endNoticeHold, getClaudeSession, getNotice, markNoticeRead } from '@/api/endpoints'
-import type { NoticeItem, SessionDetail } from '@/api/schema'
+import { createInstruction, endNoticeHold, getNotice, markNoticeRead } from '@/api/endpoints'
+import type { NoticeItem } from '@/api/schema'
 import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
+import SessionChip from '@/components/SessionChip.vue'
 import { useNoticesStore } from '@/stores/notices'
 import { isHoldActive } from '@/notices/hold'
 import { noticeViewOf } from '@/notices/view'
@@ -23,7 +26,6 @@ const notices = useNoticesStore()
 
 const noticeID = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
 const notice = ref<NoticeItem | null>(null)
-const session = ref<SessionDetail | null>(null)
 const missing = ref(false)
 const loadFailed = ref(false)
 const reply = ref('')
@@ -47,6 +49,18 @@ const view = computed(() => {
   return noticeViewOf(row, t)
 })
 
+// sessionChip（票 01 收尾，spec 4.5/9）：会话行用条目自带的 session 块
+// 渲染；块缺失（旧服务端载荷）或 exists=false（会话行已被到期清理）时
+// 没有可去的会话——名字与短标识都给空，SessionChip 降级为“会话已清理”，
+// 整行不可点。映射与 NoticeRow 的 chip 同源，不另起一套。
+const sessionChip = computed<{ name: string; shortKey: string; subAgent: boolean; exists: boolean } | null>(() => {
+  const row = notice.value
+  if (row === null) return null
+  const block = row.session
+  if (block === undefined || !block.exists) return { name: '', shortKey: '', subAgent: false, exists: false }
+  return { name: block.display_name, shortKey: block.short_key, subAgent: block.sub_agent, exists: true }
+})
+
 onMounted(() => {
   load().catch(() => undefined)
 })
@@ -61,7 +75,6 @@ async function load(): Promise<void> {
     loadFailed.value = false
     notice.value = row
     markReadOnce(row)
-    await loadSession(row.session_id)
     if (holdActive.value) startPolling()
     else stopPolling()
   } catch (err) {
@@ -96,15 +109,6 @@ function markReadOnce(row: NoticeItem): void {
     return
   }
   void runQuietly(markNoticeRead(row.id))
-}
-
-async function loadSession(sessionID: string): Promise<void> {
-  if (sessionID === '') return
-  try {
-    session.value = await getClaudeSession(sessionID)
-  } catch {
-    session.value = null // 会话行已被到期清理：会话行整块隐藏
-  }
 }
 
 // 轮询只在等待窗口内跑：窗口结束（hold_ended_at 落值）或离开页面即停。
@@ -166,9 +170,12 @@ async function endWait(): Promise<void> {
   }
 }
 
+// openSession 进会话详情的收件箱页签（票 05 的落点）：会话行已被到期
+// 清理（exists=false）或块缺失时没有去处，点击直接忽略。
 function openSession(): void {
   const row = notice.value
-  if (row !== null && row.session_id !== '') router.push(`/sessions/${row.session_id}`)
+  if (row === null || row.session_id === '' || !sessionChip.value?.exists) return
+  router.push(`/sessions/${row.session_id}`)
 }
 </script>
 
@@ -199,18 +206,20 @@ function openSession(): void {
           <span data-testid="notice-created">{{ formatDate(notice.created_at) }}</span>
         </div>
 
+        <!-- 会话行（票 05 收尾）：条目自带 session 块，块缺失或
+             exists=false 降级为“会话已清理”且整行不可点（spec 9）。 -->
         <button
-          v-if="session !== null"
+          v-if="sessionChip !== null"
           type="button"
-          class="notice-detail__session card card--hover"
+          class="notice-detail__session card"
+          :class="{ 'notice-detail__session--gone': !sessionChip.exists }"
           data-testid="notice-session"
           @click="openSession"
         >
           <span class="notice-detail__session-main">
-            <span class="notice-detail__session-name">{{ session.project_name }}</span>
-            <span class="notice-detail__session-cwd">{{ session.cwd }}</span>
+            <SessionChip :name="sessionChip.name" :short-key="sessionChip.shortKey" :sub-agent="sessionChip.subAgent" />
           </span>
-          <van-icon name="arrow" />
+          <van-icon v-if="sessionChip.exists" name="arrow" />
         </button>
 
         <p v-if="notice.body !== ''" class="notice-detail__body-text">{{ notice.body }}</p>
@@ -314,6 +323,19 @@ function openSession(): void {
     width: 100%;
     padding: var(--sp-3) var(--sp-4);
     text-align: left;
+
+    .session-chip {
+      min-width: 0;
+    }
+  }
+
+  // 已清理：没有去处，弱化为纯文本，不再有可点的悬停感。
+  &__session--gone {
+    cursor: default;
+
+    &:active {
+      background: var(--surface);
+    }
   }
 
   &__session-main {
@@ -322,20 +344,6 @@ function openSession(): void {
     display: flex;
     flex-direction: column;
     gap: 2px;
-  }
-
-  &__session-name {
-    font-size: var(--fs-14);
-    font-weight: 600;
-    color: var(--ink-1);
-  }
-
-  &__session-cwd {
-    font-size: var(--fs-11);
-    color: var(--ink-4);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   &__body-text {
