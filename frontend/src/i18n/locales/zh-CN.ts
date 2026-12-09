@@ -293,6 +293,15 @@ export default {
     inboxEmpty: '这个会话暂时没有待处理的事',
     inboxRequestsEmpty: '没有待处理的请求',
     inboxNoticesEmpty: '没有提醒',
+    // 对话页签（remote-agent 票 04，spec 3.5）：仅远程会话显示；回合中
+    // 发送并入当前轮（steering）。
+    chatTab: '对话',
+    chatEmpty: '还没有消息，发送第一条开始对话',
+    chatPlaceholder: '输入消息，随时发送',
+    chatSend: '发送',
+    chatSendFailed: '发送失败',
+    chatSteering: '将并入当前轮',
+    chatUnsupported: '暂不支持的内容类型',
     instructions: '指令队列',
     instructionsEmpty: '没有指令',
     instructionPlaceholder: '写给这个会话的指令，在下一个可送达的时机交给 Claude',

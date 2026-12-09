@@ -15,8 +15,9 @@ import { describe, expect, it } from 'vitest'
 
 const srcRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
-// v-html 白名单（POSIX 风格相对路径）：全站唯一许可位置是提醒详情正文。
-const V_HTML_ALLOWLIST = ['/views/NoticeDetailView.vue']
+// v-html 白名单（POSIX 风格相对路径）：许可位置=提醒详情正文与远程会话
+// 的对话正文（票 04 的 MarkdownBody 组件，同一消毒通道 renderMarkdown）。
+const V_HTML_ALLOWLIST = ['/views/NoticeDetailView.vue', '/components/MarkdownBody.vue']
 
 // relPath 归一化为 POSIX 风格相对路径：Windows 下路径分隔符是反斜杠，
 // 白名单按 / 比较。

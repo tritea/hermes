@@ -12,6 +12,7 @@ import {
   hookConfigSchema,
   instructionSchema,
   issuedLoginSchema,
+  messagesPageSchema,
   noticeItemSchema,
   noticesListSchema,
   requestsListSchema,
@@ -38,6 +39,7 @@ import type {
   HookConfig,
   Instruction,
   IssuedLogin,
+  MessagesPage,
   NoticeItem,
   RequestDetail,
   RequestStats,
@@ -356,6 +358,32 @@ export function createInstruction(
 
 export function cancelInstruction(instructionID: string): Promise<void> {
   return request({ method: 'DELETE', path: `/instructions/${instructionID}`, schema: voidSchema }).then(() => undefined)
+}
+
+// —— 远程会话消息（remote-agent 票 04，spec 3.5/5）。REST 增量拉 + 轻量
+// agent.message 信号（事件只带 max_seq，正文一律经这里回拉）；POST 的
+// 服务端落地与 WS 下发是票 02 范围，客户端先按契约就位。 ——
+
+// listSessionMessages 拉一页消息：after 传本地已有最大 seq（首页传 0），
+// limit 契约定 100；has_more=true 时调用方循环续拉，直到拉平。
+export function listSessionMessages(sessionID: string, after: number, limit = 100): Promise<MessagesPage> {
+  return request({
+    method: 'GET',
+    path: `/sessions/${sessionID}/messages?after=${after}&limit=${limit}`,
+    schema: messagesPageSchema,
+  }).then((r) => r.data)
+}
+
+// sendSessionMessage 给远程会话发一条消息：回合中发送由服务端并入当前轮
+// （steering，UI 负责标注）；回应无正文——新消息经 agent.message 事件
+// 回流后按 seq 增量拉取，前端不做本地插值。
+export function sendSessionMessage(sessionID: string, text: string): Promise<void> {
+  return request({
+    method: 'POST',
+    path: `/sessions/${sessionID}/messages`,
+    body: { text },
+    schema: voidSchema,
+  }).then(() => undefined)
 }
 
 // —— 提醒（api.md 第 7 节，票 13 落地） ——

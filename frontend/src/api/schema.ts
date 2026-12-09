@@ -46,6 +46,9 @@ export const StreamEventType = {
   NoticeUpdated: 'notice.updated',
   SessionUpdated: 'session.updated',
   InstructionUpdated: 'instruction.updated',
+  // 远程会话的轻量消息信号（remote-agent 票 04，spec 3.5/5）：载荷只有
+  // claude_session_id 与 max_seq，不含正文——客户端按 seq 回拉增量。
+  AgentMessage: 'agent.message',
 } as const
 
 // —— 认证与用户（api.md 第 5 节） ——
@@ -331,6 +334,11 @@ export const sessionSummarySchema = z.object({
   // 缺键时解析结果仍是 0（不是 undefined），解析不失败；外层 optional 只
   // 放宽静态类型，存量手写 fixture 才能省略这个键。
   pending_requests: z.number().default(0).optional(),
+  // 会话来源（remote-agent 票 04）：agent = 远程代理托管的会话，会话详情
+  // 据此显示“对话”页签，列表用它做“远程”标记。default 在内层 + optional
+  // 在外层（与 pending_requests 同一模式）：旧服务端缺键解析成 'hook'，
+  // 存量手写 fixture 才能省略这个键。
+  source: z.enum(['hook', 'agent']).default('hook').optional(),
 })
 
 // 会话详情：列表条目加排队指令数与首见/结束时间点（api.md 第 8 节）。
@@ -358,6 +366,28 @@ export const sessionEventSchema = z.object({
 
 export const sessionEventsListSchema = z.object({
   items: z.array(sessionEventSchema),
+})
+
+// —— 远程会话消息（remote-agent 票 04，spec 3.5）——
+
+// agent_messages 行（spec 3 决策 4：文本记录级加密在服务端，前端拿到的是
+// 已解密正文）。role 与 content_type 是封闭词汇（role ∈ user/assistant/
+// system；content_type ∈ text，image 预留），但解析按普通字符串收——
+// schema.ts 头注的同一约定：服务端新增取值时旧前端把该条消息降级成占位
+// 卡即可，不能让解析失败把整个消息流拉取打挂。
+export const agentMessageSchema = z.object({
+  seq: z.number(),
+  role: z.string(),
+  content_type: z.string(),
+  text: z.string(),
+  created_at: z.string(),
+})
+
+// GET /sessions/{id}/messages 的一页：after=本地最大 seq 增量拉，页大小
+// 契约 limit=100；has_more=true 时调用方循环续拉。
+export const messagesPageSchema = z.object({
+  messages: z.array(agentMessageSchema),
+  has_more: z.boolean(),
 })
 
 // —— 管理员（api.md 第 11 节，票 14） ——
@@ -481,6 +511,8 @@ export type Instruction = z.infer<typeof instructionSchema>
 export type SessionSummary = z.infer<typeof sessionSummarySchema>
 export type SessionDetail = z.infer<typeof sessionDetailSchema>
 export type SessionEvent = z.infer<typeof sessionEventSchema>
+export type AgentMessage = z.infer<typeof agentMessageSchema>
+export type MessagesPage = z.infer<typeof messagesPageSchema>
 export type AdminUser = z.infer<typeof adminUserSchema>
 export type AdminSettings = z.infer<typeof adminSettingsSchema>
 export type AdminStats = z.infer<typeof adminStatsSchema>

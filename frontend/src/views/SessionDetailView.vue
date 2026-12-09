@@ -12,6 +12,7 @@ import { cancelInstruction, createInstruction, getClaudeSession, getSettings, li
 import type { Instruction, SessionDetail, SessionEvent } from '@/api/schema'
 import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
+import SessionChatPanel from '@/components/SessionChatPanel.vue'
 import SessionChip from '@/components/SessionChip.vue'
 import SessionInboxPanel from '@/components/SessionInboxPanel.vue'
 import { useNoticesStore } from '@/stores/notices'
@@ -152,10 +153,20 @@ async function refresh(): Promise<void> {
   }
 }
 
+// 远程会话（remote-agent 票 04，spec 3.11）：source=agent 的会话才显示
+// “对话”页签；旧服务端缺 source 解析为 hook，hook 会话不出现。
+const isRemote = computed(() => session.value?.source === 'agent')
+// steering 标注（spec 3.5）：会话 running 时发消息并入当前轮，面板旁注。
+const chatRunning = computed(() => session.value?.state === 'running')
+// chatOpened 首次进入对话页签才挂载面板（契约“打开页签拉”）：详情页
+// 打开时不为还没看过的消息流打接口；挂载后常驻，事件增量在后台继续跟进。
+const chatOpened = ref(false)
+
 // switchTab 每次进入时间线 tab 都重新拉取：挂起中的 Stop 在入口记录落库
 // 后才会出现，回来切 tab 时不能拿旧列表。
 async function switchTab(name: string | number): Promise<void> {
   if (name === 'timeline') await loadEvents()
+  if (name === 'chat') chatOpened.value = true
 }
 
 // eventTouchesSession 判断实时事件是否属于当前会话：提醒载荷带
@@ -280,6 +291,12 @@ function goBack(): void {
               <!-- 注意：prop 名带大写 I，绑定必须写 :sessionID（:session-id
                    会被 Vue 识别成 sessionId，接不上这个 prop）。 -->
               <SessionInboxPanel :sessionID="sessionID" />
+            </van-tab>
+
+            <!-- 对话页签（remote-agent 票 04，spec 3.11）：仅远程会话显示；
+                 首次进入才挂载面板，prop 绑定同上须写 :sessionID。 -->
+            <van-tab v-if="isRemote" :title="t('sessions.chatTab')" name="chat">
+              <SessionChatPanel v-if="chatOpened" :sessionID="sessionID" :running="chatRunning" />
             </van-tab>
 
             <!-- 指令队列 -->
