@@ -144,24 +144,24 @@ func historyItemView(row *model.RequestHistoryRow, now time.Time) gin.H {
 
 // stats 处理 GET /requests/stats?from=&to=（P2-01，api.md 第 7 节）。
 //
-//	@Summary		请求统计
-//	@Description	当前用户时间范围内的请求统计：总数、pending/已决策数、按状态/
-//	@Description	决策类型/决策来源的构成、平均与中位等待时长（created→decided_at，
-//	@Description	未决策不计）、超时率（expired/denied_timeout 占比）、本地先处理率
-//	@Description	（client_gone 占比）、高风险占比、按接入/项目/工具的分布；
-//	@Description	turn_count 是时间范围内 Stop 入口事件数的近似轮次
-//	@Description	（turn_count_approx 恒为 true：一轮结束对应一次 Stop，
-//	@Description	但压缩继续、异常中断会偏离；入口记录超保留期整行删除，不计入）。
-//	@Description	from/to 缺省近 7 天；from 不早于 to 回 400。
-//	@Tags			请求与决策
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			from	query		string					false	"范围起点（RFC3339），缺省 now-7d"
-//	@Param			to		query		string					false	"范围终点（RFC3339），缺省 now"
-//	@Success		200		{object}	http.RequestStatsDoc	"{total, pending, decided, by_status, ...}"
-//	@Failure		400		{object}	httpx.Envelope			"validation_failed：时间范围不合法"
-//	@Failure		401		{object}	httpx.Envelope			"unauthorized"
-//	@Router			/api/v1/requests/stats [get]
+// @Summary     请求统计
+// @Description 当前用户时间范围内的请求统计：总数、pending/已决策数、按状态/
+// @Description 决策类型/决策来源的构成、平均与中位等待时长（created→decided_at，
+// @Description 未决策不计）、超时率（expired/denied_timeout 占比）、本地先处理率
+// @Description （client_gone 占比）、高风险占比、按接入/项目/工具的分布；
+// @Description turn_count 是时间范围内 Stop 入口事件数的近似轮次
+// @Description （turn_count_approx 恒为 true：一轮结束对应一次 Stop，
+// @Description 但压缩继续、异常中断会偏离；入口记录超保留期整行删除，不计入）。
+// @Description from/to 缺省近 7 天；from 不早于 to 回 400。
+// @Tags        请求与决策
+// @Produce     json
+// @Security    BearerAuth
+// @Param       from query    string               false "范围起点（RFC3339），缺省 now-7d"
+// @Param       to   query    string               false "范围终点（RFC3339），缺省 now"
+// @Success     200  {object} http.RequestStatsDoc "{total, pending, decided, by_status, ...}"
+// @Failure     400  {object} httpx.Envelope       "validation_failed：时间范围不合法"
+// @Failure     401  {object} httpx.Envelope       "unauthorized"
+// @Router      /api/v1/requests/stats [get]
 func (h *requestHandlers) stats(c *gin.Context) {
 	toRaw, fromRaw := c.Query("to"), c.Query("from")
 	now := h.now()
@@ -232,30 +232,30 @@ func bucketsView(buckets []model.RequestStatBucket) []gin.H {
 
 // exportCSV 处理 GET /requests/export.csv（P2-01，api.md 第 7 节）。
 //
-//	@Summary		导出请求历史 CSV
-//	@Description	与列表接口同一套筛选参数（同解析、同默认值），把匹配的
-//	@Description	请求元数据导出为 CSV：id、created_at、kind、tool_name、summary、
-//	@Description	status、decision_type、decision_via、risk_flags、token_name、
-//	@Description	project、wait_seconds。不含加密正文。防公式注入：以
-//	@Description	= + - @ 开头的单元格加前导单引号。UTF-8 带 BOM，Excel 直接打开
-//	@Description	中文不乱码。最多导出 10000 行（护栏），不翻页。
-//	@Tags			请求与决策
-//	@Produce		text/csv
-//	@Security		BearerAuth
-//	@Param			status			query		string			false	"pending | done | all，默认 pending"
-//	@Param			kind			query		string			false	"permission | question | plan"
-//	@Param			tool_name		query		string			false	"工具名精确匹配"
-//	@Param			token_id		query		string			false	"上报 API Token 的 ID"
-//	@Param			session_id		query		string			false	"会话行 ID"
-//	@Param			from			query		string			false	"created_at 下界（RFC3339，含）"
-//	@Param			to				query		string			false	"created_at 上界（RFC3339，含）"
-//	@Param			risk			query		bool			false	"true 时只取 risk_flags 非空的行"
-//	@Param			decision_via	query		string			false	"web | api | system"
-//	@Param			q				query		string			false	"summary 子串（≤200 字）"
-//	@Success		200				{string}	string			"CSV 文本（attachment 下载）"
-//	@Failure		400				{object}	httpx.Envelope	"validation_failed：筛选参数不合法"
-//	@Failure		401				{object}	httpx.Envelope	"unauthorized"
-//	@Router			/api/v1/requests/export.csv [get]
+// @Summary     导出请求历史 CSV
+// @Description 与列表接口同一套筛选参数（同解析、同默认值），把匹配的
+// @Description 请求元数据导出为 CSV：id、created_at、kind、tool_name、summary、
+// @Description status、decision_type、decision_via、risk_flags、token_name、
+// @Description project、wait_seconds。不含加密正文。防公式注入：以
+// @Description = + - @ 开头的单元格加前导单引号。UTF-8 带 BOM，Excel 直接打开
+// @Description 中文不乱码。最多导出 10000 行（护栏），不翻页。
+// @Tags        请求与决策
+// @Produce     text/csv
+// @Security    BearerAuth
+// @Param       status       query    string         false "pending | done | all，默认 pending"
+// @Param       kind         query    string         false "permission | question | plan"
+// @Param       tool_name    query    string         false "工具名精确匹配"
+// @Param       token_id     query    string         false "上报 API Token 的 ID"
+// @Param       session_id   query    string         false "会话行 ID"
+// @Param       from         query    string         false "created_at 下界（RFC3339，含）"
+// @Param       to           query    string         false "created_at 上界（RFC3339，含）"
+// @Param       risk         query    bool           false "true 时只取 risk_flags 非空的行"
+// @Param       decision_via query    string         false "web | api | system"
+// @Param       q            query    string         false "summary 子串（≤200 字）"
+// @Success     200          {string} string         "CSV 文本（attachment 下载）"
+// @Failure     400          {object} httpx.Envelope "validation_failed：筛选参数不合法"
+// @Failure     401          {object} httpx.Envelope "unauthorized"
+// @Router      /api/v1/requests/export.csv [get]
 func (h *requestHandlers) exportCSV(c *gin.Context) {
 	filter, ok := parseRequestFilter(c)
 	if !ok {

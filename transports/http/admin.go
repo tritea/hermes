@@ -66,22 +66,22 @@ type adminSetStatusReq struct {
 
 // setUserStatus 处理 PATCH /admin/users/{id}。
 //
-//	@Summary		启停用户
-//	@Description	在 active 与 disabled 之间切换（api.md 第 11 节）。不能停用自己，也不能停用最后一个 active 管理员，409 conflict。
-//	@Description	停用即该用户全部登录下线、全部 API Token 吊销、挂起的调用立即回空回应（请求转 abandoned）。
-//	@Tags			管理员
-//	@Accept			json
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			id		path		string					true	"用户 ID"
-//	@Param			body	body		http.AdminSetStatusDoc	true	"目标状态"
-//	@Success		200		{object}	http.AdminUserDoc		"更新后的用户"
-//	@Failure		400		{object}	httpx.Envelope			"validation_failed：status 不合法"
-//	@Failure		401		{object}	httpx.Envelope			"unauthorized"
-//	@Failure		403		{object}	httpx.Envelope			"forbidden：需要管理员角色"
-//	@Failure		404		{object}	httpx.Envelope			"not_found：用户不存在"
-//	@Failure		409		{object}	httpx.Envelope			"conflict：不能停用自己或最后一个 active 管理员"
-//	@Router			/api/v1/admin/users/{id} [patch]
+// @Summary     启停用户
+// @Description 在 active 与 disabled 之间切换（api.md 第 11 节）。不能停用自己，也不能停用最后一个 active 管理员，409 conflict。
+// @Description 停用即该用户全部登录下线、全部 API Token 吊销、挂起的调用立即回空回应（请求转 abandoned）。
+// @Tags        管理员
+// @Accept      json
+// @Produce     json
+// @Security    BearerAuth
+// @Param       id   path     string                 true "用户 ID"
+// @Param       body body     http.AdminSetStatusDoc true "目标状态"
+// @Success     200  {object} http.AdminUserDoc      "更新后的用户"
+// @Failure     400  {object} httpx.Envelope         "validation_failed：status 不合法"
+// @Failure     401  {object} httpx.Envelope         "unauthorized"
+// @Failure     403  {object} httpx.Envelope         "forbidden：需要管理员角色"
+// @Failure     404  {object} httpx.Envelope         "not_found：用户不存在"
+// @Failure     409  {object} httpx.Envelope         "conflict：不能停用自己或最后一个 active 管理员"
+// @Router      /api/v1/admin/users/{id} [patch]
 func (h *adminHandlers) setUserStatus(c *gin.Context) {
 	var req adminSetStatusReq
 	if !bindJSON(c, &req) {
@@ -98,17 +98,17 @@ func (h *adminHandlers) setUserStatus(c *gin.Context) {
 
 // resetEmail 处理 POST /admin/users/{id}/reset-email。
 //
-//	@Summary		触发重置邮件
-//	@Description	给该用户本人发一封重置口令的邮件（api.md 第 11 节、ADR-0005：管理员不经手令牌）。202，回应恒定。
-//	@Tags			管理员
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			id	path		string	true	"用户 ID"
-//	@Success		202	{object}	httpx.Envelope
-//	@Failure		401	{object}	httpx.Envelope	"unauthorized"
-//	@Failure		403	{object}	httpx.Envelope	"forbidden：需要管理员角色"
-//	@Failure		404	{object}	httpx.Envelope	"not_found：用户不存在"
-//	@Router			/api/v1/admin/users/{id}/reset-email [post]
+// @Summary     触发重置邮件
+// @Description 给该用户本人发一封重置口令的邮件（api.md 第 11 节、ADR-0005：管理员不经手令牌）。202，回应恒定。
+// @Tags        管理员
+// @Produce     json
+// @Security    BearerAuth
+// @Param       id  path     string true "用户 ID"
+// @Success     202 {object} httpx.Envelope
+// @Failure     401 {object} httpx.Envelope "unauthorized"
+// @Failure     403 {object} httpx.Envelope "forbidden：需要管理员角色"
+// @Failure     404 {object} httpx.Envelope "not_found：用户不存在"
+// @Router      /api/v1/admin/users/{id}/reset-email [post]
 func (h *adminHandlers) resetEmail(c *gin.Context) {
 	err := h.admin.SendResetEmail(c.Request.Context(), userIDOf(c), c.Param("id"))
 	if err != nil {
@@ -125,20 +125,20 @@ type adminQuotaReq struct {
 
 // patchQuota 处理 PATCH /admin/users/{id}/quota。
 //
-//	@Summary		调整额度
-//	@Description	调整该用户的额度覆盖（api.md 第 11 节）：max_tokens 0-20、max_holds 0-30；键缺席不动，显式 null 跟全局默认。调整即时生效。
-//	@Tags			管理员
-//	@Accept			json
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			id		path		string				true	"用户 ID"
-//	@Param			body	body		http.AdminQuotaDoc	true	"额度"
-//	@Success		200		{object}	http.AdminUserDoc	"更新后的用户（含 max_tokens/max_holds）"
-//	@Failure		400		{object}	httpx.Envelope		"validation_failed：数值超范围"
-//	@Failure		401		{object}	httpx.Envelope		"unauthorized"
-//	@Failure		403		{object}	httpx.Envelope		"forbidden：需要管理员角色"
-//	@Failure		404		{object}	httpx.Envelope		"not_found：用户不存在"
-//	@Router			/api/v1/admin/users/{id}/quota [patch]
+// @Summary     调整额度
+// @Description 调整该用户的额度覆盖（api.md 第 11 节）：max_tokens 0-20、max_holds 0-30；键缺席不动，显式 null 跟全局默认。调整即时生效。
+// @Tags        管理员
+// @Accept      json
+// @Produce     json
+// @Security    BearerAuth
+// @Param       id   path     string             true "用户 ID"
+// @Param       body body     http.AdminQuotaDoc true "额度"
+// @Success     200  {object} http.AdminUserDoc  "更新后的用户（含 max_tokens/max_holds）"
+// @Failure     400  {object} httpx.Envelope     "validation_failed：数值超范围"
+// @Failure     401  {object} httpx.Envelope     "unauthorized"
+// @Failure     403  {object} httpx.Envelope     "forbidden：需要管理员角色"
+// @Failure     404  {object} httpx.Envelope     "not_found：用户不存在"
+// @Router      /api/v1/admin/users/{id}/quota [patch]
 func (h *adminHandlers) patchQuota(c *gin.Context) {
 	var req adminQuotaReq
 	if !bindJSON(c, &req) {
@@ -185,20 +185,20 @@ func quotaValueOf(raw json.RawMessage) (*servicesadmin.QuotaValue, error) {
 
 // listUsers 处理 GET /admin/users?q=&status=&page&limit。
 //
-//	@Summary		管理员用户列表
-//	@Description	分页返回全部用户（api.md 第 11 节）：id、email、role、status、created_at、last_login_at。
-//	@Tags			管理员
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			q		query		string	false	"按邮箱子串搜索"
-//	@Param			status	query		string	false	"pending、active 或 disabled"
-//	@Param			page	query		int		false	"页码，默认 1"
-//	@Param			limit	query		int		false	"每页条数，默认 20，最大 100"
-//	@Success		200		{object}	http.AdminUsersPageDoc
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed：status 不合法"
-//	@Failure		401		{object}	httpx.Envelope	"unauthorized"
-//	@Failure		403		{object}	httpx.Envelope	"forbidden：需要管理员角色"
-//	@Router			/api/v1/admin/users [get]
+// @Summary     管理员用户列表
+// @Description 分页返回全部用户（api.md 第 11 节）：id、email、role、status、created_at、last_login_at。
+// @Tags        管理员
+// @Produce     json
+// @Security    BearerAuth
+// @Param       q      query    string false "按邮箱子串搜索"
+// @Param       status query    string false "pending、active 或 disabled"
+// @Param       page   query    int    false "页码，默认 1"
+// @Param       limit  query    int    false "每页条数，默认 20，最大 100"
+// @Success     200    {object} http.AdminUsersPageDoc
+// @Failure     400    {object} httpx.Envelope "validation_failed：status 不合法"
+// @Failure     401    {object} httpx.Envelope "unauthorized"
+// @Failure     403    {object} httpx.Envelope "forbidden：需要管理员角色"
+// @Router      /api/v1/admin/users [get]
 func (h *adminHandlers) listUsers(c *gin.Context) {
 	page, limit, ok := pageParams(c)
 	if !ok {
@@ -244,15 +244,15 @@ func adminUserView(v *model.AdminUserView) gin.H {
 
 // getSettings 处理 GET /admin/settings。
 //
-//	@Summary		系统设置
-//	@Description	返回系统设置（api.md 第 11 节）：v1 只有注册开关。
-//	@Tags			管理员
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Success		200	{object}	http.AdminSettingsDoc
-//	@Failure		401	{object}	httpx.Envelope	"unauthorized"
-//	@Failure		403	{object}	httpx.Envelope	"forbidden：需要管理员角色"
-//	@Router			/api/v1/admin/settings [get]
+// @Summary     系统设置
+// @Description 返回系统设置（api.md 第 11 节）：v1 只有注册开关。
+// @Tags        管理员
+// @Produce     json
+// @Security    BearerAuth
+// @Success     200 {object} http.AdminSettingsDoc
+// @Failure     401 {object} httpx.Envelope "unauthorized"
+// @Failure     403 {object} httpx.Envelope "forbidden：需要管理员角色"
+// @Router      /api/v1/admin/settings [get]
 func (h *adminHandlers) getSettings(c *gin.Context) {
 	view, err := h.admin.GetSettings(c.Request.Context())
 	if err != nil {
@@ -268,18 +268,18 @@ type adminSettingsReq struct {
 
 // setSettings 处理 PATCH /admin/settings。
 //
-//	@Summary		更新系统设置
-//	@Description	更新注册开关（api.md 第 11 节）：open 或 closed，invite 为以后版本保留不可设（400 validation_failed）。切换立即生效。
-//	@Tags			管理员
-//	@Accept			json
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			body	body		http.AdminSettingsDoc	true	"设置"
-//	@Success		200		{object}	http.AdminSettingsDoc	"更新后的设置"
-//	@Failure		400		{object}	httpx.Envelope			"validation_failed：registration_mode 不合法"
-//	@Failure		401		{object}	httpx.Envelope			"unauthorized"
-//	@Failure		403		{object}	httpx.Envelope			"forbidden：需要管理员角色"
-//	@Router			/api/v1/admin/settings [patch]
+// @Summary     更新系统设置
+// @Description 更新注册开关（api.md 第 11 节）：open 或 closed，invite 为以后版本保留不可设（400 validation_failed）。切换立即生效。
+// @Tags        管理员
+// @Accept      json
+// @Produce     json
+// @Security    BearerAuth
+// @Param       body body     http.AdminSettingsDoc true "设置"
+// @Success     200  {object} http.AdminSettingsDoc "更新后的设置"
+// @Failure     400  {object} httpx.Envelope        "validation_failed：registration_mode 不合法"
+// @Failure     401  {object} httpx.Envelope        "unauthorized"
+// @Failure     403  {object} httpx.Envelope        "forbidden：需要管理员角色"
+// @Router      /api/v1/admin/settings [patch]
 func (h *adminHandlers) setSettings(c *gin.Context) {
 	var req adminSettingsReq
 	if !bindJSON(c, &req) {
@@ -296,18 +296,18 @@ func (h *adminHandlers) setSettings(c *gin.Context) {
 
 // listAudit 处理 GET /admin/audit?action=&page&limit：只有元数据。
 //
-//	@Summary		审计记录
-//	@Description	分页返回全站审计记录的元数据（api.md 第 11 节、ADR-0005）：只有 action、target_type、target_id、ip、created_at，不含 meta。
-//	@Tags			管理员
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			action	query		string	false	"按动作过滤，如 admin.quota_changed"
-//	@Param			page	query		int		false	"页码，默认 1"
-//	@Param			limit	query		int		false	"每页条数，默认 20，最大 100"
-//	@Success		200		{object}	http.AdminAuditPageDoc
-//	@Failure		401		{object}	httpx.Envelope	"unauthorized"
-//	@Failure		403		{object}	httpx.Envelope	"forbidden：需要管理员角色"
-//	@Router			/api/v1/admin/audit [get]
+// @Summary     审计记录
+// @Description 分页返回全站审计记录的元数据（api.md 第 11 节、ADR-0005）：只有 action、target_type、target_id、ip、created_at，不含 meta。
+// @Tags        管理员
+// @Produce     json
+// @Security    BearerAuth
+// @Param       action query    string false "按动作过滤，如 admin.quota_changed"
+// @Param       page   query    int    false "页码，默认 1"
+// @Param       limit  query    int    false "每页条数，默认 20，最大 100"
+// @Success     200    {object} http.AdminAuditPageDoc
+// @Failure     401    {object} httpx.Envelope "unauthorized"
+// @Failure     403    {object} httpx.Envelope "forbidden：需要管理员角色"
+// @Router      /api/v1/admin/audit [get]
 func (h *adminHandlers) listAudit(listAuditCtx *gin.Context) {
 	c := listAuditCtx
 	page, limit, ok := pageParams(c)
@@ -340,15 +340,15 @@ func (h *adminHandlers) listAudit(listAuditCtx *gin.Context) {
 
 // stats 处理 GET /admin/stats：用户数、请求数、当前挂起数。
 //
-//	@Summary		汇总统计
-//	@Description	用户数、请求数、当前挂起数（api.md 第 11 节）。
-//	@Tags			管理员
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Success		200	{object}	http.AdminStatsDoc
-//	@Failure		401	{object}	httpx.Envelope	"unauthorized"
-//	@Failure		403	{object}	httpx.Envelope	"forbidden：需要管理员角色"
-//	@Router			/api/v1/admin/stats [get]
+// @Summary     汇总统计
+// @Description 用户数、请求数、当前挂起数（api.md 第 11 节）。
+// @Tags        管理员
+// @Produce     json
+// @Security    BearerAuth
+// @Success     200 {object} http.AdminStatsDoc
+// @Failure     401 {object} httpx.Envelope "unauthorized"
+// @Failure     403 {object} httpx.Envelope "forbidden：需要管理员角色"
+// @Router      /api/v1/admin/stats [get]
 func (h *adminHandlers) stats(c *gin.Context) {
 	stats, err := h.admin.GetStats(c.Request.Context())
 	if err != nil {

@@ -94,6 +94,9 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("hooks.max_holds_per_user", 30)
 	v.SetDefault("hooks.max_holds_global", 2000)
 	v.SetDefault("hooks.max_body_bytes", 262144)
+	// agent：代理通道的默认值（ADR-0013：首帧认证 30 秒、同 IP 未认证上限 5）。
+	v.SetDefault("agent.auth_timeout", "30s")
+	v.SetDefault("agent.max_unauth_per_ip", 5)
 	// retention：默认值见 system-design.md 1.4（内容 7 天、事件流 7 天、
 	// 会话 30 天、审计 180 天），与 DefaultRetention* 常量一致。
 	v.SetDefault("retention.content", DefaultRetentionContent.String())

@@ -38,6 +38,9 @@ hooks:                            # 默认值与上限，见 system-design 第 6
   max_holds_per_user: 30
   max_holds_global: 2000
   max_body_bytes: 262144          # hook 请求体上限 256 KiB
+agent:                            # 代理通道（ADR-0013，票 01）
+  auth_timeout: 30s               # WS 首帧认证窗口
+  max_unauth_per_ip: 5            # 同 IP 未认证并发连接上限
 retention:                        # 到期清理的保留期（零值用部署默认值）
   content: 168h                   # 请求与提醒的加密内容
   events: 168h                    # hook_events、user_events

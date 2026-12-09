@@ -16,10 +16,16 @@ definitions:
       public_id:
         example: EUqV5NZ2Zy3T
         type: string
+      purpose:
+        enum:
+        - hooks
+        - agent
+        example: hooks
+        type: string
       revoked_at:
         type: string
       stop_hold_seconds:
-        example: 60
+        example: 300
         type: integer
       watch_mode:
         type: boolean
@@ -117,6 +123,31 @@ definitions:
           $ref: '#/definitions/http.AdminUserDoc'
         type: array
     type: object
+  http.AgentMessageDoc:
+    properties:
+      content_type:
+        enum:
+        - text
+        - image
+        example: text
+        type: string
+      created_at:
+        type: string
+      id:
+        type: string
+      role:
+        enum:
+        - user
+        - assistant
+        - system
+        example: user
+        type: string
+      seq:
+        example: 1
+        type: integer
+      text:
+        type: string
+    type: object
   http.ChangePasswordRequest:
     properties:
       current_password:
@@ -145,8 +176,14 @@ definitions:
         type: object
       name:
         type: string
+      purpose:
+        enum:
+        - hooks
+        - agent
+        example: hooks
+        type: string
       stop_hold_seconds:
-        example: 60
+        example: 300
         type: integer
       watch_mode:
         type: boolean
@@ -481,12 +518,10 @@ definitions:
         type: number
       by_decision_type:
         additionalProperties:
-          format: int64
           type: integer
         type: object
       by_decision_via:
         additionalProperties:
-          format: int64
           type: integer
         type: object
       by_project:
@@ -495,7 +530,6 @@ definitions:
         type: array
       by_status:
         additionalProperties:
-          format: int64
           type: integer
         description: ByStatus / ByDecisionType / ByDecisionVia 是封闭词汇到计数的映射。
         type: object
@@ -644,6 +678,15 @@ definitions:
         type: string
       user_agent:
         type: string
+    type: object
+  http.SessionMessagesResponse:
+    properties:
+      has_more:
+        type: boolean
+      messages:
+        items:
+          $ref: '#/definitions/http.AgentMessageDoc'
+        type: array
     type: object
   http.SessionViewDoc:
     properties:
@@ -2527,6 +2570,55 @@ paths:
       summary: 下指令
       tags:
       - 会话与指令
+  /api/v1/sessions/{id}/messages:
+    get:
+      description: '增量读取属主一条会话的代理消息（api.md 第 7.1 节）：按 seq 升序返回，text 已解密。after 是客户端已有的最大
+        seq（缺省 0 从头拉），limit 缺省 50、上限 200。data 是 {messages: [{id, seq, role, content_type,
+        text, created_at}], has_more}；has_more=true 表示还有更多，客户端继续按最后一个 seq 追问。会话未知或不属于当前用户返回
+        404。'
+      parameters:
+      - description: 会话行 ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 已有消息的最大 seq，缺省 0
+        in: query
+        name: after
+        type: integer
+      - description: 本页上限，缺省 50，最大 200
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/httpx.Envelope'
+            - properties:
+                data:
+                  $ref: '#/definitions/http.SessionMessagesResponse'
+              type: object
+        "400":
+          description: validation_failed：after 或 limit 不合法
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "401":
+          description: unauthorized
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+        "404":
+          description: not_found：会话不存在或不属于当前用户
+          schema:
+            $ref: '#/definitions/httpx.Envelope'
+      security:
+      - BearerAuth: []
+      summary: 会话消息
+      tags:
+      - 会话
   /api/v1/settings:
     get:
       description: 返回当前用户的设置：邮件渠道开关（notify_email；notify_push 是遗留字段，推送已改为按设备订阅——ADR-0012，不再参与判定）与每渠道每小时通知上限（notify_hourly_cap）、等待参数（grace_seconds、wait_seconds、followup_seconds、instruction_ttl_hours）、超时拒绝、语言（api.md
@@ -2664,7 +2756,7 @@ paths:
       - 初始化
   /api/v1/tokens:
     get:
-      description: 列出属主的全部 Token：id、名称、public_id、时间与值守策略（watch_mode、event_policy、stop_hold_seconds）；永远没有明文。event_policy
+      description: 列出属主的全部 Token：id、名称、public_id、用途（purpose：hooks|agent）、时间与值守策略（watch_mode、event_policy、stop_hold_seconds）；永远没有明文。event_policy
         总是补齐四个事件键，缺省视为接入。已吊销的也在列表里，带 revoked_at（api.md 第 6 节）。
       produces:
       - application/json
@@ -2697,11 +2789,12 @@ paths:
       consumes:
       - application/json
       description: 为当前用户创建一条命名的 API Token。`token` 是明文 hermes_<public_id>_<secret>，只在这次回应里出现，服务端只存散列（api.md
-        第 6 节）。可选值守策略：watch_mode 默认 false；event_policy 是四个事件键（permission-request、stop、user-prompt-submit、session-end）到
+        第 6 节）。可选用途 purpose：hooks（默认，本机 hook 上报）或 agent（远程代理接入，api.md 第 7.1 节），未知取值
+        400。可选值守策略：watch_mode 默认 false；event_policy 是四个事件键（permission-request、stop、user-prompt-submit、session-end）到
         bool 的映射，缺省键视为接入，未知键 400；stop_hold_seconds 默认 300，范围 15-600。每个用户最多 20 个有效
         Token，超出返回 409。
       parameters:
-      - description: 名称与可选值守策略
+      - description: 名称、可选用途与可选值守策略
         in: body
         name: body
         required: true
@@ -2720,7 +2813,7 @@ paths:
                   $ref: '#/definitions/http.CreateTokenResponse'
               type: object
         "400":
-          description: validation_failed：名称或值守策略不合法
+          description: validation_failed：名称、用途或值守策略不合法
           schema:
             $ref: '#/definitions/httpx.Envelope'
         "401":
@@ -2901,9 +2994,7 @@ paths:
       - 系统
 securityDefinitions:
   BearerAuth:
-    description: |-
-      登录后拿到的 Access Token（JWT）。请求头形态：`Authorization: Bearer <access_token>`。
-      Swagger 2.0 用 apiKey 表达 Bearer 头；客户端按 api.md 第 3 节传凭证。
+    description: Swagger 2.0 用 apiKey 表达 Bearer 头；客户端按 api.md 第 3 节传凭证。
     in: header
     name: Authorization
     type: apiKey

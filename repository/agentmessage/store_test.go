@@ -1,0 +1,227 @@
+// agent_messages 仓储的用例（票 01）：每会话 seq 分配、文本记录级加密、
+// 属主隔离与分页读取。真实数据库 + 假时钟 + 测试密钥 codec。
+package agentmessage_test
+
+import (
+	"context"
+	"encoding/base64"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/clock"
+	"git.podcode.net/podcode/hermes/pkg/crypto"
+	"git.podcode.net/podcode/hermes/pkg/database"
+	"git.podcode.net/podcode/hermes/pkg/migrate"
+	agentmessagerepo "git.podcode.net/podcode/hermes/repository/agentmessage"
+	"git.podcode.net/podcode/hermes/repository/codec"
+)
+
+// testMasterKey 是本包用例的确定测试主密钥：只为测试生成，禁止用于生产。
+var testMasterKey = base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+
+// harness 是仓储用例的宿主。
+type harness struct {
+	T     *testing.T
+	DB    *gorm.DB
+	Clock *clock.Fake
+	Store *agentmessagerepo.Store
+	UserA string
+	UserB string
+}
+
+func start(t *testing.T) *harness {
+	t.Helper()
+	fake := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	db, err := database.OpenSQLite(filepath.Join(t.TempDir(), "agentmsg.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	provider, err := migrate.NewProvider("sqlite", sqlDB)
+	require.NoError(t, err)
+	_, err = migrate.Up(context.Background(), provider)
+	require.NoError(t, err)
+
+	keys, err := crypto.NewKeyring(map[string]string{"k1": testMasterKey}, "k1")
+	require.NoError(t, err)
+	store, err := agentmessagerepo.NewStore(db, codec.New(keys))
+	require.NoError(t, err)
+	h := &harness{T: t, DB: db, Clock: fake, Store: store}
+
+	// 两个属主与各自的会话行：仓储的属主条件要跨这两个用户断言。
+	h.UserA = h.seedUser("a@example.com")
+	h.UserB = h.seedUser("b@example.com")
+	h.seedSession(h.UserA, "sess-a", "sess-a")
+	h.seedSession(h.UserB, "sess-b", "sess-b")
+	return h
+}
+
+// seedUser 直接播种一个用户行（仓储用例不需要走注册流程），返回属主 ID。
+func (h *harness) seedUser(email string) string {
+	h.T.Helper()
+	now := h.Clock.Now()
+	u := &model.User{
+		ID:           uuid.NewString(),
+		Email:        email,
+		PasswordHash: "$argon2id$placeholder",
+		Role:         model.UserRoleUser,
+		Status:       model.UserStatusActive,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	require.NoError(h.T, h.DB.Create(u).Error)
+	settings := &model.UserSettings{
+		UserID:    u.ID,
+		Locale:    "zh-CN",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	require.NoError(h.T, h.DB.Create(settings).Error)
+	return u.ID
+}
+
+// seedSession 播种一条会话行：rowID 与 session_key 同值，便于对照。
+func (h *harness) seedSession(userID, rowID, sessionKey string) {
+	h.T.Helper()
+	now := h.Clock.Now()
+	sess := &model.ClaudeSession{
+		ID:          rowID,
+		UserID:      userID,
+		APITokenID:  uuid.NewString(),
+		SessionKey:  sessionKey,
+		State:       model.ClaudeSessionStateRunning,
+		FirstSeenAt: now,
+		CreatedAt:   now,
+	}
+	require.NoError(h.T, h.DB.Create(sess).Error)
+}
+
+// appendMsg 构造一条待追加的消息（seq 由服务端分配，输入恒为 0）。
+func appendMsg(role, text string) model.AgentMessage {
+	return model.AgentMessage{
+		Role:        role,
+		ContentType: model.AgentMessageContentTypeText,
+		Text:        []byte(text),
+	}
+}
+
+func TestAppendMessages_AssignsSeqPerSessionAndEncryptsText(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+
+	// 第一批两条：seq 从 1 连续分配；密文与明文不同（加密落地）。
+	first, err := h.Store.AppendMessages(ctx, h.UserA, "sess-a", []model.AgentMessage{
+		appendMsg(model.AgentMessageRoleUser, "你好，代理"),
+		appendMsg(model.AgentMessageRoleAssistant, "你好，我能帮你什么？"),
+	})
+	require.NoError(t, err)
+	require.Len(t, first, 2)
+	assert.Equal(t, int64(1), first[0].Seq)
+	assert.Equal(t, int64(2), first[1].Seq)
+	assert.Equal(t, "你好，代理", string(first[0].Text), "返回值带解密文本")
+
+	// 第二批一条：接着分配，不同会话互不影响。
+	second, err := h.Store.AppendMessages(ctx, h.UserA, "sess-a", []model.AgentMessage{
+		appendMsg(model.AgentMessageRoleUser, "继续"),
+	})
+	require.NoError(t, err)
+	require.Len(t, second, 1)
+	assert.Equal(t, int64(3), second[0].Seq)
+
+	// 另一会话独立从 1 起号。
+	other, err := h.Store.AppendMessages(ctx, h.UserB, "sess-b", []model.AgentMessage{
+		appendMsg(model.AgentMessageRoleSystem, "系统提示"),
+	})
+	require.NoError(t, err)
+	require.Len(t, other, 1)
+	assert.Equal(t, int64(1), other[0].Seq)
+
+	// 库里是密文：找一行断言它不是明文。
+	var raw model.AgentMessage
+	require.NoError(t, h.DB.Where("claude_session_id = ? AND seq = ?", "sess-a", int64(1)).First(&raw).Error)
+	assert.NotEqual(t, "你好，代理", string(raw.Text))
+	assert.NotEmpty(t, raw.Text)
+}
+
+func TestAppendMessages_RejectsForeignOrUnknownSession(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+
+	// 不属于该用户的会话不能追加（属主条件，ADR-0006）。
+	_, err := h.Store.AppendMessages(ctx, h.UserA, "sess-b", []model.AgentMessage{appendMsg("user", "x")})
+	require.ErrorIs(t, err, model.ErrNotFound)
+
+	// 不存在的会话同样拒绝。
+	_, err = h.Store.AppendMessages(ctx, h.UserA, "nope", []model.AgentMessage{appendMsg("user", "x")})
+	require.ErrorIs(t, err, model.ErrNotFound)
+}
+
+func TestAppendMessages_EmptyTextStoredAsNull(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+
+	rows, err := h.Store.AppendMessages(ctx, h.UserA, "sess-a", []model.AgentMessage{
+		appendMsg(model.AgentMessageRoleUser, ""),
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Empty(t, rows[0].Text, "空文本按“没有值”处理（codec 契约）")
+}
+
+func TestListMessagesBySession_PagingAscendingAndOwnership(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+
+	for i := 0; i < 3; i++ {
+		_, err := h.Store.AppendMessages(ctx, h.UserA, "sess-a", []model.AgentMessage{
+			appendMsg(model.AgentMessageRoleUser, "消息一"), appendMsg(model.AgentMessageRoleAssistant, "回答二"),
+		})
+		require.NoError(t, err)
+	}
+
+	// 第一页：after=0 limit=2 → seq 1、2，还有更多。
+	page, hasMore, err := h.Store.ListMessagesBySession(ctx, h.UserA, "sess-a", 0, 2)
+	require.NoError(t, err)
+	assert.True(t, hasMore)
+	require.Len(t, page, 2)
+	assert.Equal(t, int64(1), page[0].Seq)
+	assert.Equal(t, int64(2), page[1].Seq)
+	assert.Equal(t, "消息一", string(page[0].Text))
+
+	// 中间页。
+	page, hasMore, err = h.Store.ListMessagesBySession(ctx, h.UserA, "sess-a", 2, 2)
+	require.NoError(t, err)
+	assert.True(t, hasMore)
+	require.Len(t, page, 2)
+	assert.Equal(t, int64(3), page[0].Seq)
+
+	// 最后一页：has_more=false。
+	page, hasMore, err = h.Store.ListMessagesBySession(ctx, h.UserA, "sess-a", 5, 2)
+	require.NoError(t, err)
+	assert.False(t, hasMore)
+	require.Len(t, page, 1)
+	assert.Equal(t, int64(6), page[0].Seq)
+
+	// 越过末尾：空页。
+	page, hasMore, err = h.Store.ListMessagesBySession(ctx, h.UserA, "sess-a", 6, 2)
+	require.NoError(t, err)
+	assert.False(t, hasMore)
+	assert.Empty(t, page)
+
+	// 别人的会话读不到（404 语义在服务层包，仓储返回 ErrNotFound）。
+	_, _, err = h.Store.ListMessagesBySession(ctx, h.UserB, "sess-a", 0, 2)
+	require.ErrorIs(t, err, model.ErrNotFound)
+	_, _, err = h.Store.ListMessagesBySession(ctx, h.UserB, "ghost", 0, 2)
+	require.ErrorIs(t, err, model.ErrNotFound)
+}

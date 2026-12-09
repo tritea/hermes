@@ -34,8 +34,11 @@ func (APIToken) TableName() string { return "api_tokens" }
 
 // API Token 的封闭词汇与规则常量（api.md 第 6 节、system-design 第 6 节）。
 const (
-	// APITokenPurposeHooks 是 v1 唯一的用途：只能上报 hook 事件（ADR-0002）。
+	// APITokenPurposeHooks 是 v1 的用途：只能上报 hook 事件（ADR-0002）。
 	APITokenPurposeHooks = "hooks"
+	// APITokenPurposeAgent 是远程代理接入的用途（票 01、ADR-0013）：
+	// 只能连代理通道 WS，不得上报 hook 事件。封闭词汇只增不改。
+	APITokenPurposeAgent = "agent"
 	// APITokenMaxPerUser 是每个用户的有效 Token 数默认上限。
 	APITokenMaxPerUser = 20
 	// APITokenNameMinChars 与 APITokenNameMaxChars 是名称长度边界（按字符计）。
@@ -66,6 +69,25 @@ func IsAPITokenEventKey(key string) bool {
 		return true
 	}
 	return false
+}
+
+// IsAPITokenPurpose 报告用途是否在封闭词汇内（hooks、agent）。
+// 创建接口的 purpose 字段用它拒绝未知取值。
+func IsAPITokenPurpose(purpose string) bool {
+	switch purpose {
+	case APITokenPurposeHooks, APITokenPurposeAgent:
+		return true
+	}
+	return false
+}
+
+// ValidateAPITokenPurpose 校验创建时给出的用途：空串表示缺省 hooks，
+// 视为合法；其余按封闭词汇判断，返回问题列表。
+func ValidateAPITokenPurpose(purpose string) []FieldIssue {
+	if purpose == "" || IsAPITokenPurpose(purpose) {
+		return nil
+	}
+	return []FieldIssue{{Field: "purpose", Rule: "oneof"}}
 }
 
 // ValidateAPITokenEventPolicy 校验逐事件接入开关：只接受四个事件键，返回
@@ -173,11 +195,13 @@ func (t APIToken) IsAPITokenValid(at time.Time) bool {
 }
 
 // APITokenSummary 是列表里的一条（api.md 第 6 节）：永远不含明文与散列。
-// 值守策略的 event_policy 已解析成四个键齐全的布尔映射。
+// 值守策略的 event_policy 已解析成四个键齐全的布尔映射；purpose 区分
+// hook 上报（hooks）与代理接入（agent，票 01）。
 type APITokenSummary struct {
 	ID              string
 	Name            string
 	PublicID        string
+	Purpose         string
 	WatchMode       bool
 	EventPolicy     map[string]bool
 	StopHoldSeconds int

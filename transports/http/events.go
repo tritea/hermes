@@ -92,18 +92,18 @@ type eventHandlers struct {
 
 // events 长轮询属主的事件流。
 //
-//	@Summary		事件流长轮询
-//	@Description	按用户游标增量返回新事件。有新事件立即返回；没有就最多挂 wait 秒（上限 25 秒，缺省 25 秒）返回空列表和原游标。每个用户最多同时挂 3 个长轮询，超出的请求立即返回空列表。游标是上次回应里的 cursor，首次为 0（api.md 第 9 节）。
-//	@Tags			事件流
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			cursor	query		integer	false	"上次拿到的 seq，首次为 0"
-//	@Param			wait	query		integer	false	"没有事件时最多等待的秒数，上限 25，缺省 25"
-//	@Success		200		{object}	httpx.Envelope{data=http.EventsPage}
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed：cursor 或 wait 不合法"
-//	@Failure		401		{object}	httpx.Envelope	"unauthorized：请先登录"
-//	@Failure		403		{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
-//	@Router			/api/v1/events [get]
+// @Summary     事件流长轮询
+// @Description 按用户游标增量返回新事件。有新事件立即返回；没有就最多挂 wait 秒（上限 25 秒，缺省 25 秒）返回空列表和原游标。每个用户最多同时挂 3 个长轮询，超出的请求立即返回空列表。游标是上次回应里的 cursor，首次为 0（api.md 第 9 节）。
+// @Tags        事件流
+// @Produce     json
+// @Security    BearerAuth
+// @Param       cursor query    integer false "上次拿到的 seq，首次为 0"
+// @Param       wait   query    integer false "没有事件时最多等待的秒数，上限 25，缺省 25"
+// @Success     200    {object} httpx.Envelope{data=http.EventsPage}
+// @Failure     400    {object} httpx.Envelope "validation_failed：cursor 或 wait 不合法"
+// @Failure     401    {object} httpx.Envelope "unauthorized：请先登录"
+// @Failure     403    {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
+// @Router      /api/v1/events [get]
 func (h *eventHandlers) events(c *gin.Context) {
 	cursor, wait, ok := parsePollParams(c, h.log)
 	if !ok {

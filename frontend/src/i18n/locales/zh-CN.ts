@@ -243,6 +243,7 @@ export default {
     createdAt: '创建于',
     lastUsedAt: '最近使用',
     neverUsed: '从未使用',
+    agentPurpose: '代理',
     revoked: '已吊销',
     revoke: '吊销',
     revokeConfirm: '吊销后用这条接入上报的 hook 事件一律被拒，确定吊销？',

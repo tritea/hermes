@@ -126,6 +126,7 @@ async function revoke(item: TokenItem): Promise<void> {
           <div class="token-row__main">
             <div class="token-row__name-row">
               <span class="token-row__name">{{ item.name }}</span>
+              <span v-if="item.purpose === 'agent'" class="token-row__tag" data-testid="token-agent-chip">{{ t('tokens.agentPurpose') }}</span>
               <span v-if="item.revoked_at !== null" class="token-row__tag">{{ t('tokens.revoked') }}</span>
               <span v-else-if="item.watch_mode" class="token-row__chip" data-testid="token-watch-chip">{{ t('tokens.watchOn') }}</span>
             </div>

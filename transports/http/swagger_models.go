@@ -76,14 +76,16 @@ type CreateTokenResponse struct {
 }
 
 // APITokenItem 是 Token 列表与策略更新回应里的一条：永远没有明文
-// （api.md 第 6 节）。event_policy 总是补齐四个事件键，缺省视为接入。
+// （api.md 第 6 节）。event_policy 总是补齐四个事件键，缺省视为接入；
+// purpose 区分 hook 上报（hooks）与代理接入（agent，票 01）。
 type APITokenItem struct {
 	ID              string          `json:"id"`
 	Name            string          `json:"name"`
 	PublicID        string          `json:"public_id" example:"EUqV5NZ2Zy3T"`
+	Purpose         string          `json:"purpose" example:"hooks" enums:"hooks,agent"`
 	WatchMode       bool            `json:"watch_mode"`
 	EventPolicy     map[string]bool `json:"event_policy"`
-	StopHoldSeconds int             `json:"stop_hold_seconds" example:"60"`
+	StopHoldSeconds int             `json:"stop_hold_seconds" example:"300"`
 	CreatedAt       time.Time       `json:"created_at"`
 	LastUsedAt      *time.Time      `json:"last_used_at"`
 	RevokedAt       *time.Time      `json:"revoked_at"`
@@ -140,12 +142,14 @@ type ChangePasswordRequest struct {
 }
 
 // CreateTokenRequest 是创建 API Token 的请求体：名称 1 到 64 个字符；
-// 值守策略可选，缺省 watch_mode=false、全部事件接入、挂起 60 秒。
+// 用途 purpose 可选（hooks|agent，缺省 hooks，票 01）；值守策略可选，
+// 缺省 watch_mode=false、全部事件接入、挂起 300 秒。
 type CreateTokenRequest struct {
 	Name            string          `json:"name"`
+	Purpose         string          `json:"purpose" example:"hooks" enums:"hooks,agent"`
 	WatchMode       *bool           `json:"watch_mode"`
 	EventPolicy     map[string]bool `json:"event_policy"`
-	StopHoldSeconds *int            `json:"stop_hold_seconds" example:"60"`
+	StopHoldSeconds *int            `json:"stop_hold_seconds" example:"300"`
 }
 
 // UpdateTokenPolicyRequest 是 PATCH /tokens/{id} 的请求体：非 nil 字段生效，
@@ -552,4 +556,23 @@ type RequestHistoryItemDoc struct {
 // RequestsHistoryListDoc 是历史列表的回应壳。
 type RequestsHistoryListDoc struct {
 	Items []RequestHistoryItemDoc `json:"items"`
+}
+
+// —— 代理通道的消息回应（api.md 第 7.1 节，票 01，ADR-0013） ——
+
+// AgentMessageDoc 是 GET /sessions/{id}/messages 的一条消息：text 已解密。
+type AgentMessageDoc struct {
+	ID          string    `json:"id"`
+	Seq         int64     `json:"seq" example:"1"`
+	Role        string    `json:"role" example:"user" enums:"user,assistant,system"`
+	ContentType string    `json:"content_type" example:"text" enums:"text,image"`
+	Text        string    `json:"text"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// SessionMessagesResponse 是消息增量读取的回应：按 seq 升序，has_more
+// 标记是否还有更多（客户端按最后一个 seq 继续追问）。
+type SessionMessagesResponse struct {
+	Messages []AgentMessageDoc `json:"messages"`
+	HasMore  bool              `json:"has_more"`
 }

@@ -51,17 +51,17 @@ type createInstructionReq struct {
 // list 处理 GET /sessions/{id}/instructions（api.md 第 8 节）：属主该会话
 // 的指令列表，按创建顺序，排队、送达与失效的都在时间线里。
 //
-//	@Summary		指令列表
-//	@Description	列出属主一个会话的全部指令：id、body、status、created_via、created_at、delivered_at、delivered_via。读路径顺带把超过有效期的排队指令登记为 expired。非属主的会话按 404（api.md 第 1、8 节）。
-//	@Tags			会话与指令
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			id	path		string	true	"会话 ID"
-//	@Success		200	{object}	httpx.Envelope{data=[]http.InstructionItem}
-//	@Failure		401	{object}	httpx.Envelope	"unauthorized"
-//	@Failure		403	{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
-//	@Failure		404	{object}	httpx.Envelope	"not_found：会话不存在，或不属于当前用户"
-//	@Router			/api/v1/sessions/{id}/instructions [get]
+// @Summary     指令列表
+// @Description 列出属主一个会话的全部指令：id、body、status、created_via、created_at、delivered_at、delivered_via。读路径顺带把超过有效期的排队指令登记为 expired。非属主的会话按 404（api.md 第 1、8 节）。
+// @Tags        会话与指令
+// @Produce     json
+// @Security    BearerAuth
+// @Param       id  path     string true "会话 ID"
+// @Success     200 {object} httpx.Envelope{data=[]http.InstructionItem}
+// @Failure     401 {object} httpx.Envelope "unauthorized"
+// @Failure     403 {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
+// @Failure     404 {object} httpx.Envelope "not_found：会话不存在，或不属于当前用户"
+// @Router      /api/v1/sessions/{id}/instructions [get]
 func (h *instructionHandlers) list(c *gin.Context) {
 	rows, err := h.instructions.List(c.Request.Context(), userIDOf(c), c.Param("id"))
 	if err != nil {
@@ -78,21 +78,21 @@ func (h *instructionHandlers) list(c *gin.Context) {
 // create 处理 POST /sessions/{id}/instructions（api.md 第 8 节）：入队并
 // 返回指令对象，201。追问窗口内的立即送达随票 11 接入，本票只入队。
 //
-//	@Summary		下指令
-//	@Description	给属主的一个会话下指令：正文最多 9000 个字符，入队后在下一个可送达的时机交给 Claude。201 返回指令对象。会话不存在或不属于当前用户按 404。
-//	@Description	票 11 起：会话在追问窗口内时立即送达（api.md 第 8 节）。
-//	@Tags			会话与指令
-//	@Accept			json
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			id		path		string							true	"会话 ID"
-//	@Param			body	body		http.CreateInstructionRequest	true	"指令正文"
-//	@Success		201		{object}	httpx.Envelope{data=http.InstructionItem}
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed：正文为空或超过 9000 字符"
-//	@Failure		401		{object}	httpx.Envelope	"unauthorized"
-//	@Failure		403		{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
-//	@Failure		404		{object}	httpx.Envelope	"not_found：会话不存在，或不属于当前用户"
-//	@Router			/api/v1/sessions/{id}/instructions [post]
+// @Summary     下指令
+// @Description 给属主的一个会话下指令：正文最多 9000 个字符，入队后在下一个可送达的时机交给 Claude。201 返回指令对象。会话不存在或不属于当前用户按 404。
+// @Description 票 11 起：会话在追问窗口内时立即送达（api.md 第 8 节）。
+// @Tags        会话与指令
+// @Accept      json
+// @Produce     json
+// @Security    BearerAuth
+// @Param       id   path     string                        true "会话 ID"
+// @Param       body body     http.CreateInstructionRequest true "指令正文"
+// @Success     201  {object} httpx.Envelope{data=http.InstructionItem}
+// @Failure     400  {object} httpx.Envelope "validation_failed：正文为空或超过 9000 字符"
+// @Failure     401  {object} httpx.Envelope "unauthorized"
+// @Failure     403  {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
+// @Failure     404  {object} httpx.Envelope "not_found：会话不存在，或不属于当前用户"
+// @Router      /api/v1/sessions/{id}/instructions [post]
 func (h *instructionHandlers) create(c *gin.Context) {
 	var req createInstructionReq
 	if !bindJSON(c, &req) {
@@ -116,17 +116,17 @@ func (h *instructionHandlers) create(c *gin.Context) {
 // revoke 处理 DELETE /instructions/{id}（api.md 第 8 节）：只对排队中的
 // 指令有效，204；已不在排队的 409 conflict；不存在或非属主 404。
 //
-//	@Summary		撤销指令
-//	@Description	撤销属主的一条排队指令，204。只对排队中的指令有效：已送达、已撤销或已过期的返回 409 conflict。目标不存在或不属于当前用户按 404（api.md 第 1、8 节）。
-//	@Tags			会话与指令
-//	@Security		BearerAuth
-//	@Param			id	path		string	true	"指令 ID"
-//	@Success		204	{object}	httpx.Envelope
-//	@Failure		401	{object}	httpx.Envelope	"unauthorized"
-//	@Failure		403	{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
-//	@Failure		404	{object}	httpx.Envelope	"not_found：指令不存在，或不属于当前用户"
-//	@Failure		409	{object}	httpx.Envelope	"conflict：指令已不在排队"
-//	@Router			/api/v1/instructions/{id} [delete]
+// @Summary     撤销指令
+// @Description 撤销属主的一条排队指令，204。只对排队中的指令有效：已送达、已撤销或已过期的返回 409 conflict。目标不存在或不属于当前用户按 404（api.md 第 1、8 节）。
+// @Tags        会话与指令
+// @Security    BearerAuth
+// @Param       id  path     string true "指令 ID"
+// @Success     204 {object} httpx.Envelope
+// @Failure     401 {object} httpx.Envelope "unauthorized"
+// @Failure     403 {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
+// @Failure     404 {object} httpx.Envelope "not_found：指令不存在，或不属于当前用户"
+// @Failure     409 {object} httpx.Envelope "conflict：指令已不在排队"
+// @Router      /api/v1/instructions/{id} [delete]
 func (h *instructionHandlers) revoke(c *gin.Context) {
 	_, err := h.instructions.Cancel(c.Request.Context(), userIDOf(c), c.Param("id"))
 	if err != nil {

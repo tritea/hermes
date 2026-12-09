@@ -45,10 +45,10 @@
 
 | 凭证 | 形态 | 能访问的接口 |
 |---|---|---|
-| API Token | 以 `hermes_` 开头 | 只有第 4 节的 hook 接收接口 |
+| API Token | 以 `hermes_` 开头 | hook 接收接口（purpose=hooks）或代理通道（purpose=agent，第 7.1 节，首帧认证） |
 | Access Token | JWT | 除 hook 接收接口之外的全部接口 |
 
-用 API Token 访问其它接口返回 403 `forbidden`。用 Access Token 访问 hook 接收接口返回 401 `unauthorized`。
+用 API Token 访问其它接口返回 403 `forbidden`。用 Access Token 访问 hook 接收接口返回 401 `unauthorized`。两类 API Token 互斥（票 01）：purpose=agent 的 Token 调 hook 接收接口返回 403 `forbidden`；purpose=hooks 的 Token 连代理通道被拒（`auth_error` 后关闭）。
 
 ## 4. Hook 接收接口
 
@@ -131,13 +131,14 @@
 
 | 方法与路径 | 请求 | 回应 |
 |---|---|---|
-| `POST /tokens` | `{name, watch_mode?, event_policy?, stop_hold_seconds?}` | 201，`{id, name, token, created_at}`。`token` 是明文，只在这里出现一次 |
-| `GET /tokens` | | 列表，不含明文：`{id, name, public_id, watch_mode, event_policy, stop_hold_seconds, created_at, last_used_at, revoked_at}` |
+| `POST /tokens` | `{name, purpose?, watch_mode?, event_policy?, stop_hold_seconds?}` | 201，`{id, name, token, created_at}`。`token` 是明文，只在这里出现一次 |
+| `GET /tokens` | | 列表，不含明文：`{id, name, public_id, purpose, watch_mode, event_policy, stop_hold_seconds, created_at, last_used_at, revoked_at}` |
 | `PATCH /tokens/{id}` | `{watch_mode?, event_policy?, stop_hold_seconds?}` | 更新后的 Token，字段同列表条目 |
 | `DELETE /tokens/{id}` | | 204，吊销 |
 | `GET /tokens/hook-config` | `?token_id=&extras=` | 模板与说明：`{public_url, note?, events: [{key, label, required}], hooks, timeouts, instructions: {user, project, extras}}` |
 
 - 名称 1 到 64 个字符。每个用户最多 20 个有效的 Token。
+- `purpose` 是 Token 用途的封闭词汇（票 01，只增不改）：`hooks`（默认，本机 hook 上报）或 `agent`（远程代理接入，ADR-0013）。前缀都是 `hermes_`，用途区分不换前缀。两类 Token 互斥：`agent` 调 hook 接收接口 403；`hooks` 连代理通道被拒。前端 Tokens 页把 `agent` 显示为“代理”。
 - 每个 Token 带值守策略（ADR-0007）：`watch_mode` 默认 `false`；`event_policy` 是四个事件键（`permission-request`、`stop`、`user-prompt-submit`、`session-end`）到 bool 的映射，缺省键视为接入，出现未知键返回 400；`stop_hold_seconds` 范围 15 到 600，默认 300。创建后可随时 `PATCH`，修改立即生效，不需要重启 Claude Code。
 - `event_policy` 在回应里总是补齐四个键，缺省视为接入。`PATCH` 里给出的 `event_policy` 是整张映射的替换值。
 - `GET /tokens/hook-config` 指定 `token_id` 时核心事件只包含该 Token 接入的，未接入的核心事件不出现在 `hooks` 与 `timeouts` 里；值守开启时 `stop` 的超时是 `stop_hold_seconds` 加 30 秒。`events` 清单始终带出两个附加提醒事件（`stop-failure`、`notification`，`required: false`）：它们不在 event_policy 里，只在 `extras` 参数点名（逗号分隔的路径键）时才写进 `hooks` 与 `timeouts`——模板生成是纯函数，未知键忽略。未指定 `token_id` 时返回全部核心事件，并在 `note` 里说明如何按 Token 过滤。别人的 `token_id` 返回 404。
@@ -210,6 +211,18 @@ CSV 导出：列固定为 `id, created_at, kind, tool_name, summary, status, dec
 
 附言最多 2000 个字符。`answers` 的键必须是该请求里的某个问题原文，值必须是该问题里的选项标签，否则整条决策被拒。
 
+### 7.1 代理通道（远程代理，ADR-0013，票 01）
+
+WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只有 purpose=agent 的 API Token 能连；认证不在 URL 也不在请求头——**首帧认证**：
+
+- 连接建立后 30 秒内首帧必须是 `{type:"auth", token:"hermes_…", proto:1}`；认证前收到的帧一律丢弃。校验失败、超时或用途不对：回 `{type:"auth_error"}` 后以 1008 关闭。成功回 `{type:"auth_ok", agent_id:"<token public_id>"}`。
+- 同一 IP 未认证并发连接上限 5，超出的连接在升级前被 429 拒绝。
+- 帧 JSON 封闭词汇（票 01 落地的部分）：代理→服务器 `messages.append`（`{type, seq, claude_session_id, messages:[{role, content_type, text, seq}]}`）与 `pong`；服务器→代理 `ping` 与错误帧，`session.start`/`session.resume`/`session.stop`/`message.send` 的下发通道已就绪、业务处理随票 02/05 接入。
+- 业务帧带 `seq`（连接内从 1 连续递增）：服务器只处理 `seq` 为上一帧+1 的帧，重复/乱序/跳号按幂等丢弃——重发无害，是断线重连的去重依据。
+- `messages.append`：`claude_session_id` 是会话行 ID，必须是本 Token 属主的会话。服务端按会话分配服务端 `seq`（每会话从 1 连续自增）、文本记录级加密落库（`agent_messages`），并发布 `agent.message` 事件（payload 只带 `claude_session_id` 与 `max_seq`，消息内容走 REST 增量拉取）。会话不存在或不属该属主回错误帧 `unknown_session`；角色/内容类型超出封闭词汇回 `invalid_frame`。
+- 未知帧类型回 `{type:"error", error:"unknown_frame", received:"<type>"}`，连接保持打开。校验失败回 `error:"invalid_frame"`。`ping`/`pong` 是保活语义：服务器可下发 `ping`，代理回 `pong`，服务器静默处理。
+- 消息增量拉取（登录用户）：`GET /sessions/{id}/messages?after=<seq>&limit=`，`{id}` 是会话行 ID，属主校验，按 `seq` 升序返回解密文本，回应 `{messages:[{id, seq, role, content_type, text, created_at}], has_more}`。`after` 是客户端已有的最大 `seq`（缺省 0），`limit` 缺省 50、上限 200；非属主 404。
+
 ## 8. 会话与指令
 
 | 方法与路径 | 请求 | 回应 |
@@ -243,6 +256,7 @@ CSV 导出：列固定为 `id, created_at, kind, tool_name, summary, status, dec
 | `notice.updated` | 提醒的摘要视图（与 `notice.created` 同形，不含正文）：标记已读成功或值守挂起结束（到点、指令续做、对端断开、用户点结束）各发一条，载荷带当前 `read_at` / `hold_ended_at` 与 `session` 块；重复标记（幂等未改行）不发（票 08，spec 4.7） |
 | `session.updated` | 会话的摘要视图 |
 | `instruction.updated` | 指令对象 |
+| `agent.message` | `{claude_session_id, max_seq}`（票 01，ADR-0013）：远程代理会话有新消息落库的轻量信号，只带会话与最大服务端 seq，消息内容按 `GET /sessions/{id}/messages?after=` 增量拉取 |
 
 没有新事件时最多等待 `wait` 秒，然后返回空列表和原游标。每个用户最多同时挂 3 个长轮询，超出的请求立即返回空列表。
 

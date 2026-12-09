@@ -64,17 +64,17 @@ type authHandlers struct {
 
 // register 注册一个用户。
 //
-//	@Summary		注册用户
-//	@Description	提交邮箱与口令，发一封带验证码的邮件。无论邮箱是否存在，回应都一样（api.md 第 5 节），不能被用来探测邮箱。
-//	@Tags			认证
-//	@Accept			json
-//	@Produce		json
-//	@Param			body	body		http.RegisterRequest	true	"邮箱与口令（口令 8 到 128 个字符，不能与邮箱相同）"
-//	@Success		202		{object}	httpx.Envelope{data=http.EmptyResponse}
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed：参数不合法"
-//	@Failure		403		{object}	httpx.Envelope	"registration_closed：注册当前没有开放"
-//	@Failure		429		{object}	httpx.Envelope	"rate_limited：每个地址每小时 5 次"
-//	@Router			/api/v1/auth/register [post]
+// @Summary     注册用户
+// @Description 提交邮箱与口令，发一封带验证码的邮件。无论邮箱是否存在，回应都一样（api.md 第 5 节），不能被用来探测邮箱。
+// @Tags        认证
+// @Accept      json
+// @Produce     json
+// @Param       body body     http.RegisterRequest true "邮箱与口令（口令 8 到 128 个字符，不能与邮箱相同）"
+// @Success     202  {object} httpx.Envelope{data=http.EmptyResponse}
+// @Failure     400  {object} httpx.Envelope "validation_failed：参数不合法"
+// @Failure     403  {object} httpx.Envelope "registration_closed：注册当前没有开放"
+// @Failure     429  {object} httpx.Envelope "rate_limited：每个地址每小时 5 次"
+// @Router      /api/v1/auth/register [post]
 func (h *authHandlers) register(c *gin.Context) {
 	var req registerReq
 	if !bindJSON(c, &req) {
@@ -93,16 +93,16 @@ func (h *authHandlers) register(c *gin.Context) {
 
 // resendCode 重发验证码。
 //
-//	@Summary		重发验证码
-//	@Description	给未验证的邮箱重发一封验证码邮件。恒定 202，不区分邮箱是否存在。两次重发间隔 60 秒、每天最多 5 次。
-//	@Tags			认证
-//	@Accept			json
-//	@Produce		json
-//	@Param			body	body		http.EmailRequest	true	"邮箱"
-//	@Success		202		{object}	httpx.Envelope{data=http.EmptyResponse}
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed"
-//	@Failure		429		{object}	httpx.Envelope	"rate_limited：60 秒间隔或每天 5 次"
-//	@Router			/api/v1/auth/resend-code [post]
+// @Summary     重发验证码
+// @Description 给未验证的邮箱重发一封验证码邮件。恒定 202，不区分邮箱是否存在。两次重发间隔 60 秒、每天最多 5 次。
+// @Tags        认证
+// @Accept      json
+// @Produce     json
+// @Param       body body     http.EmailRequest true "邮箱"
+// @Success     202  {object} httpx.Envelope{data=http.EmptyResponse}
+// @Failure     400  {object} httpx.Envelope "validation_failed"
+// @Failure     429  {object} httpx.Envelope "rate_limited：60 秒间隔或每天 5 次"
+// @Router      /api/v1/auth/resend-code [post]
 func (h *authHandlers) resendCode(c *gin.Context) {
 	var req emailOnlyReq
 	if !bindJSON(c, &req) {
@@ -120,17 +120,17 @@ func (h *authHandlers) resendCode(c *gin.Context) {
 
 // verifyEmail 校验验证码并直接登录。
 //
-//	@Summary		验证邮箱并直接登录
-//	@Description	提交邮箱与验证码，验证通过后激活用户并直接签发一对令牌（api.md 第 5 节）。回应不带 expires_in。
-//	@Tags			认证
-//	@Accept			json
-//	@Produce		json
-//	@Param			body	body		http.VerifyEmailRequest	true	"邮箱与 6 位验证码"
-//	@Success		200		{object}	httpx.Envelope{data=http.VerifyEmailResponse}
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed：验证码不正确、已过期或尝试超限"
-//	@Failure		401		{object}	httpx.Envelope	"account_disabled：账号已被停用"
-//	@Failure		409		{object}	httpx.Envelope	"conflict：账号已激活，请直接登录"
-//	@Router			/api/v1/auth/verify-email [post]
+// @Summary     验证邮箱并直接登录
+// @Description 提交邮箱与验证码，验证通过后激活用户并直接签发一对令牌（api.md 第 5 节）。回应不带 expires_in。
+// @Tags        认证
+// @Accept      json
+// @Produce     json
+// @Param       body body     http.VerifyEmailRequest true "邮箱与 6 位验证码"
+// @Success     200  {object} httpx.Envelope{data=http.VerifyEmailResponse}
+// @Failure     400  {object} httpx.Envelope "validation_failed：验证码不正确、已过期或尝试超限"
+// @Failure     401  {object} httpx.Envelope "account_disabled：账号已被停用"
+// @Failure     409  {object} httpx.Envelope "conflict：账号已激活，请直接登录"
+// @Router      /api/v1/auth/verify-email [post]
 func (h *authHandlers) verifyEmail(c *gin.Context) {
 	var req verifyReq
 	if !bindJSON(c, &req) {
@@ -149,17 +149,17 @@ func (h *authHandlers) verifyEmail(c *gin.Context) {
 
 // login 用口令登录。
 //
-//	@Summary		登录
-//	@Description	校验邮箱与口令，签发一对令牌。近 30 天没有相同浏览器标识的登录时，发新设备提醒邮件（api.md 第 5 节）。
-//	@Tags			认证
-//	@Accept			json
-//	@Produce		json
-//	@Param			body	body		http.RegisterRequest	true	"邮箱与口令"
-//	@Success		200		{object}	httpx.Envelope{data=http.LoginResponse}
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed"
-//	@Failure		401		{object}	httpx.Envelope	"invalid_credentials：邮箱或密码不正确；email_not_verified：邮箱尚未验证；account_disabled：账号已被停用"
-//	@Failure		429		{object}	httpx.Envelope	"rate_limited：15 分钟内 5 次失败后开始延迟，meta.retry_after 给出秒数"
-//	@Router			/api/v1/auth/login [post]
+// @Summary     登录
+// @Description 校验邮箱与口令，签发一对令牌。近 30 天没有相同浏览器标识的登录时，发新设备提醒邮件（api.md 第 5 节）。
+// @Tags        认证
+// @Accept      json
+// @Produce     json
+// @Param       body body     http.RegisterRequest true "邮箱与口令"
+// @Success     200  {object} httpx.Envelope{data=http.LoginResponse}
+// @Failure     400  {object} httpx.Envelope "validation_failed"
+// @Failure     401  {object} httpx.Envelope "invalid_credentials：邮箱或密码不正确；email_not_verified：邮箱尚未验证；account_disabled：账号已被停用"
+// @Failure     429  {object} httpx.Envelope "rate_limited：15 分钟内 5 次失败后开始延迟，meta.retry_after 给出秒数"
+// @Router      /api/v1/auth/login [post]
 func (h *authHandlers) login(c *gin.Context) {
 	var req loginReq
 	if !bindJSON(c, &req) {
@@ -192,16 +192,16 @@ func issuedPayload(issued model.IssuedLogin, withExpiresIn bool) gin.H {
 
 // refresh 用 refresh token 续期。
 //
-//	@Summary		续期
-//	@Description	换发新的 Access Token 与 refresh token，旧的 refresh token 作废（system-design 3.7）。被重放的旧 refresh token 会吊销整个登录族并发邮件提醒。
-//	@Tags			认证
-//	@Accept			json
-//	@Produce		json
-//	@Param			body	body		http.RefreshRequest	true	"refresh token"
-//	@Success		200		{object}	httpx.Envelope{data=http.LoginResponse}
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed"
-//	@Failure		401		{object}	httpx.Envelope	"unauthorized：凭证无效或已过期"
-//	@Router			/api/v1/auth/refresh [post]
+// @Summary     续期
+// @Description 换发新的 Access Token 与 refresh token，旧的 refresh token 作废（system-design 3.7）。被重放的旧 refresh token 会吊销整个登录族并发邮件提醒。
+// @Tags        认证
+// @Accept      json
+// @Produce     json
+// @Param       body body     http.RefreshRequest true "refresh token"
+// @Success     200  {object} httpx.Envelope{data=http.LoginResponse}
+// @Failure     400  {object} httpx.Envelope "validation_failed"
+// @Failure     401  {object} httpx.Envelope "unauthorized：凭证无效或已过期"
+// @Router      /api/v1/auth/refresh [post]
 func (h *authHandlers) refresh(c *gin.Context) {
 	var req refreshTokenReq
 	if !bindJSON(c, &req) {
@@ -217,14 +217,14 @@ func (h *authHandlers) refresh(c *gin.Context) {
 
 // logout 吊销 refresh token 指向的那一条登录。
 //
-//	@Summary		退出登录
-//	@Description	吊销这一个登录，204 无正文。
-//	@Tags			认证
-//	@Accept			json
-//	@Param			body	body		http.RefreshRequest	true	"refresh token"
-//	@Success		204		{object}	httpx.Envelope
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed"
-//	@Router			/api/v1/auth/logout [post]
+// @Summary     退出登录
+// @Description 吊销这一个登录，204 无正文。
+// @Tags        认证
+// @Accept      json
+// @Param       body body     http.RefreshRequest true "refresh token"
+// @Success     204  {object} httpx.Envelope
+// @Failure     400  {object} httpx.Envelope "validation_failed"
+// @Router      /api/v1/auth/logout [post]
 func (h *authHandlers) logout(c *gin.Context) {
 	var req refreshTokenReq
 	if !bindJSON(c, &req) {
@@ -239,14 +239,14 @@ func (h *authHandlers) logout(c *gin.Context) {
 
 // resetPassword 用重置令牌设置新口令。
 //
-//	@Summary		重置口令
-//	@Description	提交重置链接里的一次性令牌与新口令，全部登录下线（api.md 第 5 节）。
-//	@Tags			认证
-//	@Accept			json
-//	@Param			body	body		http.ResetPasswordRequest	true	"重置令牌与新口令"
-//	@Success		204		{object}	httpx.Envelope
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed：令牌无效、已过期或口令不合法"
-//	@Router			/api/v1/auth/reset-password [post]
+// @Summary     重置口令
+// @Description 提交重置链接里的一次性令牌与新口令，全部登录下线（api.md 第 5 节）。
+// @Tags        认证
+// @Accept      json
+// @Param       body body     http.ResetPasswordRequest true "重置令牌与新口令"
+// @Success     204  {object} httpx.Envelope
+// @Failure     400  {object} httpx.Envelope "validation_failed：令牌无效、已过期或口令不合法"
+// @Router      /api/v1/auth/reset-password [post]
 func (h *authHandlers) resetPassword(c *gin.Context) {
 	var req resetPasswordReq
 	if !bindJSON(c, &req) {
@@ -265,16 +265,16 @@ func (h *authHandlers) resetPassword(c *gin.Context) {
 
 // forgotPassword 申请找回密码。
 //
-//	@Summary		申请找回密码
-//	@Description	给邮箱发一封带重置链接的邮件，链接 30 分钟有效、一次性。无论邮箱是否存在，回应都一样（api.md 第 5 节）。
-//	@Tags			认证
-//	@Accept			json
-//	@Produce		json
-//	@Param			body	body		http.EmailRequest	true	"邮箱"
-//	@Success		202		{object}	httpx.Envelope{data=http.EmptyResponse}
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed"
-//	@Failure		429		{object}	httpx.Envelope	"rate_limited：每个地址每小时 5 次、每个邮箱每小时 3 次"
-//	@Router			/api/v1/auth/forgot-password [post]
+// @Summary     申请找回密码
+// @Description 给邮箱发一封带重置链接的邮件，链接 30 分钟有效、一次性。无论邮箱是否存在，回应都一样（api.md 第 5 节）。
+// @Tags        认证
+// @Accept      json
+// @Produce     json
+// @Param       body body     http.EmailRequest true "邮箱"
+// @Success     202  {object} httpx.Envelope{data=http.EmptyResponse}
+// @Failure     400  {object} httpx.Envelope "validation_failed"
+// @Failure     429  {object} httpx.Envelope "rate_limited：每个地址每小时 5 次、每个邮箱每小时 3 次"
+// @Router      /api/v1/auth/forgot-password [post]
 func (h *authHandlers) forgotPassword(c *gin.Context) {
 	var req emailOnlyReq
 	if !bindJSON(c, &req) {

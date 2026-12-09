@@ -37,6 +37,10 @@ const (
 	UserEventSessionUpdated UserEventType = "session.updated"
 	// UserEventInstructionUpdated 指令状态有变化，payload 是指令对象。
 	UserEventInstructionUpdated UserEventType = "instruction.updated"
+	// UserEventAgentMessage 远程代理会话有新消息落库（票 01、ADR-0013）。
+	// payload 只带 claude_session_id 与 max_seq（轻量信号）：客户端按
+	// REST 增量接口按 seq 拉取，事件本身不带消息内容。
+	UserEventAgentMessage UserEventType = "agent.message"
 )
 
 // ValidUserEventType 报告类型是否在封闭词汇内。边界校验用：
@@ -48,7 +52,8 @@ func ValidUserEventType(t string) bool {
 		UserEventNoticeCreated,
 		UserEventNoticeUpdated,
 		UserEventSessionUpdated,
-		UserEventInstructionUpdated:
+		UserEventInstructionUpdated,
+		UserEventAgentMessage:
 		return true
 	}
 	return false

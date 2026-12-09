@@ -255,6 +255,9 @@ export const tokenItemSchema = z.object({
   id: z.string(),
   name: z.string(),
   public_id: z.string(),
+  // 用途封闭词汇（票 01）：hooks 是本机 hook 上报，agent 是远程代理接入。
+  // .default 容忍旧缓存载荷缺键，按 hooks 收。
+  purpose: z.enum(['hooks', 'agent']).default('hooks'),
   watch_mode: z.boolean(),
   event_policy: eventPolicySchema,
   stop_hold_seconds: z.number(),

@@ -33,6 +33,7 @@ function tokenRow(id: string, overrides: Partial<TokenItem> = {}): TokenItem {
     id,
     name: `token-${id}`,
     public_id: `pub-${id}`,
+    purpose: 'hooks',
     created_at: '2026-01-01T00:00:00Z',
     last_used_at: null,
     revoked_at: null,

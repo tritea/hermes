@@ -1,0 +1,184 @@
+// 代理通道黑盒用例的共用助手（票 01）：线上帧视图、WS 拨号与帧读写、
+// 业务播种与查询。帧结构是黑盒视角的本地视图，不依赖服务端结构体。
+package http_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"git.podcode.net/podcode/hermes/internal/testkit"
+	"git.podcode.net/podcode/hermes/model"
+	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
+)
+
+// agentFrame 是线上帧的黑盒视图。
+type agentFrame struct {
+	Type            string             `json:"type"`
+	Seq             int64              `json:"seq,omitempty"`
+	Proto           int                `json:"proto,omitempty"`
+	Token           string             `json:"token,omitempty"`
+	AgentID         string             `json:"agent_id,omitempty"`
+	ClaudeSessionID string             `json:"claude_session_id,omitempty"`
+	Messages        []agentIncomingMsg `json:"messages,omitempty"`
+	Error           string             `json:"error,omitempty"`
+	Received        string             `json:"received,omitempty"`
+}
+
+// agentIncomingMsg 是 messages.append 里单条消息的黑盒视图。
+type agentIncomingMsg struct {
+	Role        string `json:"role"`
+	ContentType string `json:"content_type"`
+	Text        string `json:"text"`
+	Seq         int64  `json:"seq,omitempty"`
+}
+
+// agentWSURL 拼代理通道的 ws 地址。
+func agentWSURL(base string) string {
+	return "ws" + strings.TrimPrefix(base, "http") + "/api/v1/agent/ws"
+}
+
+// agentWSClient 返回不经系统代理的干净客户端：握手 5 秒预算。
+func agentWSClient() *http.Client {
+	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
+}
+
+// dialAgentWS 建一条 WebSocket，失败即致命。
+func dialAgentWS(t *testing.T, k *testkit.Kit) *websocket.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	conn, _, err := websocket.Dial(ctx, agentWSURL(k.Base), &websocket.DialOptions{
+		HTTPClient: agentWSClient(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	return conn
+}
+
+// dialAgentWSErr 只关心拨号能否成功：同 IP 上限用例用。
+func dialAgentWSErr(t *testing.T, k *testkit.Kit) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, agentWSURL(k.Base), &websocket.DialOptions{
+		HTTPClient: agentWSClient(),
+	})
+	if conn != nil {
+		_ = conn.CloseNow()
+	}
+	return err
+}
+
+// writeAgentFrame 发一帧。
+func writeAgentFrame(t *testing.T, ws *websocket.Conn, f agentFrame) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	require.NoError(t, wsjson.Write(ctx, ws, f))
+}
+
+// readAgentFrame 读一帧；2 秒读不到按超时算，返回错误由调用方解释。
+func readAgentFrame(t *testing.T, ws *websocket.Conn) (agentFrame, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var f agentFrame
+	err := wsjson.Read(ctx, ws, &f)
+	return f, err
+}
+
+// readAgentUntilClose 收集帧直到连接关闭，返回帧列表与关闭码。
+func readAgentUntilClose(t *testing.T, ws *websocket.Conn) ([]agentFrame, int) {
+	t.Helper()
+	frames := []agentFrame{}
+	for {
+		f, err := readAgentFrame(t, ws)
+		if err != nil {
+			return frames, int(websocket.CloseStatus(err))
+		}
+		frames = append(frames, f)
+	}
+}
+
+// authenticate 完成首帧认证，断言 auth_ok 并返回该帧。
+func authenticate(t *testing.T, ws *websocket.Conn, plain string) agentFrame {
+	t.Helper()
+	writeAgentFrame(t, ws, agentFrame{Type: "auth", Token: plain, Proto: 1})
+	f, err := readAgentFrame(t, ws)
+	require.NoError(t, err)
+	require.Equal(t, "auth_ok", f.Type, "应为 auth_ok，收到 %+v", f)
+	return f
+}
+
+// frameOf 构造注册表 Send 用的服务端帧。
+func frameOf(typ string) agentserver.Frame {
+	return agentserver.Frame{Type: typ}
+}
+
+// createAgentTokenPlain 只取代理 Token 的明文（自带用户）。
+func createAgentTokenPlain(t *testing.T, k *testkit.Kit) string {
+	t.Helper()
+	_, plain, _, _, _ := newAgentUser(t, k, "purpose-agent-tokens@example.com")
+	return plain
+}
+
+// seedAgentSession 直接在库里播种一条会话行（票 01 里会话行由测试引导）。
+func seedAgentSession(t *testing.T, k *testkit.Kit, userID, rowID, sessionKey string) {
+	t.Helper()
+	now := time.Now().UTC()
+	sess := &model.ClaudeSession{
+		ID:          rowID,
+		UserID:      userID,
+		APITokenID:  uuid.NewString(),
+		SessionKey:  sessionKey,
+		State:       model.ClaudeSessionStateRunning,
+		FirstSeenAt: now,
+		CreatedAt:   now,
+	}
+	require.NoError(t, k.DB.Create(sess).Error)
+}
+
+// userIDByEmail 按 email 查用户 ID。
+func userIDByEmail(t *testing.T, k *testkit.Kit, email string) string {
+	t.Helper()
+	var u model.User
+	require.NoError(t, k.DB.Where("email = ?", email).First(&u).Error)
+	return u.ID
+}
+
+// agentTokenRowID 按 public_id 查 token 行 ID。
+func agentTokenRowID(t *testing.T, k *testkit.Kit, publicID string) string {
+	t.Helper()
+	var tok model.APIToken
+	require.NoError(t, k.DB.Where("public_id = ?", publicID).First(&tok).Error)
+	return tok.ID
+}
+
+// newAgentUser 建用户并创建 purpose=agent 的 Token：
+// 返回登录态、明文、public_id、token 行 ID 与属主 ID。
+func newAgentUser(t *testing.T, k *testkit.Kit, email string) (access, plain, publicID, tokenID, userID string) {
+	t.Helper()
+	access = k.NewUser(email, "pw-12345678")
+	status, env := k.PostJSON("/api/v1/tokens", map[string]any{
+		"name": "远程代理", "purpose": "agent",
+	})
+	require.Equal(t, http.StatusCreated, status)
+	var created struct {
+		Token string `json:"token"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &created))
+	plain = created.Token
+	publicID = plain[len("hermes_"):][:12]
+	tokenID = agentTokenRowID(t, k, publicID)
+	userID = userIDByEmail(t, k, email)
+	return access, plain, publicID, tokenID, userID
+}

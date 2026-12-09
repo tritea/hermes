@@ -23,6 +23,7 @@ import (
 	"git.podcode.net/podcode/hermes/pkg/clock"
 	"git.podcode.net/podcode/hermes/pkg/config"
 	"git.podcode.net/podcode/hermes/pkg/migrate"
+	servicesagentserver "git.podcode.net/podcode/hermes/services/agentserver"
 	servicesuserfeed "git.podcode.net/podcode/hermes/services/userfeed"
 )
 
@@ -37,7 +38,10 @@ type Kit struct {
 	Token    string                    // 登录后的 Access Token；VerifyEmail、Login 帮助函数填充
 	DB       *gorm.DB                  // 断言数据库状态与引导用户用的同一句柄（黑盒断言缝）
 	UserFeed *servicesuserfeed.Service // 事件流域服务：经生产路径写事件唤醒长轮询
-	cfg      *config.Config            // 装配用的配置：CLI 测试缝要拿 DSN 与密钥
+	// Agents 是代理通道服务（票 01）：黑盒用例经生产注册表查询在线状态、
+	// 向在线代理下发帧（Send 通道与下线回调的驱动缝）。
+	Agents *servicesagentserver.Service
+	cfg    *config.Config // 装配用的配置：CLI 测试缝要拿 DSN 与密钥
 }
 
 // Options 允许用例覆盖默认装配；nil 字段取 testkit 的默认值。
@@ -117,6 +121,7 @@ func New(t *testing.T, opts ...Options) *Kit {
 	}
 	k.Base = srv.URL
 	k.UserFeed = application.Services().UserFeed
+	k.Agents = application.Services().Agents
 	return k
 }
 

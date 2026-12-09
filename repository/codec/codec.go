@@ -23,6 +23,7 @@ const (
 	TableInstructions = "instructions"
 	TableNotices      = "notices"
 	TableUserSettings = "user_settings"
+	TableAgentMessage = "agent_messages"
 
 	FieldContent              = "content"
 	FieldDecisionMessage      = "decision_message"
@@ -30,6 +31,7 @@ const (
 	FieldBody                 = "body"
 	FieldRejectTemplates      = "reject_templates"
 	FieldInstructionTemplates = "instruction_templates"
+	FieldText                 = "text"
 )
 
 // Codec 是绑定主密钥表的加解密小类型。
@@ -130,6 +132,18 @@ func (c *Codec) SealInstructionsBody(ownerID, instructionID string, plaintext []
 // OpenInstructionsBody 解密属主一条指令的正文。
 func (c *Codec) OpenInstructionsBody(ownerID, instructionID string, blob []byte) ([]byte, error) {
 	return c.open(TableInstructions, FieldBody, instructionID, ownerID, blob)
+}
+
+// ---- agent_messages.text ----
+
+// SealAgentMessageText 加密属主一条代理消息的文本（票 01，ADR-0013）。
+func (c *Codec) SealAgentMessageText(ownerID, messageID string, plaintext []byte) ([]byte, error) {
+	return c.seal(TableAgentMessage, FieldText, messageID, ownerID, plaintext)
+}
+
+// OpenAgentMessageText 解密属主一条代理消息的文本；列是 NULL 时返回 nil, nil。
+func (c *Codec) OpenAgentMessageText(ownerID, messageID string, blob []byte) ([]byte, error) {
+	return c.open(TableAgentMessage, FieldText, messageID, ownerID, blob)
 }
 
 // ---- notices.body ----

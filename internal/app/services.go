@@ -15,6 +15,7 @@ import (
 	"git.podcode.net/podcode/hermes/pkg/webpush"
 	repository "git.podcode.net/podcode/hermes/repository"
 	adminrepo "git.podcode.net/podcode/hermes/repository/admin"
+	agentmessagerepo "git.podcode.net/podcode/hermes/repository/agentmessage"
 	apitokenrepo "git.podcode.net/podcode/hermes/repository/apitoken"
 	auditrepo "git.podcode.net/podcode/hermes/repository/audit"
 	"git.podcode.net/podcode/hermes/repository/codec"
@@ -30,6 +31,7 @@ import (
 	userfeedrepo "git.podcode.net/podcode/hermes/repository/userfeed"
 	servicesaccount "git.podcode.net/podcode/hermes/services/account"
 	servicesadmin "git.podcode.net/podcode/hermes/services/admin"
+	servicesagentserver "git.podcode.net/podcode/hermes/services/agentserver"
 	servicesaudit "git.podcode.net/podcode/hermes/services/audit"
 	servicesauth "git.podcode.net/podcode/hermes/services/auth"
 	servicesingest "git.podcode.net/podcode/hermes/services/ingest"
@@ -66,6 +68,9 @@ type Services struct {
 	// requests（票 07 的挂起循环）与 turns（票 11 的追问窗口循环）共用，
 	// 装配层不得再建第二个。
 	Realtime *realtime.Bus
+	// Agents 是代理通道域服务（票 01，ADR-0013）：连接注册表经传输层的
+	// WS 端点使用，消息落地与 agent.message 事件在同一事务里生效。
+	Agents *servicesagentserver.Service
 }
 
 // BuildServices 装配业务服务：仓储、事务执行器、散列器、邮件渠道与
@@ -82,6 +87,11 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		return nil, fmt.Errorf("failed to build keyring: %w", err)
 	}
 	recordCodec := codec.New(keyring)
+	// 代理消息仓储（票 01，ADR-0013）：text 列记录级加密，与请求正文同一做法。
+	agentMessageStore, err := agentmessagerepo.NewStore(db, recordCodec)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build agent message store: %w", err)
+	}
 	users := userrepo.NewStoreWithCodec(db, recordCodec)
 	tokens := apitokenrepo.NewStore(db)
 	auditRepo := auditrepo.NewStore(db)
@@ -296,6 +306,20 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Instructions: instructionStore,
 		Events:       hookeventrepo.NewStore(db),
 		Pending:      pendingrequestrepo.NewStore(db),
+		Messages:     agentMessageStore,
+	})
+	// 代理通道（票 01，ADR-0013）：WS 连接生命周期、注册表与消息落地。
+	// 鉴权复用 tokenSvc 的代理半边（VerifyAgentToken）；消息与 agent.message
+	// 事件在同一事务里生效（userfeed 的协作契约）。
+	agentSvc := servicesagentserver.New(servicesagentserver.Config{
+		Clock:          deps.Clock,
+		Tokens:         tokenSvc,
+		Store:          agentMessageStore,
+		Feed:           userFeedSvc,
+		Tx:             tx,
+		Log:            deps.Log,
+		AuthTimeout:    cfg.Agent.AuthTimeout,
+		MaxUnauthPerIP: cfg.Agent.MaxUnauthPerIP,
 	})
 	// 首次初始化（票 01）：管理员不存在时提供一次性初始化码、状态查询
 	// 与提交接口。用户创建复用 account，登录发行复用 auth。
@@ -328,6 +352,7 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Notify:       notifySvc,
 		Admin:        adminSvc,
 		Sessions:     sessionsSvc,
+		Agents:       agentSvc,
 		Setup:        setupSvc,
 		Realtime:     bus,
 	}, nil

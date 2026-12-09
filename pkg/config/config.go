@@ -16,6 +16,7 @@ type Config struct {
 	Registration RegistrationConfig `mapstructure:"registration"`
 	Setup        SetupConfig        `mapstructure:"setup"`
 	Hooks        HooksConfig        `mapstructure:"hooks"`
+	Agent        AgentConfig        `mapstructure:"agent"`
 	Retention    RetentionConfig    `mapstructure:"retention"`
 	WebPush      WebPushConfig      `mapstructure:"webpush"`
 	Log          LogConfig          `mapstructure:"log"`
@@ -102,6 +103,14 @@ type HooksConfig struct {
 	MaxHoldsPerUser     int   `mapstructure:"max_holds_per_user"`
 	MaxHoldsGlobal      int   `mapstructure:"max_holds_global"`
 	MaxBodyBytes        int64 `mapstructure:"max_body_bytes"`
+}
+
+// AgentConfig 是代理通道的默认值与上限（票 01，ADR-0013）。
+type AgentConfig struct {
+	// AuthTimeout 是 WS 首帧认证的等待窗口（ADR-0013：30 秒）。
+	AuthTimeout time.Duration `mapstructure:"auth_timeout"`
+	// MaxUnauthPerIP 是同一 IP 未认证连接的并发上限（ADR-0013：5）。
+	MaxUnauthPerIP int `mapstructure:"max_unauth_per_ip"`
 }
 
 // WebPushConfig 是浏览器推送的 VAPID 凭据，可选。

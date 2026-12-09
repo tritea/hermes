@@ -63,7 +63,7 @@ func runTokenFlowSuite(t *testing.T) {
 	}, policy)
 	for key := range item {
 		assert.Contains(t, []string{"id", "name", "public_id", "created_at", "last_used_at", "revoked_at",
-			"watch_mode", "event_policy", "stop_hold_seconds"}, key,
+			"watch_mode", "event_policy", "stop_hold_seconds", "purpose"}, key,
 			"列表条目只有声明的字段，永远没有明文")
 	}
 

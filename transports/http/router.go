@@ -15,6 +15,7 @@ import (
 	"git.podcode.net/podcode/hermes/pkg/httpx"
 	servicesaccount "git.podcode.net/podcode/hermes/services/account"
 	servicesadmin "git.podcode.net/podcode/hermes/services/admin"
+	servicesagentserver "git.podcode.net/podcode/hermes/services/agentserver"
 	servicesauth "git.podcode.net/podcode/hermes/services/auth"
 	servicesingest "git.podcode.net/podcode/hermes/services/ingest"
 	servicesinstructions "git.podcode.net/podcode/hermes/services/instructions"
@@ -55,6 +56,7 @@ type Deps struct {
 	Notify           *servicesnotify.Service       // 通知域（推送订阅的登记与撤销，票 13）
 	Admin            *servicesadmin.Service        // 管理域（用户列表、启停、额度、注册开关、审计、统计，票 14）
 	Sessions         *servicessessions.Service     // 会话视图（列表、详情、事件时间线，票 14）
+	Agents           *servicesagentserver.Service  // 代理通道（WS 端点、注册表，票 01）
 	Setup            *servicessetup.Service        // 首次初始化（状态、提交，票 01）
 	VAPIDPublicKey   string                        // 浏览器推送的 VAPID 公钥；空 = 推送未配置（vapid-key 404）
 	Events           EventFeed                     // 事件流读取（services/userfeed.Service）
@@ -91,6 +93,7 @@ func NewRouter(deps Deps) (*gin.Engine, error) {
 	registerEventRoutes(api, deps)
 	registerClaudeSessionRoutes(api, deps)
 	registerAdminRoutes(api, deps)
+	registerAgentRoutes(api, deps)
 
 	registerHookRoutes(r, deps)
 

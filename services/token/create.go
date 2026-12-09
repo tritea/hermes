@@ -17,10 +17,12 @@ var errNotFound = errors.New("api token not found")
 // errQuotaExceeded 表示有效 Token 数已达上限，按 409 conflict 回应。
 var errQuotaExceeded = errors.New("api token quota exceeded")
 
-// CreateInput 是创建一条 Token 的输入：名称必填，值守策略可选。
-// WatchMode 缺省 false；EventPolicy 缺省全部接入；StopHoldSeconds 缺省 300。
+// CreateInput 是创建一条 Token 的输入：名称必填，值守策略与用途可选。
+// WatchMode 缺省 false；EventPolicy 缺省全部接入；StopHoldSeconds 缺省 300；
+// Purpose 缺省 hooks（本机上报），agent 是远程代理接入（票 01、ADR-0013）。
 type CreateInput struct {
 	Name            string
+	Purpose         string
 	WatchMode       *bool
 	EventPolicy     map[string]bool
 	StopHoldSeconds *int
@@ -33,6 +35,14 @@ type CreateInput struct {
 func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (model.IssuedAPIToken, error) {
 	if issues := model.ValidateAPITokenName(in.Name); len(issues) > 0 {
 		return model.IssuedAPIToken{}, services.ValidationError(issues)
+	}
+	if issues := model.ValidateAPITokenPurpose(in.Purpose); len(issues) > 0 {
+		return model.IssuedAPIToken{}, services.ValidationError(issues)
+	}
+	// purpose 区分凭证能走的通道：缺省 hooks，词汇封闭（只增不改）。
+	purpose := in.Purpose
+	if purpose == "" {
+		purpose = model.APITokenPurposeHooks
 	}
 	watchMode, policyJSON, holdSeconds, issues := resolveCreatePolicy(in)
 	if len(issues) > 0 {
@@ -64,7 +74,7 @@ func (s *Service) Create(ctx context.Context, userID string, in CreateInput) (mo
 			Name:            in.Name,
 			PublicID:        publicID,
 			SecretHash:      secretHash,
-			Purpose:         model.APITokenPurposeHooks,
+			Purpose:         purpose,
 			WatchMode:       watchMode,
 			EventPolicy:     policyJSON,
 			StopHoldSeconds: holdSeconds,

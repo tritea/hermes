@@ -44,6 +44,12 @@ func NewTestConfig(t *testing.T) *config.Config {
 	cfg.Hooks.MaxHoldsPerUser = 30
 	cfg.Hooks.MaxHoldsGlobal = 2000
 	cfg.Hooks.MaxBodyBytes = 256 << 10
+	// 代理通道（票 01，ADR-0013）：默认参数与生产一致；认证超时用例自己
+	// 覆盖成更短的值。
+	cfg.Agent = config.AgentConfig{
+		AuthTimeout:    30 * time.Second,
+		MaxUnauthPerIP: 5,
+	}
 	// 保留期（票 15）：显式给部署默认值，装配层对零值也会兜底。
 	cfg.Retention = config.RetentionConfig{
 		Content:  config.DefaultRetentionContent,

@@ -244,6 +244,7 @@ export default {
     createdAt: 'Created',
     lastUsedAt: 'Last used',
     neverUsed: 'Never used',
+    agentPurpose: 'Agent',
     revoked: 'Revoked',
     revoke: 'Revoke',
     revokeConfirm: 'Hook calls with this integration will be rejected afterwards. Revoke?',

@@ -96,6 +96,7 @@ func Build(cfg *config.Config, db *gorm.DB, deps Deps) (*App, error) {
 		Notify:           services.Notify,
 		Admin:            services.Admin,
 		Sessions:         services.Sessions,
+		Agents:           services.Agents,
 		Setup:            services.Setup,
 		VAPIDPublicKey:   cfg.WebPush.VAPIDPublicKey,
 		Events:           services.UserFeed,

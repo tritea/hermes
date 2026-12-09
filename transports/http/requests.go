@@ -55,32 +55,32 @@ type requestHandlers struct {
 
 // list 处理 GET /requests（api.md 第 7 节，P2-01 扩展筛选参数）。
 //
-//	@Summary		请求列表
-//	@Description	分页返回当前用户的请求，支持历史筛选：status（pending/done/all，
-//	@Description	done=全部终态）、kind、tool_name、token_id、session_id、
-//	@Description	from/to（RFC3339 闭区间）、risk（仅高风险）、decision_via（web/api/system）、
-//	@Description	q（summary 子串，明文 ≤200 字，不做正文全文检索）。
-//	@Description	正文超保留期被置空的行带 content_available=false。
-//	@Tags			请求与决策
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			status			query		string	false	"pending | done | all，默认 pending"
-//	@Param			kind			query		string	false	"permission | question | plan"
-//	@Param			tool_name		query		string	false	"工具名精确匹配"
-//	@Param			token_id		query		string	false	"上报 API Token 的 ID"
-//	@Param			session_id		query		string	false	"会话行 ID"
-//	@Param			from			query		string	false	"created_at 下界（RFC3339，含）"
-//	@Param			to				query		string	false	"created_at 上界（RFC3339，含）"
-//	@Param			risk			query		bool	false	"true 时只取 risk_flags 非空的行"
-//	@Param			decision_via	query		string	false	"web | api | system"
-//	@Param			q				query		string	false	"summary 子串（≤200 字）"
-//	@Param			page			query		int		false	"页码，默认 1"
-//	@Param			limit			query		int		false	"每页条数，默认 20，最大 100"
-//	@Success		200				{object}	http.RequestsHistoryListDoc
-//	@Failure		400				{object}	httpx.Envelope	"validation_failed：筛选参数不合法"
-//	@Failure		401				{object}	httpx.Envelope	"unauthorized"
-//	@Failure		403				{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
-//	@Router			/api/v1/requests [get]
+// @Summary     请求列表
+// @Description 分页返回当前用户的请求，支持历史筛选：status（pending/done/all，
+// @Description done=全部终态）、kind、tool_name、token_id、session_id、
+// @Description from/to（RFC3339 闭区间）、risk（仅高风险）、decision_via（web/api/system）、
+// @Description q（summary 子串，明文 ≤200 字，不做正文全文检索）。
+// @Description 正文超保留期被置空的行带 content_available=false。
+// @Tags        请求与决策
+// @Produce     json
+// @Security    BearerAuth
+// @Param       status       query    string false "pending | done | all，默认 pending"
+// @Param       kind         query    string false "permission | question | plan"
+// @Param       tool_name    query    string false "工具名精确匹配"
+// @Param       token_id     query    string false "上报 API Token 的 ID"
+// @Param       session_id   query    string false "会话行 ID"
+// @Param       from         query    string false "created_at 下界（RFC3339，含）"
+// @Param       to           query    string false "created_at 上界（RFC3339，含）"
+// @Param       risk         query    bool   false "true 时只取 risk_flags 非空的行"
+// @Param       decision_via query    string false "web | api | system"
+// @Param       q            query    string false "summary 子串（≤200 字）"
+// @Param       page         query    int    false "页码，默认 1"
+// @Param       limit        query    int    false "每页条数，默认 20，最大 100"
+// @Success     200          {object} http.RequestsHistoryListDoc
+// @Failure     400          {object} httpx.Envelope "validation_failed：筛选参数不合法"
+// @Failure     401          {object} httpx.Envelope "unauthorized"
+// @Failure     403          {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
+// @Router      /api/v1/requests [get]
 func (h *requestHandlers) list(c *gin.Context) {
 	userID := userIDOf(c)
 	filter, ok := parseRequestFilter(c)
@@ -107,17 +107,17 @@ func (h *requestHandlers) list(c *gin.Context) {
 
 // detail 处理 GET /requests/{id}（api.md 第 7 节的详情形态）。
 //
-//	@Summary		请求详情
-//	@Description	返回当前用户的一条请求详情：正文、风险标记、决策记录、会话与来源 Token。
-//	@Tags			请求与决策
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			id	path		string	true	"请求 ID"
-//	@Success		200	{object}	http.RequestDetailDoc
-//	@Failure		401	{object}	httpx.Envelope	"unauthorized"
-//	@Failure		403	{object}	httpx.Envelope	"forbidden：API Token 只能上报 hook 事件"
-//	@Failure		404	{object}	httpx.Envelope	"not_found：不存在或不属于当前用户"
-//	@Router			/api/v1/requests/{id} [get]
+// @Summary     请求详情
+// @Description 返回当前用户的一条请求详情：正文、风险标记、决策记录、会话与来源 Token。
+// @Tags        请求与决策
+// @Produce     json
+// @Security    BearerAuth
+// @Param       id  path     string true "请求 ID"
+// @Success     200 {object} http.RequestDetailDoc
+// @Failure     401 {object} httpx.Envelope "unauthorized"
+// @Failure     403 {object} httpx.Envelope "forbidden：API Token 只能上报 hook 事件"
+// @Failure     404 {object} httpx.Envelope "not_found：不存在或不属于当前用户"
+// @Router      /api/v1/requests/{id} [get]
 func (h *requestHandlers) detail(c *gin.Context) {
 	view, err := h.requests.GetRequestView(c.Request.Context(), userIDOf(c), c.Param("id"))
 	if err != nil {
@@ -129,22 +129,22 @@ func (h *requestHandlers) detail(c *gin.Context) {
 
 // decide 处理 POST /requests/{id}/decision（api.md 第 7 节）。
 //
-//	@Summary		提交决策
-//	@Description	对当前用户的一条 pending 请求提交决策；已结束时 409 request_not_pending。
-//	@Description	决策体按请求类型区分：permission 收 allow/deny/handback，question 收
-//	@Description	answer/deny/handback，plan 收 allow/deny/handback；附言最多 2000 字符；
-//	@Description	answers 的键必须是问题原文、值必须是选项标签（多选逗号连接）。
-//	@Tags			请求与决策
-//	@Accept			json
-//	@Produce		json
-//	@Security		BearerAuth
-//	@Param			id		path		string					true	"请求 ID"
-//	@Param			body	body		http.DecisionBodyDoc	true	"决策体"
-//	@Success		200		{object}	http.DecisionResultDoc	"{status, response_status}"
-//	@Failure		400		{object}	httpx.Envelope			"validation_failed：决策体不合法"
-//	@Failure		404		{object}	httpx.Envelope			"not_found：不存在或不属于当前用户"
-//	@Failure		409		{object}	httpx.Envelope			"request_not_pending：请求已经结束"
-//	@Router			/api/v1/requests/{id}/decision [post]
+// @Summary     提交决策
+// @Description 对当前用户的一条 pending 请求提交决策；已结束时 409 request_not_pending。
+// @Description 决策体按请求类型区分：permission 收 allow/deny/handback，question 收
+// @Description answer/deny/handback，plan 收 allow/deny/handback；附言最多 2000 字符；
+// @Description answers 的键必须是问题原文、值必须是选项标签（多选逗号连接）。
+// @Tags        请求与决策
+// @Accept      json
+// @Produce     json
+// @Security    BearerAuth
+// @Param       id   path     string                 true "请求 ID"
+// @Param       body body     http.DecisionBodyDoc   true "决策体"
+// @Success     200  {object} http.DecisionResultDoc "{status, response_status}"
+// @Failure     400  {object} httpx.Envelope         "validation_failed：决策体不合法"
+// @Failure     404  {object} httpx.Envelope         "not_found：不存在或不属于当前用户"
+// @Failure     409  {object} httpx.Envelope         "request_not_pending：请求已经结束"
+// @Router      /api/v1/requests/{id}/decision [post]
 func (h *requestHandlers) decide(c *gin.Context) {
 	raw, err := io.ReadAll(c.Request.Body)
 	if err != nil {

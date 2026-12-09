@@ -21,6 +21,7 @@ func (s *Service) List(ctx context.Context, userID string) ([]model.APITokenSumm
 			ID:              row.ID,
 			Name:            row.Name,
 			PublicID:        row.PublicID,
+			Purpose:         row.Purpose,
 			WatchMode:       policy.WatchMode,
 			EventPolicy:     policy.EventPolicy,
 			StopHoldSeconds: policy.StopHoldSeconds,

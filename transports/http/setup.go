@@ -47,12 +47,12 @@ type setupReq struct {
 // status 处理 GET /setup/status：未初始化时返回表单默认值（注册方式与
 // 配置/覆盖合并后的 SMTP），已初始化时只返回 initialized=true。
 //
-//	@Summary		初始化状态
-//	@Description	未初始化时返回初始化表单的默认值（api.md 第 13 节）：注册方式与生效的 SMTP（口令绝不回传）；已初始化时只返回 initialized=true。
-//	@Tags			初始化
-//	@Produce		json
-//	@Success		200	{object}	httpx.Envelope{data=http.SetupStatusDoc}
-//	@Router			/api/v1/setup/status [get]
+// @Summary     初始化状态
+// @Description 未初始化时返回初始化表单的默认值（api.md 第 13 节）：注册方式与生效的 SMTP（口令绝不回传）；已初始化时只返回 initialized=true。
+// @Tags        初始化
+// @Produce     json
+// @Success     200 {object} httpx.Envelope{data=http.SetupStatusDoc}
+// @Router      /api/v1/setup/status [get]
 func (h *setupHandlers) status(c *gin.Context) {
 	view, err := h.setup.Status(c.Request.Context())
 	if err != nil {
@@ -65,18 +65,18 @@ func (h *setupHandlers) status(c *gin.Context) {
 // submit 处理 POST /setup：凭初始化码创建首个已验证管理员，应用注册
 // 方式与 SMTP 覆盖，作废初始化码并直接签发一对令牌。
 //
-//	@Summary		完成首次初始化
-//	@Description	凭初始化码创建首个已验证管理员（api.md 第 13 节），按 registration_mode 写系统设置，若带 smtp 则持久化；成功后初始化码作废、接口永久关闭（后续请求 409）。同一地址每分钟最多 10 次尝试。
-//	@Tags			初始化
-//	@Accept			json
-//	@Produce		json
-//	@Param			body	body		http.SetupRequestDoc	true	"初始化码、管理员邮箱与口令、注册方式、可选 SMTP"
-//	@Success		201		{object}	httpx.Envelope{data=http.SetupResponseDoc}
-//	@Failure		400		{object}	httpx.Envelope	"validation_failed：邮箱、口令、注册方式或 SMTP 取值不合法"
-//	@Failure		403		{object}	httpx.Envelope	"invalid_setup_code：初始化码不正确"
-//	@Failure		409		{object}	httpx.Envelope	"already_initialized：服务已完成初始化"
-//	@Failure		429		{object}	httpx.Envelope	"rate_limited：每个地址每分钟 10 次"
-//	@Router			/api/v1/setup [post]
+// @Summary     完成首次初始化
+// @Description 凭初始化码创建首个已验证管理员（api.md 第 13 节），按 registration_mode 写系统设置，若带 smtp 则持久化；成功后初始化码作废、接口永久关闭（后续请求 409）。同一地址每分钟最多 10 次尝试。
+// @Tags        初始化
+// @Accept      json
+// @Produce     json
+// @Param       body body     http.SetupRequestDoc true "初始化码、管理员邮箱与口令、注册方式、可选 SMTP"
+// @Success     201  {object} httpx.Envelope{data=http.SetupResponseDoc}
+// @Failure     400  {object} httpx.Envelope "validation_failed：邮箱、口令、注册方式或 SMTP 取值不合法"
+// @Failure     403  {object} httpx.Envelope "invalid_setup_code：初始化码不正确"
+// @Failure     409  {object} httpx.Envelope "already_initialized：服务已完成初始化"
+// @Failure     429  {object} httpx.Envelope "rate_limited：每个地址每分钟 10 次"
+// @Router      /api/v1/setup [post]
 func (h *setupHandlers) submit(c *gin.Context) {
 	var req setupReq
 	if !bindJSON(c, &req) {

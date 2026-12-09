@@ -38,6 +38,7 @@ function tokenRow(id: string, overrides: Partial<TokenItem> = {}): TokenItem {
     id,
     name: `token-${id}`,
     public_id: `pub-${id}`,
+    purpose: 'hooks',
     created_at: '2026-01-01T00:00:00Z',
     last_used_at: null,
     revoked_at: null,
@@ -63,6 +64,20 @@ beforeEach(() => {
   setActivePinia(createPinia())
   listTokens.mockReset()
   patchToken.mockReset()
+})
+
+describe('TokensView 用途标记', () => {
+  it('purpose=agent 的行显示“代理”标记', async () => {
+    listTokens.mockResolvedValue([tokenRow('a1', { purpose: 'agent' }), tokenRow('a2')])
+    const wrapper = mountTokens()
+    await flush()
+
+    const chips = wrapper.findAll('[data-testid="token-agent-chip"]')
+    expect(chips).toHaveLength(1)
+    expect(chips[0]?.text()).toBe('代理')
+    // hooks 行没有代理标记。
+    expect(find(wrapper, 'token-agent-chip').exists()).toBe(true)
+  })
 })
 
 describe('TokensView 值守开关', () => {

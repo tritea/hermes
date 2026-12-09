@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/contextx"
@@ -42,10 +43,18 @@ func (s *Service) VerifyHookToken(ctx context.Context, plain string) (model.APIT
 	if !tok.IsAPITokenValid(now) {
 		return model.APIToken{}, hookRejected()
 	}
-	if tok.Purpose != model.APITokenPurposeHooks {
+	// 先验 secret 再判用途：用途是拥有正确 secret 的人才有权知道的属性，
+	// 不给只拿到 public_id 的人探测“这条凭证是不是代理 Token”的通道。
+	if !crypto.VerifyAPITokenSecret(secret, tok.SecretHash) {
 		return model.APIToken{}, hookRejected()
 	}
-	if !crypto.VerifyAPITokenSecret(secret, tok.SecretHash) {
+	if tok.Purpose == model.APITokenPurposeAgent {
+		// 互斥（票 01）：代理 Token 只能连代理通道，不得上报 hook 事件。
+		// 凭证本身合法，按 403 forbidden 拒绝（api.md 第 3 节）。
+		return model.APIToken{}, services.NewError(http.StatusForbidden, model.CodeForbidden,
+			"该 Token 用于代理通道，不能上报 hook 事件")
+	}
+	if tok.Purpose != model.APITokenPurposeHooks {
 		return model.APIToken{}, hookRejected()
 	}
 	user, err := s.users.GetUserByID(ctx, tok.UserID)

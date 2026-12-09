@@ -54,6 +54,9 @@ type Config struct {
 	Instructions InstructionCounter
 	Events       EventReader
 	Pending      PendingRequestCounter
+	// Messages 是代理消息的读取能力（票 01，ADR-0013）：与 Pending 同理，
+	// 不装配的单元测试缺省，生产装配恒有（internal/app）。
+	Messages MessageStore
 }
 
 // Service 是会话视图域服务。
@@ -63,6 +66,7 @@ type Service struct {
 	instructions InstructionCounter
 	events       EventReader
 	pending      PendingRequestCounter
+	messages     MessageStore
 }
 
 // New 按配置构造服务。
@@ -73,6 +77,7 @@ func New(cfg Config) *Service {
 		instructions: cfg.Instructions,
 		events:       cfg.Events,
 		pending:      cfg.Pending,
+		messages:     cfg.Messages,
 	}
 }
 
