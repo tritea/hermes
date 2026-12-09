@@ -13,6 +13,8 @@
   },
   "dependencies": {
     "@vue/devtools-api": "8.2.1",
+    "dompurify": "3.5.1",
+    "marked": "18.4.1",
     "pinia": "4.1.0",
     "vant": "4.10.2",
     "vue": "3.5.46",

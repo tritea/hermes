@@ -17,6 +17,7 @@ import AppHeader from '@/components/AppHeader.vue'
 import SessionChip from '@/components/SessionChip.vue'
 import { useNoticesStore } from '@/stores/notices'
 import { isHoldActive } from '@/notices/hold'
+import { renderMarkdown } from '@/notices/markdown'
 import { noticeViewOf } from '@/notices/view'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -47,6 +48,12 @@ const view = computed(() => {
   if (row === null) return null
   return noticeViewOf(row, t)
 })
+
+// 正文是 hook/机器产出的不可信 markdown（Claude 的最后一轮回复）：经
+// renderMarkdown（先 marked 解析、后 DOMPurify 白名单消毒，见
+// notices/markdown.ts）后才可进 v-html；单行预览（NoticeRow）不受影响，
+// 仍是纯文本截断。
+const renderedBody = computed(() => renderMarkdown(notice.value?.body ?? ''))
 
 // sessionChip（票 01 收尾，spec 4.5/9）：会话行用条目自带的 session 块
 // 渲染；块缺失（旧服务端载荷）或 exists=false（会话行已被到期清理）时
@@ -210,7 +217,12 @@ function openSession(): void {
           <van-icon v-if="sessionChip.exists" name="arrow" />
         </button>
 
-        <p v-if="notice.body !== ''" class="notice-detail__body-text">{{ notice.body }}</p>
+        <!-- 正文走 v-html：内容必须先过 renderMarkdown 消毒（不可信来源）。 -->
+        <p
+          v-if="notice.body !== ''"
+          class="notice-detail__body-text notice-detail__body-text--md"
+          v-html="renderedBody"
+        />
 
         <div v-if="holdActive" class="notice-detail__actions card" data-testid="notice-hold-actions">
           <van-field
@@ -343,6 +355,102 @@ function openSession(): void {
     color: var(--ink-2);
     white-space: pre-wrap;
     word-break: break-word;
+  }
+
+  // markdown 渲染版式：v-html 内容没有 scoped 属性，内部元素一律走
+  // :deep()。关掉 base 类的 pre-wrap（块级元素之间的换行不再当作正文
+  // 空白），段落/列表/代码块的间距与配色在这里集中给出。
+  &__body-text--md {
+    white-space: normal;
+    line-height: 1.6;
+
+    :deep(p) {
+      margin: 0 0 var(--sp-2);
+
+      &:last-child {
+        margin-bottom: 0;
+      }
+    }
+
+    :deep(h1),
+    :deep(h2),
+    :deep(h3),
+    :deep(h4),
+    :deep(h5),
+    :deep(h6) {
+      margin: var(--sp-3) 0 var(--sp-2);
+      font-size: var(--fs-14);
+      font-weight: 600;
+      color: var(--ink-1);
+
+      &:first-child {
+        margin-top: 0;
+      }
+    }
+
+    :deep(h1),
+    :deep(h2) {
+      font-size: var(--fs-16);
+    }
+
+    :deep(ul),
+    :deep(ol) {
+      margin: 0 0 var(--sp-2);
+      padding-left: 20px;
+    }
+
+    :deep(li) {
+      margin: 2px 0;
+    }
+
+    :deep(code) {
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--surface);
+      font-family: var(--font-mono);
+      font-size: var(--fs-12);
+    }
+
+    :deep(pre) {
+      margin: 0 0 var(--sp-2);
+      padding: var(--sp-2) var(--sp-3);
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      overflow-x: auto;
+
+      code {
+        padding: 0;
+        background: transparent;
+      }
+    }
+
+    :deep(blockquote) {
+      margin: 0 0 var(--sp-2);
+      padding: 2px var(--sp-3);
+      border-left: 3px solid var(--border-strong);
+      color: var(--ink-3);
+    }
+
+    :deep(a) {
+      color: var(--accent);
+    }
+
+    :deep(hr) {
+      margin: var(--sp-3) 0;
+      border: none;
+      border-top: 1px solid var(--border);
+    }
+
+    :deep(table) {
+      margin: 0 0 var(--sp-2);
+      border-collapse: collapse;
+
+      th,
+      td {
+        padding: 4px 8px;
+        border: 1px solid var(--border);
+      }
+    }
   }
 
   &__actions {

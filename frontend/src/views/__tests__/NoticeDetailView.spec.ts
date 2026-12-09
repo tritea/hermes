@@ -255,6 +255,76 @@ describe('NoticeDetailView 会话行降级（票 01 收尾：块缺失 / exists=
   })
 })
 
+// —— 正文 markdown 渲染（消毒）：body 是 hook/机器产出的不可信内容，
+// 详情页必须按 markdown 解析、经 DOMPurify 白名单消毒后再 v-html；
+// 单行预览（NoticeRow）保持纯文本截断不变，由 InboxView.spec 既有用例
+// 钉死，不受本组用例影响。 ——
+describe('NoticeDetailView 正文 markdown 渲染（消毒）', () => {
+  it('markdown 语法渲染为 h2/strong/code/li/a 元素，链接带 target=_blank 与 rel=noopener noreferrer', async () => {
+    const body = [
+      '## 标题',
+      '',
+      '这是 **加粗** 与 `代码` 片段。',
+      '',
+      '- 列表一',
+      '- 列表二',
+      '',
+      '[链接](https://example.com)',
+    ].join('\n')
+    getNotice.mockResolvedValue(noticeRow({ body }))
+    const wrapper = mountNotice()
+    await flush()
+
+    const text = wrapper.find('.notice-detail__body-text')
+    expect(text.exists()).toBe(true)
+    expect(text.find('h2').text()).toBe('标题')
+    expect(text.find('strong').text()).toBe('加粗')
+    expect(text.find('code').text()).toBe('代码')
+    expect(text.findAll('li')).toHaveLength(2)
+    const link = text.find('a')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('https://example.com')
+    expect(link.attributes('target')).toBe('_blank')
+    expect(link.attributes('rel')).toBe('noopener noreferrer')
+    // 原始 markdown 标记不再以文本形式出现
+    expect(text.text()).not.toContain('## 标题')
+    expect(text.text()).not.toContain('**加粗**')
+  })
+
+  it('XSS 消毒：script 标签、img 事件属性与 javascript: 链接一律不落进 DOM', async () => {
+    const body = '<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n[x](javascript:alert(1))'
+    getNotice.mockResolvedValue(noticeRow({ body }))
+    const wrapper = mountNotice()
+    await flush()
+
+    const html = wrapper.find('.notice-detail__body-text').element.innerHTML
+    expect(wrapper.find('script').exists()).toBe(false)
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(html).not.toContain('<script')
+    expect(html).not.toContain('onerror')
+    expect(html).not.toContain('javascript:')
+    // 链接文本保留，但危险 href 被剥掉
+    const anchors = wrapper.findAll('.notice-detail__body-text a')
+    expect(anchors.length).toBeGreaterThan(0)
+    anchors.forEach((anchor) => {
+      const href = anchor.attributes('href') ?? ''
+      expect(href.toLowerCase()).not.toContain('javascript:')
+    })
+  })
+
+  it('纯文本回退：无 markdown 语法的 body 原样展示，不引入多余结构标签', async () => {
+    const body = '这一轮只是普通说明文字，没有 markdown 标记。'
+    getNotice.mockResolvedValue(noticeRow({ body }))
+    const wrapper = mountNotice()
+    await flush()
+
+    const text = wrapper.find('.notice-detail__body-text')
+    expect(text.exists()).toBe(true)
+    expect(text.text()).toContain(body)
+    expect(text.element.querySelectorAll('h1,h2,h3,h4,h5,h6,ul,ol,pre,a,img,blockquote').length).toBe(0)
+  })
+})
+
 // —— 票 08（spec 4.7）：详情页去掉 5 秒补拉，随本条 id 的 notice.updated
 // 事件刷新挂起状态。 ——
 describe('NoticeDetailView 事件驱动（票 08）：轮询删除', () => {
