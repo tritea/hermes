@@ -90,8 +90,25 @@ function agentMessageEvent(claudeSessionID: string, maxSeq: number, seq: number)
 
 const RouterLinkStub = { template: '<a><slot /></a>' }
 
-function mountPanel(running = false): VueWrapper {
-  return mountWithApp(SessionChatPanel, { props: { sessionID: 'sess-1', running } }) as VueWrapper
+// scrollToMock 替身：jsdom 的元素滚动 API 不完整（多数环境没有
+// Element.scrollTo），组件对缺失做了退化处理；这里统一装上可断言的替身，
+// 既覆盖“有 scrollTo”的分支，也避免真实实现缺失时报错。
+const scrollToMock = vi.fn()
+
+function mountPanel(running = false, ended = false): VueWrapper {
+  return mountWithApp(SessionChatPanel, { props: { sessionID: 'sess-1', running, ended } }) as VueWrapper
+}
+
+// stubScrollMetrics 让 jsdom 元素具备可断言的滚动几何：默认 scrollTop 为 0。
+function stubScrollMetrics(
+  stream: DOMWrapper<Element>,
+  metrics: { scrollHeight: number; clientHeight: number; scrollTop?: number },
+): HTMLElement {
+  const el = stream.element as HTMLElement
+  Object.defineProperty(el, 'scrollHeight', { value: metrics.scrollHeight, configurable: true })
+  Object.defineProperty(el, 'clientHeight', { value: metrics.clientHeight, configurable: true })
+  el.scrollTop = metrics.scrollTop ?? 0
+  return el
 }
 
 // mountDetail 挂会话详情视图（对话页签的显隐与页签序在视图层钉住）。
@@ -121,6 +138,12 @@ function chatTab(wrapper: VueWrapper): DOMWrapper<Element> {
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  scrollToMock.mockReset()
+  Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+    value: scrollToMock,
+    writable: true,
+    configurable: true,
+  })
   listSessionMessages.mockReset()
   sendSessionMessage.mockReset()
   getClaudeSession.mockReset()
@@ -264,6 +287,97 @@ describe('SessionChatPanel 消息流（票 04）', () => {
     expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(true)
   })
+
+  it('首拉失败进入可重试错误态，不再无限 loading；重试后渲染消息', async () => {
+    listSessionMessages.mockRejectedValueOnce(new Error('network down'))
+    const wrapper = mountPanel()
+    await flush()
+
+    // 失败首拉不能一直转圈：loading 让位给错误态与重试按钮。
+    expect(wrapper.find('.van-loading').exists()).toBe(false)
+    const error = wrapper.find('[data-testid="chat-load-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('消息加载失败')
+
+    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(1)]))
+    await error.find('[data-testid="chat-retry"]').trigger('click')
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-load-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(1)
+    expect(listSessionMessages).toHaveBeenLastCalledWith('sess-1', 0, 100)
+  })
+
+  it('增量拉取失败保留已渲染消息，不进入首拉错误态', async () => {
+    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(1)]))
+    const wrapper = mountPanel()
+    await flush()
+
+    listSessionMessages.mockRejectedValueOnce(new Error('boom'))
+    dispatchEvent(agentMessageEvent('sess-1', 2, 1))
+    await flush()
+
+    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="chat-load-error"]').exists()).toBe(false)
+  })
+
+  it('自动滚动：首拉完成后默认贴底滚动', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([messageRow(1)]))
+    mountPanel()
+    await flush()
+
+    // 初始没有滚动历史，视为贴底（默认 stickToBottom=true）。
+    expect(scrollToMock).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' })
+  })
+
+  it('自动滚动：贴底时增量消息到达后滚到底', async () => {
+    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(1)]))
+    const wrapper = mountPanel()
+    await flush()
+
+    const stream = wrapper.find('[data-testid="chat-stream"]')
+    const el = stubScrollMetrics(stream, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 })
+    const elScrollTo = vi.fn()
+    el.scrollTo = elScrollTo
+    // 用户停在同一位置（距底 0px），视为贴底。
+    await stream.trigger('scroll')
+
+    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(2)]))
+    dispatchEvent(agentMessageEvent('sess-1', 2, 1))
+    await flush()
+
+    expect(elScrollTo).toHaveBeenCalledWith({ top: 1000, behavior: 'smooth' })
+  })
+
+  it('自动滚动：上翻查看历史时新消息不抢滚动位置', async () => {
+    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(1)]))
+    const wrapper = mountPanel()
+    await flush()
+
+    const stream = wrapper.find('[data-testid="chat-stream"]')
+    // 距底 600px（> 80px 阈值）：用户正在上翻查看历史。
+    const el = stubScrollMetrics(stream, { scrollHeight: 1000, clientHeight: 400, scrollTop: 0 })
+    const elScrollTo = vi.fn()
+    el.scrollTo = elScrollTo
+    await stream.trigger('scroll')
+
+    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(2)]))
+    dispatchEvent(agentMessageEvent('sess-1', 2, 1))
+    await flush()
+
+    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(2)
+    expect(elScrollTo).not.toHaveBeenCalled()
+  })
+
+  it('会话已结束：输入框与发送按钮禁用，并给出提示', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanel(false, true)
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-ended"]').text()).toBe('会话已结束')
+    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="chat-send"]').attributes('disabled')).toBeDefined()
+  })
 })
 
 describe('SessionDetailView 的对话页签（票 04）', () => {
@@ -292,6 +406,19 @@ describe('SessionDetailView 的对话页签（票 04）', () => {
 
     expect(wrapper.findAll('.van-tab').map((tab) => tab.text())).toEqual(['收件箱', '指令队列', '时间线'])
     expect(listSessionMessages).not.toHaveBeenCalled()
+  })
+
+  it('会话已结束：视图把 ended 传给对话面板并禁用输入', async () => {
+    getClaudeSession.mockResolvedValue(detailRow({ source: 'agent', state: 'ended' }))
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountDetail()
+    await flush()
+
+    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+    await flush()
+
+    expect(chatTab(wrapper).find('[data-testid="chat-ended"]').text()).toBe('会话已结束')
+    expect(chatTab(wrapper).find('[data-testid="chat-send"]').attributes('disabled')).toBeDefined()
   })
 })
 

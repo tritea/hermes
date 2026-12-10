@@ -21,8 +21,12 @@ const renderedBody = computed(() => renderMarkdown(props.text))
 // markdown 版式：v-html 内容没有 scoped 属性，内部元素一律走 :deep()。
 // 与提醒详情的正文版式同一套间距与配色，作为可复用的基准形态。
 .markdown-body {
+  // 长 URL / 长单词在气泡内折行，不撑宽父级（会话气泡是 flex 子项，
+  // min-width: 0 才能让内容真正换行）。
+  min-width: 0;
   line-height: 1.6;
   word-break: break-word;
+  overflow-wrap: anywhere;
   white-space: normal;
 
   :deep(p) {
@@ -74,10 +78,12 @@ const renderedBody = computed(() => renderMarkdown(props.text))
   }
 
   :deep(pre) {
+    max-width: 100%;
     margin: 0 0 var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--radius-md);
     background: var(--code-bg);
+    // 代码块自身横向滚动，不撑破气泡。
     overflow-x: auto;
 
     code {
@@ -95,6 +101,9 @@ const renderedBody = computed(() => renderMarkdown(props.text))
 
   :deep(a) {
     color: var(--accent-strong);
+    // 裸长链接按字符折行。
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   :deep(table) {

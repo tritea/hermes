@@ -306,7 +306,12 @@ function goBack(): void {
             <!-- 对话页签（remote-agent 票 04，spec 3.11）：仅远程会话显示；
                  首次进入才挂载面板，prop 绑定同上须写 :sessionID。 -->
             <van-tab v-if="isRemote" :title="t('sessions.chatTab')" name="chat">
-              <SessionChatPanel v-if="chatOpened" :sessionID="sessionID" :running="chatRunning" />
+              <SessionChatPanel
+                v-if="chatOpened"
+                :sessionID="sessionID"
+                :running="chatRunning"
+                :ended="session.state === 'ended'"
+              />
             </van-tab>
 
             <!-- 指令队列 -->

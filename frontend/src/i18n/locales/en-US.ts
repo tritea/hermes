@@ -303,6 +303,8 @@ export default {
     chatSendFailed: 'Failed to send',
     chatSteering: 'Will join the current turn',
     chatUnsupported: 'Unsupported content type',
+    chatLoadFailed: 'Failed to load messages',
+    chatEnded: 'This session has ended',
     instructions: 'Instruction queue',
     instructionsEmpty: 'No instructions',
     deliverOn: 'Deliver at',

@@ -10,7 +10,7 @@
 // 实时监听与 SessionDetailView 的时间线同一模式（watch realtime store 的
 // lastSeq，按事件序号去重），不新增 store：消息是会话维度的分页状态，不
 // 是收件箱那样的全局投影。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
@@ -21,7 +21,11 @@ import EmptyState from '@/components/EmptyState.vue'
 import MarkdownBody from '@/components/MarkdownBody.vue'
 import { useRealtimeStore } from '@/stores/realtime'
 
-const props = defineProps<{ sessionID: string; running: boolean }>()
+// ended 由会话详情按 session.state 传入：已结束的会话不再接受输入（服务端
+// 也不会再开新回合），面板据此禁用发送并给一行提示。
+const props = withDefaults(defineProps<{ sessionID: string; running: boolean; ended?: boolean }>(), {
+  ended: false,
+})
 
 const { t } = useI18n({ useScope: 'global' })
 const realtime = useRealtimeStore()
@@ -30,11 +34,20 @@ const realtime = useRealtimeStore()
 // 恒用同一页大小，页数由 has_more 决定。
 const MESSAGE_PAGE_LIMIT = 100
 
+// BOTTOM_THRESHOLD 是“仍在底部”的容差（约 80px）：小于它视为用户没有
+// 上翻，新消息到达时自动跟随；超过则尊重用户当前的阅读位置。
+const BOTTOM_THRESHOLD = 80
+
 const messages = ref<AgentMessage[]>([])
 const loaded = ref(false)
+const loadFailed = ref(false)
 const lastSeq = ref(0)
 const draft = ref('')
 const sending = ref(false)
+const streamRef = ref<HTMLElement | null>(null)
+// stickToBottom 由消息流的 scroll 事件维护：只有贴底时才自动滚动，上翻
+// 查看历史时不被新消息强行拉回。初始视为贴底（首拉完成要滚到最新）。
+const stickToBottom = ref(true)
 
 // sortedMessages 渲染顺序：seq 升序。复制后排序，不重排原数组（接口
 // 已按升序回，这里是对乱序回包的防御）。
@@ -51,6 +64,32 @@ function appendMessages(incoming: AgentMessage[]): void {
   if (fresh.length === 0) return
   messages.value = [...messages.value, ...fresh]
   lastSeq.value = fresh.reduce((max, m) => Math.max(max, m.seq), lastSeq.value)
+}
+
+// distanceToBottom 计算消息流距底距离；非滚动容器（内容不足一屏）时
+// scrollHeight 与 clientHeight 相等，距底为 0，同样按“贴底”处理。
+function distanceToBottom(el: HTMLElement): number {
+  return el.scrollHeight - el.scrollTop - el.clientHeight
+}
+
+// onStreamScroll 只在用户滚动时更新贴底判断：上翻超过阈值后暂停自动跟随。
+function onStreamScroll(): void {
+  const el = streamRef.value
+  if (el === null) return
+  stickToBottom.value = distanceToBottom(el) <= BOTTOM_THRESHOLD
+}
+
+// scrollStreamToBottom 平滑滚到底。jsdom 等环境可能没有 Element.scrollTo，
+// 做存在性防御后退化成直接写 scrollTop，避免测试/旧浏览器里抛错。
+function scrollStreamToBottom(): void {
+  const el = streamRef.value
+  if (el === null) return
+  const top = el.scrollHeight
+  if (typeof el.scrollTo === 'function') {
+    el.scrollTo({ top, behavior: 'smooth' })
+    return
+  }
+  el.scrollTop = top
 }
 
 // pullChain 把所有拉取串成一条链：翻页循环与事件触发的增量拉可能并发，
@@ -70,14 +109,26 @@ async function pullOnce(): Promise<void> {
   loaded.value = true
 }
 
-// enqueuePull 排一次拉取；失败只提示，已渲染的消息保留（增量失败不清
-// 现有内容，下一轮事件再来时续拉）。
+// enqueuePull 排一次拉取。首拉失败必须进入可重试的错误态——否则 loaded
+// 永远为 false，页面会一直转圈；增量失败则保留已渲染的消息（下一轮事件
+// 再来时续拉），只做一次轻提示。
 function enqueuePull(): void {
   pullChain = pullChain
     .then(pullOnce)
     .catch((err: unknown) => {
-      showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
+      if (loaded.value) {
+        showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
+        return
+      }
+      loadFailed.value = true
     })
+}
+
+// retryLoad 重新排队首拉：清掉错误态回到 loading，失败的页（lastSeq 未
+// 推进或只拉了部分）会从当前 after 续上。
+function retryLoad(): void {
+  loadFailed.value = false
+  enqueuePull()
 }
 
 // isAgentMessageForSession 只认本会话的 agent.message：载荷按普通对象收
@@ -107,6 +158,18 @@ watch(
   },
 )
 
+// 新消息渲染后（flush: 'post' 保证 DOM 已更新）在贴底时跟随到最底。
+// 首拉完成与增量拉取都会经过这里；上翻历史的用户 stickToBottom=false，
+// 不抢滚动位置。
+watch(
+  () => sortedMessages.value.length,
+  () => {
+    if (!stickToBottom.value) return
+    scrollStreamToBottom()
+  },
+  { flush: 'post' },
+)
+
 // send 发送当前输入：空串直接忽略；成功只清空输入框——回应无正文，新
 // 消息经 agent.message 事件回流再增量拉取。
 async function send(): Promise<void> {
@@ -116,6 +179,12 @@ async function send(): Promise<void> {
   try {
     await sendSessionMessage(props.sessionID, text)
     draft.value = ''
+    // 发送成功后如果仍在底部，保持视野在最新位置（真正的回应消息随后
+    // 经事件回流，仍走上面的增量自动滚动）。
+    if (stickToBottom.value) {
+      await nextTick()
+      scrollStreamToBottom()
+    }
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('sessions.chatSendFailed'))
   } finally {
@@ -126,11 +195,24 @@ async function send(): Promise<void> {
 
 <template>
   <div class="session-chat" data-testid="session-chat-tab">
-    <van-loading v-if="!loaded" class="session-chat__loading" />
+    <!-- 首拉失败：明确错误态 + 重试，替代会一直转圈的 loading -->
+    <EmptyState
+      v-if="loadFailed && !loaded"
+      compact
+      class="session-chat__error"
+      :text="t('sessions.chatLoadFailed')"
+      data-testid="chat-load-error"
+    >
+      <van-button class="session-chat__retry" size="small" round plain type="primary" data-testid="chat-retry" @click="retryLoad">
+        {{ t('common.retry') }}
+      </van-button>
+    </EmptyState>
+
+    <van-loading v-else-if="!loaded" class="session-chat__loading" />
 
     <EmptyState v-else-if="isEmpty" compact :text="t('sessions.chatEmpty')" data-testid="chat-empty" />
 
-    <div v-else class="session-chat__stream" data-testid="chat-stream">
+    <div v-else ref="streamRef" class="session-chat__stream" data-testid="chat-stream" @scroll.passive="onStreamScroll">
       <template v-for="msg in sortedMessages" :key="msg.seq">
         <!-- 未知内容类型（含预留的 image）：占位卡，不渲染原文 -->
         <div v-if="msg.content_type !== 'text'" class="session-chat__unsupported" data-testid="chat-unsupported">
@@ -153,9 +235,13 @@ async function send(): Promise<void> {
       </template>
     </div>
 
-    <!-- 输入框随时可发：会话 running 时旁注 steering（并入当前轮） -->
+    <!-- 输入框随时可发：会话 running 时旁注 steering（并入当前轮）；
+         会话已结束则禁用并提示。 -->
     <div class="session-chat__composer">
-      <span v-if="running" class="session-chat__steering" data-testid="chat-steering">
+      <span v-if="ended" class="session-chat__ended" data-testid="chat-ended">
+        {{ t('sessions.chatEnded') }}
+      </span>
+      <span v-else-if="running" class="session-chat__steering" data-testid="chat-steering">
         {{ t('sessions.chatSteering') }}
       </span>
       <div class="session-chat__compose-row">
@@ -165,6 +251,7 @@ async function send(): Promise<void> {
           type="textarea"
           rows="1"
           autosize
+          :disabled="ended"
           :placeholder="t('sessions.chatPlaceholder')"
           data-testid="chat-input"
         />
@@ -173,7 +260,7 @@ async function send(): Promise<void> {
           type="primary"
           size="small"
           :loading="sending"
-          :disabled="sending"
+          :disabled="sending || ended"
           data-testid="chat-send"
           @click="send"
         >
@@ -195,11 +282,20 @@ async function send(): Promise<void> {
     text-align: center;
   }
 
-  // 消息流：纵向排列，行内按角色对齐。
+  &__retry {
+    margin-top: var(--sp-2);
+  }
+
+  // 消息流：纵向排列，行内按角色对齐；内部滚动承载自动跟随（上翻查看
+  // 历史时不被新消息拉回）。overscroll-behavior 防止滚到边界时带动整页。
   &__stream {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+    max-height: 60vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
 
   &__row {
@@ -226,19 +322,27 @@ async function send(): Promise<void> {
   }
 
   &__bubble {
+    // min-width: 0 + overflow-wrap：长 URL/长单词不把气泡撑破（flex 子项
+    // 默认 min-width:auto 会被内容顶宽）。
+    min-width: 0;
     max-width: 86%;
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--radius-md);
     background: var(--surface-2);
     color: var(--ink-1);
     font-size: var(--fs-13);
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   &__system {
+    min-width: 0;
     max-width: 92%;
     color: var(--ink-4);
     font-size: var(--fs-12);
     text-align: center;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   // 占位卡（未知内容类型）：虚线弱提示，与收件箱分区空态同一形态。
@@ -255,9 +359,12 @@ async function send(): Promise<void> {
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
+    // 移动端安全区：输入区不贴着 iPhone 底部横条。
+    padding-bottom: calc(var(--sp-1) + env(safe-area-inset-bottom, 0px));
   }
 
-  &__steering {
+  &__steering,
+  &__ended {
     align-self: flex-end;
     font-size: var(--fs-12);
     color: var(--ink-3);

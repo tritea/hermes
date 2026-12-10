@@ -303,6 +303,8 @@ export default {
     chatSendFailed: '发送失败',
     chatSteering: '将并入当前轮',
     chatUnsupported: '暂不支持的内容类型',
+    chatLoadFailed: '消息加载失败',
+    chatEnded: '会话已结束',
     instructions: '指令队列',
     instructionsEmpty: '没有指令',
     instructionPlaceholder: '写给这个会话的指令，在下一个可送达的时机交给 Claude',
