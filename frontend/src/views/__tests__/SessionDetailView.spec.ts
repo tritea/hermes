@@ -24,6 +24,9 @@ vi.mock('@/api/endpoints', () => ({
   createInstruction: vi.fn(),
   cancelInstruction: vi.fn(),
   listSessionEvents: vi.fn(),
+  // 对话页签（remote-agent 票 05 的 ?tab=chat 用例）：带查询参数进入时
+  // 面板挂载即拉消息流。
+  listSessionMessages: vi.fn(),
   listRequests: vi.fn(),
   submitDecision: vi.fn(),
   listNotices: vi.fn(),
@@ -35,16 +38,22 @@ const getClaudeSession = vi.mocked(endpoints.getClaudeSession)
 const getSettings = vi.mocked(endpoints.getSettings)
 const listInstructions = vi.mocked(endpoints.listInstructions)
 const listSessionEvents = vi.mocked(endpoints.listSessionEvents)
+const listSessionMessages = vi.mocked(endpoints.listSessionMessages)
 const listRequests = vi.mocked(endpoints.listRequests)
 const listNotices = vi.mocked(endpoints.listNotices)
 const markNoticeRead = vi.mocked(endpoints.markNoticeRead)
 
-const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
+const { pushMock, routeQuery } = vi.hoisted(() => ({
+  pushMock: vi.fn(),
+  // routeQuery 用可换的壳：详情页按查询参数落页签（票 05 的 ?tab=chat），
+  // 用例里先改 query 再挂载。
+  routeQuery: { value: {} as Record<string, unknown> },
+}))
 
 // vue-router 的 useRoute/useRouter：详情页从路由取会话 ID；返回、请求卡
 // 与提醒行的跳转都走 push（票 05 的点击跳转断言要拿到同一个 mock）。
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { id: 'sess-1' } }),
+  useRoute: () => ({ params: { id: 'sess-1' }, query: routeQuery.value }),
   useRouter: () => ({ push: pushMock }),
 }))
 
@@ -211,16 +220,19 @@ beforeEach(() => {
   getSettings.mockReset()
   listInstructions.mockReset()
   listSessionEvents.mockReset()
+  listSessionMessages.mockReset()
   listRequests.mockReset()
   listNotices.mockReset()
   markNoticeRead.mockReset()
   pushMock.mockReset()
+  routeQuery.value = {}
   getClaudeSession.mockResolvedValue(detailRow())
   getSettings.mockResolvedValue(settingsRow())
   listInstructions.mockResolvedValue([])
   // 票 05 后挂载会加载全局 stores、实时事件会触发时间线重拉：默认给空
   // 列表，让不关心它们的用例不被 undefined 炸掉。
   listSessionEvents.mockResolvedValue([])
+  listSessionMessages.mockResolvedValue({ messages: [], has_more: false })
   listRequests.mockResolvedValue([])
   listNotices.mockResolvedValue([])
   markNoticeRead.mockResolvedValue(undefined)
@@ -234,6 +246,27 @@ describe('SessionDetailView', () => {
     expect(wrapper.find('[data-testid="session-state"]').text()).toContain('进行中')
     expect(wrapper.text()).toContain('工作机')
     expect(wrapper.find('[data-testid="session-queued"]').text()).toContain('2')
+  })
+
+  it('带 ?tab=chat 进入远程会话：直接落在对话页签并拉消息流（票 05）', async () => {
+    routeQuery.value = { tab: 'chat' }
+    getClaudeSession.mockResolvedValue(detailRow({ source: 'agent' }))
+    const wrapper = mountDetail()
+    await flush(8)
+
+    // 对话页签激活（收件箱是默认页签，这里被查询参数覆盖）；面板首次进入
+    // 即挂载，拉首页消息流（after=0，limit=100）。
+    expect(wrapper.findAll('.van-tab--active').map((tab) => tab.text())).toEqual(['对话'])
+    expect(listSessionMessages).toHaveBeenCalledWith('sess-1', 0, 100)
+  })
+
+  it('带 ?tab=chat 进入本地会话：页签不存在，留在收件箱也不拉消息流', async () => {
+    routeQuery.value = { tab: 'chat' }
+    const wrapper = mountDetail()
+    await flush(8)
+
+    expect(wrapper.findAll('.van-tab--active').map((tab) => tab.text())).toEqual(['收件箱'])
+    expect(listSessionMessages).not.toHaveBeenCalled()
   })
 
   it('时间线 tab 只渲染元数据，不含载荷内容', async () => {
