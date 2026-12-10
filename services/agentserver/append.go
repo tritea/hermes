@@ -23,6 +23,11 @@ func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame,
 			return nil // 最小装配没有行写入依赖：忽略状态帧（单测场景）
 		}
 		return s.handleSessionState(ctx, tok, frame, watermark)
+	case FramePermissionRequest:
+		if s.permissions == nil || s.sessions == nil {
+			return s.unknownFrame(frame) // 最小装配没有权限桥接依赖（单测场景）
+		}
+		return s.handlePermissionRequest(ctx, tok, frame, watermark)
 	case FrameWhitelistAnnounce:
 		return s.handleAnnounce(tok.ID, frame, watermark)
 	case FramePong, FramePing, FrameError:

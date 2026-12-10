@@ -13,6 +13,7 @@ package agentserver
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"git.podcode.net/podcode/hermes/model"
@@ -35,6 +36,19 @@ const (
 	FrameMessageSend       = "message.send"
 	FrameSessionState      = "session.state"
 	FrameWhitelistAnnounce = "whitelist.announce"
+	// 权限转发（票 03，spec 3 决策 7）：permission.request 是代理→服务器的
+	// can_use_tool 转发（创建请求行走现有审批流），permission.decision 是
+	// 服务器→代理的决策回执（代理据此写 control_response）。
+	FramePermissionRequest  = "permission.request"
+	FramePermissionDecision = "permission.decision"
+)
+
+// 权限决策的封闭词汇（票 03，只增不改）：allow 放行并回填 updatedInput；
+// deny 拒绝（附言 Message），带 Interrupt 表示拒绝并停止（代理补发
+// interrupt 控制帧打断当前轮）。
+const (
+	PermissionDecisionAllow = "allow"
+	PermissionDecisionDeny  = "deny"
 )
 
 // 代理侧会话状态的封闭词汇（spec 3.9，只增不改）：代理托管会话的生命周期。
@@ -96,6 +110,19 @@ type Frame struct {
 	Folders      []string `json:"folders,omitempty"` // whitelist.announce 的白名单目录
 	// ClaudeVersion 是 whitelist.announce 附带的 claude 版本（排障可见）。
 	ClaudeVersion string `json:"claude_version,omitempty"`
+	// 以下为票 03 的权限转发字段。ToolUseID 是 can_use_tool 的
+	// tool_use_id（关联键，决策帧原样带回）；ToolInput 是工具输入的原样
+	// 字节（allow 的 updatedInput 从请求行回填，不经代理）；Decision 取
+	// 权限决策封闭词汇；Message 是 deny 附言；UpdatedInput 是 allow 的
+	// 回填；Interrupt 是拒绝并停止的标记。协议没有下发权限模式（如
+	// bypassPermissions）的任何字段——spawn 参数只在代理侧组装（spec 3 决策 7）。
+	ToolUseID    string          `json:"tool_use_id,omitempty"`
+	ToolName     string          `json:"tool_name,omitempty"`
+	ToolInput    json.RawMessage `json:"tool_input,omitempty"`
+	Decision     string          `json:"decision,omitempty"`
+	Message      string          `json:"message,omitempty"`
+	UpdatedInput json.RawMessage `json:"updated_input,omitempty"`
+	Interrupt    bool            `json:"interrupt,omitempty"`
 	// Error 是错误帧的错误键（unknown_frame / invalid_frame / bad_frame /
 	// unknown_session / internal）；Received 回显收到的未知帧类型。
 	Error    string `json:"error,omitempty"`

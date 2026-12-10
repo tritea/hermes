@@ -39,6 +39,14 @@ type agentFrame struct {
 	ClaudeVersion string   `json:"claude_version,omitempty"`
 	Error         string   `json:"error,omitempty"`
 	Received      string   `json:"received,omitempty"`
+	// 票 03 的权限转发字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
+	ToolUseID    string          `json:"tool_use_id,omitempty"`
+	ToolName     string          `json:"tool_name,omitempty"`
+	ToolInput    json.RawMessage `json:"tool_input,omitempty"`
+	Decision     string          `json:"decision,omitempty"`
+	Message      string          `json:"message,omitempty"`
+	UpdatedInput json.RawMessage `json:"updated_input,omitempty"`
+	Interrupt    bool            `json:"interrupt,omitempty"`
 }
 
 // agentIncomingMsg 是 messages.append 里单条消息的黑盒视图。
@@ -99,6 +107,17 @@ func writeAgentFrame(t *testing.T, ws *websocket.Conn, f agentFrame) {
 func readAgentFrame(t *testing.T, ws *websocket.Conn) (agentFrame, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var f agentFrame
+	err := wsjson.Read(ctx, ws, &f)
+	return f, err
+}
+
+// readAgentFrameWithin 读一帧，预算由调用方给：挂起类用例（等待窗口、
+// 离线补投）里帧的到达时间取决于异步链路，短预算会把未到的帧一起丢掉。
+func readAgentFrameWithin(t *testing.T, ws *websocket.Conn, budget time.Duration) (agentFrame, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	var f agentFrame
 	err := wsjson.Read(ctx, ws, &f)

@@ -316,6 +316,8 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 	// 鉴权复用 tokenSvc 的代理半边（VerifyAgentToken）；消息与 agent.message
 	// 事件在同一事务里生效（userfeed 的协作契约）。票 02 起另挂会话行依赖：
 	// 指令通道的行校验与代理上报状态的落行，白名单登记随连接生命周期。
+	// 票 03 起另挂请求审批域桥接：permission.request 复用现有审批流
+	//（wait_seconds/超时拒绝/通知/决策 REST），等待用脱离连接的 ctx。
 	agentSvc := servicesagentserver.New(servicesagentserver.Config{
 		Clock:          deps.Clock,
 		Tokens:         tokenSvc,
@@ -324,6 +326,7 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Tx:             tx,
 		Sessions:       sessionStore,
 		States:         sessionStore,
+		Permissions:    requestsSvc,
 		Log:            deps.Log,
 		AuthTimeout:    cfg.Agent.AuthTimeout,
 		MaxUnauthPerIP: cfg.Agent.MaxUnauthPerIP,

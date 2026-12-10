@@ -54,6 +54,9 @@ type managedSession struct {
 	queue []string
 	// batch 是待上传的消息（按轮合帧）。
 	batch []agentserver.IncomingMessage
+	// perms 是等待服务器决策的权限转发（票 03）：按 tool_use_id 关联，
+	// 决策帧经 HandleCommand 路由进来；进程退出后由 relay 清理。
+	perms map[string]chan agentserver.Frame
 }
 
 // SessionManager 管理全部托管会话。按会话行 ID 键控（行 ID 是服务器侧
@@ -110,8 +113,38 @@ func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 		m.handleMessageSend(frame)
 	case agentserver.FramePing:
 		m.SendFrame(agentserver.Frame{Type: agentserver.FramePong})
+	case agentserver.FramePermissionDecision:
+		m.handlePermissionDecision(frame)
 	default:
 		m.sessionError(frame, "unknown_frame")
+	}
+}
+
+// handlePermissionDecision 路由服务器的决策帧（票 03）：按行定位本地会话、
+// 按 tool_use_id 关联等待中的转发，投递给 relay 协程。行对不上回
+// unknown_session（服务器侧只记日志）；tool_use_id 对不上直接丢弃——
+// 那是决策晚到（进程已退出），请求行已是终态，没有可回执的对象。
+func (m *SessionManager) handlePermissionDecision(frame agentserver.Frame) {
+	m.mu.Lock()
+	sess, ok := m.sessions[frame.SessionRowID]
+	var wait chan agentserver.Frame
+	if ok && sess.perms != nil {
+		wait = sess.perms[frame.ToolUseID]
+	}
+	m.mu.Unlock()
+	if !ok {
+		m.sessionError(frame, "unknown_session")
+		return
+	}
+	if wait == nil {
+		m.cfg.Log.Warn("permission decision for unknown tool_use_id, dropped",
+			"row_id", frame.SessionRowID, "tool_use_id", frame.ToolUseID)
+		return
+	}
+	select {
+	case wait <- frame:
+	default:
+		// relay 已收过一次回执（正常不会发生）：丢弃多余帧。
 	}
 }
 
@@ -298,6 +331,13 @@ func (m *SessionManager) runSession(sess *managedSession, firstMessage string) {
 
 // handleEvent 处理一条子进程事件：归一化上传、会话键追踪、状态推进。
 func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
+	if ev.Type == eventPermissionRequest && ev.Permission != nil {
+		// 权限请求（票 03）：转发服务器并在自己的协程里等决策——不堵住
+		// 会话循环（session.stop 等指令照常处理；claude 在等回执期间本就
+		// 不会再产生事件）。
+		go m.relayPermission(sess, *ev.Permission)
+		return
+	}
 	msgs, sid := normalizeEvent(ev)
 	isInit := ev.Type == "system" && ev.Subtype == "init"
 	m.mu.Lock()
@@ -357,6 +397,56 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 				Text:         text,
 			})
 		}
+	}
+}
+
+// relayPermission 转发一次 can_use_tool（票 03）：上传 permission.request，
+// 等服务器的决策帧（或进程退出）再写回执。等待在自己的协程里，决策期间
+// 会话循环与指令通道不受阻塞；其他会话天然独立（每会话一个进程）。
+// 服务器按协议总会给回执（超时路径兜底 deny），代理只转发不超时。
+func (m *SessionManager) relayPermission(sess *managedSession, ask permissionAsk) {
+	m.mu.Lock()
+	if sess.perms == nil {
+		sess.perms = map[string]chan agentserver.Frame{}
+	}
+	wait := make(chan agentserver.Frame, 1)
+	sess.perms[ask.ToolUseID] = wait
+	rowID, claudeSID := sess.rowID, sess.claudeSID
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(sess.perms, ask.ToolUseID)
+		m.mu.Unlock()
+	}()
+	m.SendFrame(agentserver.Frame{
+		Type:            agentserver.FramePermissionRequest,
+		SessionRowID:    rowID,
+		ClaudeSessionID: claudeSID,
+		ToolUseID:       ask.ToolUseID,
+		ToolName:        ask.ToolName,
+		ToolInput:       ask.Input,
+	})
+	select {
+	case decision := <-wait:
+		allow := decision.Decision == agentserver.PermissionDecisionAllow
+		err := sess.proc.RespondPermission(ask.RequestID, permissionReply{
+			Allow:        allow,
+			Message:      decision.Message,
+			UpdatedInput: decision.UpdatedInput,
+		})
+		if err != nil {
+			m.cfg.Log.Warn("failed to write control_response", "row_id", sess.rowID, "err", err)
+		}
+		if decision.Interrupt {
+			// deny_interrupt（spec 3.7）：先回执 deny，再补发 interrupt 控制帧
+			// 打断当前轮——拒绝并停止由 web 决策表达。
+			if err := sess.proc.Interrupt(); err != nil {
+				m.cfg.Log.Warn("failed to interrupt after deny_interrupt", "row_id", sess.rowID, "err", err)
+			}
+		}
+	case <-sess.proc.Wait():
+		// 进程先退出（崩溃/stop 后跑完退出）：没有可回执的对象，
+		// 等待表项由 defer 清理，服务器侧请求行已按超时/决策终态。
 	}
 }
 

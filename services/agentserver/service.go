@@ -14,8 +14,9 @@ import (
 // Config 是构造参数。Clock、Tokens、Store、Feed、Tx 必填；Log 允许为 nil
 // （用 slog.Default()）。AuthTimeout 与 MaxUnauthPerIP 遵循 ADR-0013 默认
 // （30 秒、5 条），非正数回默认——测试注入更小的值。Sessions 与 States
-// 是票 02 指令通道的会话行依赖；缺省（nil）时指令业务处理报错、入站状态
-// 帧忽略——只有最小装配的单元测试会缺省，生产装配恒有。
+// 是票 02 指令通道的会话行依赖；Permissions 是票 03 权限转发的请求审批域
+// 桥接；缺省（nil）时对应业务处理报错、入站帧忽略——只有最小装配的单元
+// 测试会缺省，生产装配恒有。
 type Config struct {
 	Clock          clock.Clock
 	Tokens         AgentTokenVerifier
@@ -27,6 +28,7 @@ type Config struct {
 	MaxUnauthPerIP int
 	Sessions       AgentSessionReader
 	States         SessionStateWriter
+	Permissions    PermissionAwaiter
 }
 
 // Service 是代理通道域服务：连接注册表、同 IP 未认证会计与连接处理。
@@ -43,6 +45,14 @@ type Service struct {
 	// sessions/states 是指令通道的会话行读取与状态写入（票 02）。
 	sessions AgentSessionReader
 	states   SessionStateWriter
+	// permissions 是请求审批域的桥接（票 03）：permission.request 落请求行
+	// 并等待决策；nil 时权限帧按未知帧处理。
+	permissions PermissionAwaiter
+	// pendingDecisions 是各 Token 离线期间排队的决策回执（票 03）：下发
+	// 失败进队，重连登记（online 回调）时冲掉——回执不能丢（丢了 claude
+	// 挂死在 can_use_tool 上）。
+	pendingMu        sync.Mutex
+	pendingDecisions map[string][]Frame
 	// announced 是各 Token 当前连接上报的白名单（票 02，announce.go）：
 	// 连接级生命周期，下线即清除。
 	annMu     sync.Mutex
@@ -67,21 +77,25 @@ func New(cfg Config) *Service {
 	// （“代理重启后 web 显示离线”，票 02 验收）。代理重连后会重新上报
 	// 白名单与会话状态，最终一致；连接抖动的瞬间误标会被重连上报纠正。
 	svc := &Service{
-		clock:       cfg.Clock,
-		tokens:      cfg.Tokens,
-		store:       cfg.Store,
-		feed:        cfg.Feed,
-		tx:          cfg.Tx,
-		log:         cfg.Log,
-		authTimeout: authTimeout,
-		maxUnauth:   maxUnauth,
-		sessions:    cfg.Sessions,
-		states:      cfg.States,
-		registry:    newRegistry(),
-		announced:   map[string]AnnouncedWhitelist{},
-		unauth:      map[string]int{},
+		clock:            cfg.Clock,
+		tokens:           cfg.Tokens,
+		store:            cfg.Store,
+		feed:             cfg.Feed,
+		tx:               cfg.Tx,
+		log:              cfg.Log,
+		authTimeout:      authTimeout,
+		maxUnauth:        maxUnauth,
+		sessions:         cfg.Sessions,
+		states:           cfg.States,
+		permissions:      cfg.Permissions,
+		registry:         newRegistry(),
+		pendingDecisions: map[string][]Frame{},
+		announced:        map[string]AnnouncedWhitelist{},
+		unauth:           map[string]int{},
 	}
 	svc.registry.SetOfflineHook(svc.onOffline)
+	// 票 03：重连登记时补投离线期间排队的决策回执（断联兜底的另一半）。
+	svc.registry.SetOnlineHook(svc.flushPendingDecisions)
 	return svc
 }
 

@@ -21,10 +21,13 @@ type AwaitInput struct {
 }
 
 // AwaitResult 是挂起等待的结果：封闭回应与入口记录的 outcome 词汇。
+// Request 是终态的请求行：hook 路径只按 Response 写回，权限转发（票 03）
+// 还要按行上的原样正文回填 updatedInput。
 type AwaitResult struct {
 	Response  model.HookResponse
 	Outcome   string // model.HookOutcomeHeld | model.HookOutcomeShed
 	RequestID string
+	Request   *model.Request
 }
 
 // holdParams 读属主设置并按 §6 范围收紧：通知延迟与等待窗口按用户设置，
@@ -310,7 +313,7 @@ func (s *Service) finishHold(ctx context.Context, delivered bool, row *model.Req
 		// 封闭集合保证这里不会发生；真发生了就回空回应（失败即退回），
 		// 绝不编出 allow。
 		s.log.Error("failed to build hook response", "request_id", row.ID, "status", row.Status, "err", err)
-		return AwaitResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomeHeld, RequestID: row.ID}, nil
+		return AwaitResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomeHeld, RequestID: row.ID, Request: row}, nil
 	}
-	return AwaitResult{Response: resp, Outcome: model.HookOutcomeHeld, RequestID: row.ID}, nil
+	return AwaitResult{Response: resp, Outcome: model.HookOutcomeHeld, RequestID: row.ID, Request: row}, nil
 }

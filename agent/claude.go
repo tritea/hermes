@@ -45,6 +45,17 @@ type controlRequestBody struct {
 	Subtype string `json:"subtype"`
 }
 
+// permissionAsk 是 can_use_tool 控制帧的载荷（research 第 4 节）：
+// {"type":"control_request","request_id":...,"request":{"subtype":
+// "can_use_tool","tool_name":...,"input":{...},"tool_use_id":...}}。
+// Input 保留原样字节：allow 的 updatedInput 要原样回填。
+type permissionAsk struct {
+	RequestID string
+	ToolName  string
+	ToolUseID string
+	Input     json.RawMessage
+}
+
 // claudeEvent 是 stdout 事件解析后的最小视图：只取代理需要的字段
 // （research 第 2 节的事件清单），其余忽略。
 type claudeEvent struct {
@@ -65,6 +76,9 @@ type claudeEvent struct {
 	NumTurns   int
 	DurationMS int64
 	Errors     []string
+	// Permission 非 nil 时这是一条 can_use_tool 权限请求控制帧（票 03）：
+	// 会话循环据此转发服务器并等待决策回执。
+	Permission *permissionAsk
 }
 
 // claudeBlock 是 message.content 里的一个块（research 第 2 节）。
@@ -82,6 +96,15 @@ type claudeStdoutLine struct {
 	Subtype   string `json:"subtype"`
 	SessionID string `json:"session_id"`
 	IsReplay  bool   `json:"isReplay"`
+	// Request 是 stdout 控制帧的 request 体（--permission-prompt-tool stdio
+	// 的 can_use_tool 走这里，research 第 4 节）；RequestID 是关联键。
+	RequestID string `json:"request_id"`
+	Request   struct {
+		Subtype   string          `json:"subtype"`
+		ToolName  string          `json:"tool_name"`
+		Input     json.RawMessage `json:"input"`
+		ToolUseID string          `json:"tool_use_id"`
+	} `json:"request"`
 	// Message 是 assistant/user 的消息体。
 	Message struct {
 		Content []struct {
@@ -116,6 +139,19 @@ func parseClaudeLine(line string) claudeEvent {
 		NumTurns:   raw.NumTurns,
 		DurationMS: raw.DurationMS,
 		Errors:     raw.Errors,
+	}
+	// can_use_tool 控制帧（票 03）：折成代理内部的 permission_request 事件，
+	// 由会话循环转发服务器；其余控制帧（interrupt 回执、control_response
+	// 回显）保持原类型，走未知事件的忽略路径。
+	if raw.Type == "control_request" && raw.Request.Subtype == "can_use_tool" {
+		ev.Type = eventPermissionRequest
+		ev.Permission = &permissionAsk{
+			RequestID: raw.RequestID,
+			ToolName:  raw.Request.ToolName,
+			ToolUseID: raw.Request.ToolUseID,
+			Input:     raw.Request.Input,
+		}
+		return ev
 	}
 	if len(raw.Result) > 0 && !strings.EqualFold(string(raw.Result), "null") {
 		_ = json.Unmarshal(raw.Result, &ev.ResultText)
@@ -164,18 +200,30 @@ type claudeProcess struct {
 	writeMu sync.Mutex // stdin 的写串行化：会话循环与 interrupt 可能并发写
 }
 
-// spawnClaude 按 research 附录 A 的参数启动子进程：cwd 即工作目录；
-// DISABLE_AUTOUPDATER 固定环境（长会话中途版本漂移会让协议失控）。
-// 权限模式固定 default（headless 自动拒绝，权限转发是票 03）。
-func spawnClaude(ctx context.Context, claudePath, dir string, extraArgs []string) (*claudeProcess, error) {
-	args := []string{
+// eventPermissionRequest 是 can_use_tool 控制帧折算后的代理内部事件类型
+// （不进 agentserver 的封闭词汇，也不进消息流）。
+const eventPermissionRequest = "permission_request"
+
+// baseClaudeArgs 是 spawn 的固定参数（research 附录 A 与第 4 节）：
+// 权限模式固定 default（唯一把每个需审批调用交给代理的模式）；权限请求
+// 以控制帧走 stdout（票 03）。服务器没有任何通道注入参数——bypassPermissions
+// 在本机侧结构性排除（spec 3 决策 7）。
+func baseClaudeArgs() []string {
+	return []string{
 		"-p",
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--verbose",
 		"--replay-user-messages",
 		"--permission-mode", "default",
+		"--permission-prompt-tool", "stdio",
 	}
+}
+
+// spawnClaude 按 research 附录 A 的参数启动子进程：cwd 即工作目录；
+// DISABLE_AUTOUPDATER 固定环境（长会话中途版本漂移会让协议失控）。
+func spawnClaude(ctx context.Context, claudePath, dir string, extraArgs []string) (*claudeProcess, error) {
+	args := baseClaudeArgs()
 	args = append(args, extraArgs...)
 	cmd := exec.CommandContext(ctx, claudePath, args...)
 	cmd.Dir = dir
@@ -283,6 +331,47 @@ func (p *claudeProcess) SendUserMessage(text string) error {
 		return fmt.Errorf("failed to marshal user message: %w", err)
 	}
 	return p.sendLine(string(raw))
+}
+
+// permissionReply 是写回 claude 的一次权限决策（control_response 的
+// response 体，research 第 4 节）：allow 必须带 updatedInput（对象，zod
+// 校验——缺了工具调用直接失败），deny 必须带 message。
+type permissionReply struct {
+	Allow        bool
+	Message      string
+	UpdatedInput json.RawMessage
+}
+
+// RespondPermission 写 control_response（research 第 4 节实测时序）：
+// {"type":"control_response","response":{"subtype":"success","request_id":
+// ...,"response":{"behavior":"allow","updatedInput":...} | {"behavior":
+// "deny","message":...}}}。allow 无回填时编 updatedInput 为空对象——
+// 形态合规优先（zod 要求 record）。
+func (p *claudeProcess) RespondPermission(requestID string, reply permissionReply) error {
+	resp := map[string]any{}
+	if reply.Allow {
+		resp["behavior"] = "allow"
+		if len(reply.UpdatedInput) > 0 {
+			resp["updatedInput"] = json.RawMessage(reply.UpdatedInput)
+		} else {
+			resp["updatedInput"] = map[string]any{}
+		}
+	} else {
+		resp["behavior"] = "deny"
+		resp["message"] = reply.Message
+	}
+	line, err := json.Marshal(map[string]any{
+		"type": "control_response",
+		"response": map[string]any{
+			"subtype":    "success",
+			"request_id": requestID,
+			"response":   resp,
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("failed to marshal control_response: %w", err)
+	}
+	return p.sendLine(string(line))
 }
 
 // Interrupt 发 control_request interrupt（research 第 7 节）：打断当前轮，

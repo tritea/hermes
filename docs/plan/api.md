@@ -217,13 +217,15 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 
 - 连接建立后 30 秒内首帧必须是 `{type:"auth", token:"hermes_…", proto:1}`；认证前收到的帧一律丢弃。校验失败、超时或用途不对：回 `{type:"auth_error"}` 后以 1008 关闭。成功回 `{type:"auth_ok", agent_id:"<token public_id>"}`。
 - 同一 IP 未认证并发连接上限 5，超出的连接在升级前被 429 拒绝。
-- 帧 JSON 封闭词汇（只增不改）：代理→服务器 `messages.append`、`session.state`、`whitelist.announce`、`pong`/`ping`/`error`；服务器→代理 `session.start`/`session.resume`/`session.stop`/`message.send`、`ping` 与错误帧（票 01 打通通道，票 02 接入业务处理）。
+- 帧 JSON 封闭词汇（只增不改）：代理→服务器 `messages.append`、`session.state`、`whitelist.announce`、`permission.request`、`pong`/`ping`/`error`；服务器→代理 `session.start`/`session.resume`/`session.stop`/`message.send`、`permission.decision`、`ping` 与错误帧（票 01 打通通道，票 02 接入业务处理，票 03 接入权限转发）。
 - `session.state`（代理→服务器）：`{type, seq, session_row_id, claude_session_id, state}`，state 取封闭词汇 `spawning|running|idle|exited|error`。服务器映射到会话行：spawning/running→`running`、idle→`idle`、exited/error→`ended`（记 ended_at），claude 会话键一并刷新（分叉续开的新 ID 落到目标行）。行不存在回错误帧 `unknown_session`。代理连接下线时，该代理 Token 名下未结束的会话被标记 `ended`（web 显示离线，可 resume）；重连后代理重报实际状态纠正。
 - `whitelist.announce`（代理→服务器）：`{type, seq, folders:[...], claude_version}`，每次连接认证通过后上报；服务器只登记与展示（本地配置权威），断线即失效。`session.start`/`session.resume` 的白名单校验以当前连接的上报为准，未上报或目录不在其中按 409 `agent_offline` 拒绝。
 - `session.start`（服务器→代理）：`{type, seq, session_row_id, claude_session_id, cwd, text}`，claude_session_id 是服务器预分配的会话键（代理以 `--session-id` 下发）。`session.resume`：`{type, seq, session_row_id, claude_session_id, cwd, fork}`——原地续开（同 id）或分叉续开（`--fork-session`，新 ID 经 session.state 落回目标行，ADR-0014）。`message.send`：`{type, seq, claude_session_id, session_row_id, text}`。代理侧拒绝回错误帧（`folder_not_allowed`/`session_limit`/`unknown_session` 等），服务器只记日志。
 - 出站帧两侧都带连接内 seq（从 1 连续递增）：服务器→代理的 seq 由服务器盖章，代理按它做入站指令幂等；重连后两侧序号都重新从 1 起。
 - 业务帧带 `seq`（连接内从 1 连续递增）：服务器只处理 `seq` 为上一帧+1 的帧，重复/乱序/跳号按幂等丢弃——重发无害，是断线重连的去重依据。
 - `messages.append`：`claude_session_id` 是会话行 ID，必须是本 Token 属主的会话。服务端按会话分配服务端 `seq`（每会话从 1 连续自增）、文本记录级加密落库（`agent_messages`），并发布 `agent.message` 事件（payload 只带 `claude_session_id` 与 `max_seq`，消息内容走 REST 增量拉取）。会话不存在或不属该属主回错误帧 `unknown_session`；角色/内容类型超出封闭词汇回 `invalid_frame`。
+- `permission.request`（代理→服务器，票 03，spec 3 决策 7）：`{type, seq, session_row_id, claude_session_id, tool_use_id, tool_name, tool_input}`，是 claude 的 `can_use_tool` 控制帧转发（spawn 固定 `--permission-prompt-tool stdio`）。服务器按属主查会话行后复用现有请求审批域落一条 kind=permission 的请求行（web 收件箱、通知、`wait_seconds` 超时拒绝、决策 REST 全部照旧，零新增 UI），并阻塞等待终态。网页关闭/代理断联不影响等待（断联不提前拒绝）；超时/过期恒为拒绝且**必须回执**。
+- `permission.decision`（服务器→代理，票 03）：`{type, session_row_id, claude_session_id, tool_use_id, decision, message?, updated_input?, interrupt?}`。决策映射：web 允许（含提问答案/计划同意）→ `decision:"allow"` 且 `updated_input` 原样回填请求里的 input（代理以此写 `control_response`）；拒绝 → `decision:"deny"` 带决策附言（超时未配置附言时回“审批超时”）；拒绝并停止 → deny 另带 `interrupt:true`（代理补发 interrupt 控制帧）。代理离线时决策帧进入按 Token 的补投队列，重连登记后送达——回执不能丢，丢了 claude 会挂死在 `can_use_tool` 上。
 - 未知帧类型回 `{type:"error", error:"unknown_frame", received:"<type>"}`，连接保持打开。校验失败回 `error:"invalid_frame"`。`ping`/`pong` 是保活语义：服务器可下发 `ping`，代理回 `pong`，服务器静默处理。
 - 消息增量拉取（登录用户）：`GET /sessions/{id}/messages?after=<seq>&limit=`，`{id}` 是会话行 ID，属主校验，按 `seq` 升序返回解密文本，回应 `{messages:[{id, seq, role, content_type, text, created_at}], has_more}`。`after` 是客户端已有的最大 `seq`（缺省 0），`limit` 缺省 50、上限 200；非属主 404。
 

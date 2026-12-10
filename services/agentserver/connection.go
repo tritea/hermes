@@ -93,35 +93,51 @@ func (s *Service) rejectAuth(conn AgentConn, reason string) {
 func (s *Service) runLoop(ctx context.Context, conn AgentConn, tok model.APIToken) {
 	out := make(chan Frame, outQueueSize)
 	// 认证回执先进出站队列（写协程是唯一的写者，避免并发写连接）。
+	// WHY out 永不 close：注册表 Send 的发起方（REST 指令、票 03 的决策
+	// 回执）与连接清理并发——close(ch) 会与在途的 chansend 相撞（race
+	// detector 实测）。写协程经 entryDone 退出，通道随双方退出被回收。
 	out <- Frame{Type: FrameAuthOK, AgentID: tok.PublicID}
 	writeDone := make(chan struct{})
 	// 服务器出站帧的连接内序号：写协程是唯一写者，计数随写推进、连接结束
 	// 归零。代理按它做入站指令幂等（票 02）——同一 seq 重投是重连重放的
 	// 残留，代理丢弃即可。
 	serverSeq := int64(0)
+	entryDone := make(chan struct{})
 	go func() {
 		defer close(writeDone)
-		for frame := range out {
-			serverSeq++
-			frame.Seq = serverSeq
-			wctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-			err := conn.WriteFrame(wctx, frame)
-			cancel()
-			if err != nil {
-				// 写失败说明连接已死：退出写协程，读循环会很快感知断开。
-				s.log.Warn("failed to write agent frame", "token_id", tok.ID, "err", err)
+		for {
+			select {
+			case frame := <-out:
+				serverSeq++
+				frame.Seq = serverSeq
+				wctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+				err := conn.WriteFrame(wctx, frame)
+				cancel()
+				if err != nil {
+					// 写失败说明连接已死：退出写协程，读循环会很快感知断开。
+					s.log.Warn("failed to write agent frame", "token_id", tok.ID, "err", err)
+					return
+				}
+				// 出站队列刚腾出一个位置：顺手补投该 Token 积压的决策回执
+				// （票 03）。正常断联走上线回调补投；这里兜住“在线但队列
+				// 瞬时满导致 Send=false 入队”的情形——回执不能丢，丢了
+				// claude 挂死在 can_use_tool 上。
+				s.flushPendingDecisions(tok.ID)
+			case <-entryDone:
 				return
 			}
 		}
 	}()
 
-	entryDone := make(chan struct{})
 	entry := &registryEntry{
 		send: func(frame Frame) bool {
+			// WHY 非阻塞投递：慢消费者不能拖住发布方，队列满按
+			// Registry.Send 的既有契约丢弃（断线重连会重放，票 03 的决策
+			// 回执另有离线补投队列兜底）。
 			select {
 			case out <- frame:
 				return true
-			case <-entryDone:
+			default:
 				return false
 			}
 		},
@@ -130,11 +146,9 @@ func (s *Service) runLoop(ctx context.Context, conn AgentConn, tok model.APIToke
 	}
 	s.registry.register(tok.ID, entry)
 	defer func() {
-		// 先注销（触发下线回调），再关出站队列与登记信号：send 闭包靠
-		// entryDone 感知连接结束，不会向已关闭的 out 投递。
+		// 先注销（触发下线回调），再关登记信号停掉写协程与后续投递。
 		s.registry.remove(tok.ID, entryDone)
 		close(entryDone)
-		close(out)
 		<-writeDone
 	}()
 
@@ -147,7 +161,8 @@ func (s *Service) runLoop(ctx context.Context, conn AgentConn, tok model.APIToke
 		if errFrame := s.dispatch(ctx, tok, frame, &watermark); errFrame != nil {
 			select {
 			case out <- *errFrame:
-			case <-entryDone:
+			default:
+				// 队列满：错误帧丢弃（连接已不可救药，读循环随之退出）。
 			}
 		}
 	}

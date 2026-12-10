@@ -12,6 +12,9 @@ type Registry struct {
 	// offline 在有连接下线时触发（nil 时忽略）：后续工单用它更新会话
 	// 状态（票 02 的“web 显示离线”）。
 	offline func(tokenID string)
+	// online 在有新连接登记时触发（nil 时忽略）：票 03 用它补投离线期间
+	// 排队的决策回执。
+	online func(tokenID string)
 }
 
 // newRegistry 构造空注册表。
@@ -33,16 +36,28 @@ func (r *Registry) SetOfflineHook(fn func(tokenID string)) {
 	r.offline = fn
 }
 
+// SetOnlineHook 登记上线回调（只保留最后一个；nil 清除）。
+func (r *Registry) SetOnlineHook(fn func(tokenID string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.online = fn
+}
+
 // register 登记一条连接：同 token 已有连接时关闭旧连接（替换语义）。
 func (r *Registry) register(tokenID string, entry *registryEntry) {
 	r.mu.Lock()
 	old := r.entries[tokenID]
 	r.entries[tokenID] = entry
+	online := r.online
 	r.mu.Unlock()
 	if old != nil && old.done != entry.done {
 		// 替换：旧连接就地关闭，它的读循环随即退出并“移除自己”——
 		// remove 的比较会把这次移除变成 no-op（done 不同）。
 		old.close()
+	}
+	// 上线回调在锁外触发（与下线回调同一做法）：flush 会回调 registry.Send。
+	if online != nil {
+		online(tokenID)
 	}
 }
 

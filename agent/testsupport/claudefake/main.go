@@ -27,6 +27,18 @@ type config struct {
 	toolInput string        // tool_use 的 input JSON（默认 {"command":"echo hi"}）
 	sessionID string        // 新会话的固定 sid（默认常量 UUID）
 	crash     time.Duration // 非零时启动后延时退出 1（崩溃模拟）
+	// permissions 非零时走 can_use_tool 握手（票 03）：tool_use 前发控制帧、
+	// 从 stdin 等 control_response，按决策决定放行还是拒绝。
+	permissions bool
+	toolUseID   string // can_use_tool 的 tool_use_id（固定/可注入）
+	requestID   string // control_request 的 request_id（与 tool_use_id 分离）
+	// interruptMarker 非零时收到 interrupt 控制帧额外发一条 assistant
+	// 事件（deny_interrupt 的代理行为断言用）。
+	interruptMarker bool
+	// permCrash 非零时在 can_use_tool 等待决策期间延时退出 1（模拟进程
+	// 在权限等待中崩溃——FAKE_CLAUDE_CRASH_MS 的退出点在收输入之前，
+	// 走不到握手）。
+	permCrash time.Duration
 }
 
 func envConfig() config {
@@ -35,6 +47,8 @@ func envConfig() config {
 		reply:     "PONG",
 		toolInput: `{"command":"echo hi"}`,
 		sessionID: "11111111-2222-4333-8444-555555555555",
+		toolUseID: "call_fake_perm_1",
+		requestID: "req_fake_perm_1",
 	}
 	if v := os.Getenv("FAKE_CLAUDE_VERSION"); v != "" {
 		c.version = v
@@ -64,6 +78,23 @@ func envConfig() config {
 	if v := os.Getenv("FAKE_CLAUDE_CRASH_MS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.crash = time.Duration(n) * time.Millisecond
+		}
+	}
+	if v := os.Getenv("FAKE_CLAUDE_PERMISSIONS"); v != "" && v != "0" {
+		c.permissions = true
+	}
+	if v := os.Getenv("FAKE_CLAUDE_TOOL_USE_ID"); v != "" {
+		c.toolUseID = v
+	}
+	if v := os.Getenv("FAKE_CLAUDE_REQUEST_ID"); v != "" {
+		c.requestID = v
+	}
+	if v := os.Getenv("FAKE_CLAUDE_INTERRUPT_MARKER"); v != "" && v != "0" {
+		c.interruptMarker = true
+	}
+	if v := os.Getenv("FAKE_CLAUDE_PERM_CRASH_MS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.permCrash = time.Duration(n) * time.Millisecond
 		}
 	}
 	return c
@@ -120,6 +151,14 @@ func main() {
 	pending := []string{}
 	var turn *time.Timer
 	inTurn := false
+	// permResponses 是 can_use_tool 决策的投递通道（按 request_id 关联）：
+	// 主循环读 stdin 收 control_response，握手协程从这取决策。
+	permResponses := map[string]chan map[string]any{}
+	// interruptSeen 在收到 interrupt 控制帧时关闭：INTERRUPT_MARKER 模式下
+	// 握手协程等它落完标记再出 result——标记因此稳定地先于 result 到达
+	// （主循环与握手协程并发写 stdout，不排序的话标记可能晚于轮边界，
+	// 测试快照会拿不到）。
+	interruptSeen := make(chan struct{})
 
 	// emitInit 出 init 与当下已排队消息的回显（阶段一）。
 	emitInit := func(sid string, texts []string) {
@@ -129,24 +168,56 @@ func main() {
 		}
 	}
 	// emitResult 出 tool_use/assistant/result（阶段二）：此刻前到达的消息
-	// 已并入本轮（steering），只出一条 result。
+	// 已并入本轮（steering），只出一条 result。权限模式（票 03）：tool_use
+	// 后走 can_use_tool 握手（research 第 4 节实测时序：assistant tool_use
+	// 先出、控制帧随后）——发控制帧、等 control_response，allow 放行
+	// 工具执行（tool_result 正常）、deny 拒绝该次调用（tool_result is_error
+	// 带附言），claude 收到拒绝继续本轮（只挡这一次调用）。决策等待上限
+	// 15 秒兜底（真 claude 会一直等，假 claude 不能把测试挂死）。
 	emitResult := func(sid string, texts []string) {
 		for _, t := range texts {
 			writeLine(replayUser(t))
 		}
-		if cfg.tool != "" {
+		marker := cfg.reply
+		if cfg.permissions && cfg.tool != "" {
 			var input map[string]any
 			_ = json.Unmarshal([]byte(cfg.toolInput), &input)
 			writeLine(map[string]any{"type": "assistant", "session_id": sid, "message": map[string]any{
 				"role": "assistant", "content": []map[string]any{{"type": "tool_use", "name": cfg.tool, "input": input}},
 			}})
+			decision, ok := awaitPermission(cfg.requestID, cfg.tool, cfg.toolUseID, input, permResponses, &mu, cfg.permCrash)
+			if !ok {
+				decision = map[string]any{"behavior": "deny", "message": "审批超时"}
+			}
+			if decision["behavior"] == "allow" {
+				writeLine(map[string]any{"type": "user", "session_id": sid, "message": map[string]any{
+					"role": "user", "content": []map[string]any{{"type": "tool_result", "tool_use_id": cfg.toolUseID, "content": "ok"}},
+				}})
+				marker = "PERM_ALLOWED"
+			} else {
+				msg, _ := decision["message"].(string)
+				writeLine(map[string]any{"type": "user", "session_id": sid, "message": map[string]any{
+					"role": "user", "content": []map[string]any{{"type": "tool_result", "tool_use_id": cfg.toolUseID, "is_error": true, "content": msg}},
+				}})
+				marker = "PERM_DENIED"
+				// deny_interrupt 的标记（INTERRUPT_RECEIVED）由主循环在扫到
+				// interrupt 控制帧时写；这里等它落定再出 result——否则标记
+				// 可能晚于轮边界，测试快照拿不到（真 claude 会在本轮内消化
+				// 打断，事件先于 result）。
+				if cfg.interruptMarker {
+					select {
+					case <-interruptSeen:
+					case <-time.After(3 * time.Second):
+					}
+				}
+			}
 		}
 		writeLine(map[string]any{"type": "assistant", "session_id": sid, "message": map[string]any{
-			"role": "assistant", "content": []map[string]any{{"type": "text", "text": cfg.reply}},
+			"role": "assistant", "content": []map[string]any{{"type": "text", "text": marker}},
 		}})
 		writeLine(map[string]any{
 			"type": "result", "subtype": "success", "session_id": sid,
-			"is_error": false, "num_turns": len(texts), "duration_ms": 100, "result": cfg.reply,
+			"is_error": false, "num_turns": len(texts), "duration_ms": 100, "result": marker,
 		})
 	}
 
@@ -164,10 +235,34 @@ func main() {
 			continue // 与真 CLI 一致：畸形行忽略
 		}
 		if probe.Type == "control_request" {
-			// interrupt：回执 control_response（research 第 7 节）。
+			// interrupt：回执 control_response（research 第 7 节）；
+			// INTERRUPT_MARKER 时额外发一条 assistant 事件（deny_interrupt
+			// 的代理行为断言用）并关 interruptSeen，让握手的 result 等标记
+			// 落定。can_use_tool 不会从宿主侧发来（它是 CLI→宿主方向），
+			// 按未知子型忽略。
+			if interruptRequested(line) {
+				if cfg.interruptMarker {
+					writeLine(map[string]any{"type": "assistant", "session_id": sid, "message": map[string]any{
+						"role": "assistant", "content": []map[string]any{{"type": "text", "text": "INTERRUPT_RECEIVED"}},
+					}})
+				}
+				select {
+				case <-interruptSeen:
+				default:
+					close(interruptSeen)
+				}
+			}
 			writeLine(map[string]any{"type": "control_response", "response": map[string]any{
 				"subtype": "success",
 			}})
+			continue
+		}
+		if probe.Type == "control_response" {
+			// can_use_tool 的决策回执：按 request_id 投递给等待中的握手协程；
+			// 没人在等（interrupt/initialize 的回执）就忽略。
+			if ch := takePermResponse(line, permResponses, &mu); ch != nil {
+				ch <- decodeControlDecision(line)
+			}
 			continue
 		}
 		if probe.Type != "user" {
@@ -217,6 +312,98 @@ func main() {
 		turn.Stop()
 	}
 	os.Exit(0)
+}
+
+// interruptRequested 报告一行 control_request 是否 interrupt 子型。
+func interruptRequested(line string) bool {
+	var req struct {
+		Request struct {
+			Subtype string `json:"subtype"`
+		} `json:"request"`
+	}
+	if err := json.Unmarshal([]byte(line), &req); err != nil {
+		return false
+	}
+	return req.Request.Subtype == "interrupt"
+}
+
+// takePermResponse 取走 request_id 对应的决策投递通道：有握手协程在等才
+// 返回通道（interrupt/initialize 的回执没人在等，返回 nil 丢弃）。
+func takePermResponse(line string, permResponses map[string]chan map[string]any, mu *sync.Mutex) chan map[string]any {
+	var cr struct {
+		Response struct {
+			RequestID string `json:"request_id"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal([]byte(line), &cr); err != nil {
+		return nil
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	ch, ok := permResponses[cr.Response.RequestID]
+	if !ok {
+		return nil
+	}
+	delete(permResponses, cr.Response.RequestID)
+	return ch
+}
+
+// decodeControlDecision 取 control_response 里的 decision 对象（allow 带
+// updatedInput / deny 带 message）。
+func decodeControlDecision(line string) map[string]any {
+	var cr struct {
+		Response struct {
+			Response map[string]any `json:"response"`
+		} `json:"response"`
+	}
+	if unmarshalErr := json.Unmarshal([]byte(line), &cr); unmarshalErr != nil {
+		return map[string]any{}
+	}
+	if cr.Response.Response == nil {
+		return map[string]any{}
+	}
+	return cr.Response.Response
+}
+
+// awaitPermission 跑 can_use_tool 握手（research 第 4 节实测时序）：先向
+// stdout 发 control_request/can_use_tool，再登记投递通道、等 stdin 的
+// control_response，超时按 deny“审批超时”收尾（真 claude 会一直等，假
+// claude 不能把测试挂死——兜底语义恰好与服务器超时路径一致）。
+func awaitPermission(requestID, toolName, toolUseID string, input map[string]any, permResponses map[string]chan map[string]any, mu *sync.Mutex, crashAfter time.Duration) (map[string]any, bool) {
+	writeLine(map[string]any{
+		"type":       "control_request",
+		"request_id": requestID,
+		"request": map[string]any{
+			"subtype":     "can_use_tool",
+			"tool_name":   toolName,
+			"input":       input,
+			"tool_use_id": toolUseID,
+		},
+	})
+	ch := make(chan map[string]any, 1)
+	mu.Lock()
+	permResponses[requestID] = ch
+	mu.Unlock()
+	deadline := time.After(15 * time.Second)
+	var crash <-chan time.Time
+	if crashAfter > 0 {
+		crash = time.After(crashAfter)
+	}
+	select {
+	case decision := <-ch:
+		return decision, true
+	case <-crash:
+		// 等待决策期间进程崩溃（os.Exit 顺带断开 stdout 管道）。
+		os.Exit(1)
+	case <-deadline:
+		mu.Lock()
+		delete(permResponses, requestID)
+		mu.Unlock()
+		return map[string]any{"behavior": "deny", "message": "审批超时"}, false
+	}
+	// 不可达：select 的三个分支都终止（crash 分支 os.Exit 编译器不认作
+	// 终止语句，补一个兜底返回满足编译器）。
+	return map[string]any{"behavior": "deny", "message": "审批超时"}, false
 }
 
 // extractText 从 stdin 的 user 行里取 text（回显用）。
