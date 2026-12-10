@@ -17,5 +17,6 @@ const (
 	CodeConflict           = "conflict"
 	CodePayloadTooLarge    = "payload_too_large"
 	CodeRateLimited        = "rate_limited"
+	CodeAgentOffline       = "agent_offline"
 	CodeInternal           = "internal"
 )

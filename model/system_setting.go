@@ -119,6 +119,9 @@ type ClaudeSessionView struct {
 	ClaudeSession ClaudeSession
 
 	TokenName string // 上报 Token 的名字（经会话唯一键的 api_token_id 追溯）
+	// TokenPurpose 是上报 Token 的用途（票 02）：agent 即远程会话（web 按
+	// source=agent 显示“对话”页签），hooks 即本机上报的会话。读视图补齐。
+	TokenPurpose string
 	// PendingRequests 是该会话仍处 pending 的请求行数（票 06）：该用户、
 	// 该会话、status=pending 的行数，不含终态；值守等待中的提醒不算。
 	// 读视图层补齐，库里没有对应列。

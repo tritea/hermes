@@ -19,21 +19,45 @@ import (
 )
 
 // 帧类型的封闭词汇（spec 第 5 节，只增不改）。session.start/resume/stop 与
-// message.send 是服务器→代理的业务指令，随票 02/05 接入处理逻辑；
-// 本票只打通下发通道（注册表 Send）与 ping/pong保活。
+// message.send 是服务器→代理的业务指令（票 02 接入处理逻辑）；session.state
+// 与 whitelist.announce 是代理→服务器的状态上报（票 02）。
 const (
-	FrameAuth           = "auth"
-	FrameAuthOK         = "auth_ok"
-	FrameAuthError      = "auth_error"
-	FrameMessagesAppend = "messages.append"
-	FramePing           = "ping"
-	FramePong           = "pong"
-	FrameError          = "error"
-	FrameSessionStart   = "session.start"
-	FrameSessionResume  = "session.resume"
-	FrameSessionStop    = "session.stop"
-	FrameMessageSend    = "message.send"
+	FrameAuth              = "auth"
+	FrameAuthOK            = "auth_ok"
+	FrameAuthError         = "auth_error"
+	FrameMessagesAppend    = "messages.append"
+	FramePing              = "ping"
+	FramePong              = "pong"
+	FrameError             = "error"
+	FrameSessionStart      = "session.start"
+	FrameSessionResume     = "session.resume"
+	FrameSessionStop       = "session.stop"
+	FrameMessageSend       = "message.send"
+	FrameSessionState      = "session.state"
+	FrameWhitelistAnnounce = "whitelist.announce"
 )
+
+// 代理侧会话状态的封闭词汇（spec 3.9，只增不改）：代理托管会话的生命周期。
+// 服务器按 state.go 的映射落会话行；封闭词汇之外的上报不改行。
+const (
+	SessionStateSpawning = "spawning"
+	SessionStateRunning  = "running"
+	SessionStateIdle     = "idle"
+	SessionStateExited   = "exited"
+	SessionStateError    = "error"
+)
+
+// agentSessionStates 是上述词汇的判定表。
+var agentSessionStates = map[string]bool{
+	SessionStateSpawning: true,
+	SessionStateRunning:  true,
+	SessionStateIdle:     true,
+	SessionStateExited:   true,
+	SessionStateError:    true,
+}
+
+// IsAgentSessionState 报告状态是否在代理侧封闭词汇内。
+func IsAgentSessionState(state string) bool { return agentSessionStates[state] }
 
 // 代理协议版本：auth 帧必须带 proto:1。后续协议演进再开 proto 2。
 const ProtoVersion = 1
@@ -60,6 +84,18 @@ type Frame struct {
 	AgentID         string            `json:"agent_id,omitempty"`
 	ClaudeSessionID string            `json:"claude_session_id,omitempty"`
 	Messages        []IncomingMessage `json:"messages,omitempty"`
+	// 以下为票 02 的指令通道字段。SessionRowID 是会话行 ID：代理的上传帧
+	// 一律挂行（messages.append 的 claude_session_id 就是行 ID，票 01 契约），
+	// 服务器→代理的指令同时带行 ID 与 claude 会话键，代理按键定位本地进程、
+	// 按行回挂上传。
+	SessionRowID string   `json:"session_row_id,omitempty"`
+	State        string   `json:"state,omitempty"`   // session.state 的状态（封闭词汇）
+	Cwd          string   `json:"cwd,omitempty"`     // session.start 的工作目录（白名单校验后）
+	Text         string   `json:"text,omitempty"`    // session.start 首条消息 / message.send 文本
+	Fork         bool     `json:"fork,omitempty"`    // session.resume 的分叉标记（ADR-0014）
+	Folders      []string `json:"folders,omitempty"` // whitelist.announce 的白名单目录
+	// ClaudeVersion 是 whitelist.announce 附带的 claude 版本（排障可见）。
+	ClaudeVersion string `json:"claude_version,omitempty"`
 	// Error 是错误帧的错误键（unknown_frame / invalid_frame / bad_frame /
 	// unknown_session / internal）；Received 回显收到的未知帧类型。
 	Error    string `json:"error,omitempty"`
@@ -67,12 +103,15 @@ type Frame struct {
 }
 
 // IncomingMessage 是 messages.append 批量里的一条消息。Seq 是代理侧的
-// 批内序号（诊断与重发定位用）；服务端 seq 由服务端分配。
+// 批内序号（诊断与重发定位用）；服务端 seq 由服务端分配。CreatedAt 是
+// 代理归一化时刻（RFC3339，票 02）：可解析则采用，不可解析或缺失由服务端
+// 按业务时钟盖——两台机器的时钟差异远小于消息丢失的代价。
 type IncomingMessage struct {
 	Role        string `json:"role"`
 	ContentType string `json:"content_type"`
 	Text        string `json:"text"`
 	Seq         int64  `json:"seq,omitempty"`
+	CreatedAt   string `json:"created_at,omitempty"`
 }
 
 // AgentConn 是传输层给 agentserver 用的连接能力（接口定义在使用方）。

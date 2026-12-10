@@ -95,9 +95,15 @@ func (s *Service) runLoop(ctx context.Context, conn AgentConn, tok model.APIToke
 	// 认证回执先进出站队列（写协程是唯一的写者，避免并发写连接）。
 	out <- Frame{Type: FrameAuthOK, AgentID: tok.PublicID}
 	writeDone := make(chan struct{})
+	// 服务器出站帧的连接内序号：写协程是唯一写者，计数随写推进、连接结束
+	// 归零。代理按它做入站指令幂等（票 02）——同一 seq 重投是重连重放的
+	// 残留，代理丢弃即可。
+	serverSeq := int64(0)
 	go func() {
 		defer close(writeDone)
 		for frame := range out {
+			serverSeq++
+			frame.Seq = serverSeq
 			wctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 			err := conn.WriteFrame(wctx, frame)
 			cancel()

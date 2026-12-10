@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -226,18 +227,18 @@ func (s *Store) GetSessionRefsByIDs(ctx context.Context, userID string, ids []st
 	return refs, nil
 }
 
-// GetClaudeSessionViewByID 取属主的一条会话视图（会话行加来源 Token 名），
-// 查不到或不属于该用户一律 model.ErrNotFound。
+// GetClaudeSessionViewByID 取属主的一条会话视图（会话行加来源 Token 名与
+// 用途），查不到或不属于该用户一律 model.ErrNotFound。
 func (s *Store) GetClaudeSessionViewByID(ctx context.Context, userID, sessionID string) (*model.ClaudeSessionView, error) {
 	row, err := s.GetClaudeSessionByID(ctx, userID, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	name, err := s.tokenNameOf(ctx, userID, row.APITokenID)
+	name, purpose, err := s.tokenMetaOf(ctx, userID, row.APITokenID)
 	if err != nil {
 		return nil, err
 	}
-	return &model.ClaudeSessionView{ClaudeSession: *row, TokenName: name}, nil
+	return &model.ClaudeSessionView{ClaudeSession: *row, TokenName: name, TokenPurpose: purpose}, nil
 }
 
 // ListClaudeSessionViewsByUser 分页取属主的会话视图，最近活动的在前
@@ -262,25 +263,93 @@ func (s *Store) ListClaudeSessionViewsByUser(ctx context.Context, userID, state 
 	}
 	views := make([]model.ClaudeSessionView, 0, len(rows))
 	for i := range rows {
-		name, err := s.tokenNameOf(ctx, userID, rows[i].APITokenID)
+		name, purpose, err := s.tokenMetaOf(ctx, userID, rows[i].APITokenID)
 		if err != nil {
 			return nil, 0, err
 		}
-		views = append(views, model.ClaudeSessionView{ClaudeSession: rows[i], TokenName: name})
+		views = append(views, model.ClaudeSessionView{ClaudeSession: rows[i], TokenName: name, TokenPurpose: purpose})
 	}
 	return views, total, nil
 }
 
-// tokenNameOf 取属主一条 Token 的名字：会话列表的“来源 Token”列。
-// Token 行被并发删除时按空名字兜底，不让整个列表失败。
-func (s *Store) tokenNameOf(ctx context.Context, userID, tokenID string) (string, error) {
-	var name string
-	err := dbtx.From(ctx, s.db).Model(&model.APIToken{}).
-		Select("name").
-		Where("user_id = ? AND id = ?", userID, tokenID).
-		Scan(&name).Error
-	if err != nil {
-		return "", fmt.Errorf("failed to get token name: %w", err)
+// tokenMetaOf 取属主一条 Token 的名字与用途：会话列表的“来源 Token”列与
+// source 判定（票 02：用途是 agent 的会话行就是远程会话）。Token 行被并发
+// 删除时按空名字与 hooks 用途兜底——hook 是默认来源，不让整个列表失败。
+func (s *Store) tokenMetaOf(ctx context.Context, userID, tokenID string) (string, string, error) {
+	var row struct {
+		Name    string
+		Purpose string
 	}
-	return name, nil
+	err := dbtx.From(ctx, s.db).Model(&model.APIToken{}).
+		Select("name", "purpose").
+		Where("user_id = ? AND id = ?", userID, tokenID).
+		Scan(&row).Error
+	if err != nil {
+		return "", "", fmt.Errorf("failed to get token meta: %w", err)
+	}
+	return row.Name, row.Purpose, nil
+}
+
+// GetOwnedSession 取属主的一行会话（票 02 指令通道的 AgentSessionReader 半边）：
+// 与 GetClaudeSessionByID 同一查询、同一属主语义，方法名对齐 agentserver
+// 侧的接口形状（接口定义在使用方）。
+func (s *Store) GetOwnedSession(ctx context.Context, userID, rowID string) (*model.ClaudeSession, error) {
+	return s.GetClaudeSessionByID(ctx, userID, rowID)
+}
+
+// TokenPurposeByID 取属主一条 Token 行的用途（票 02 指令通道的
+// AgentSessionReader 半边）：source=agent 判定。Token 行不存在或已删除时
+// 按 hooks 兜底——hook 是默认来源，缺行按“不是代理会话”处理是安全侧。
+func (s *Store) TokenPurposeByID(ctx context.Context, userID, tokenID string) (string, error) {
+	var purpose string
+	err := dbtx.From(ctx, s.db).Model(&model.APIToken{}).
+		Select("purpose").
+		Where("user_id = ? AND id = ?", userID, tokenID).
+		Scan(&purpose).Error
+	if err != nil {
+		return "", fmt.Errorf("failed to get token purpose: %w", err)
+	}
+	return purpose, nil
+}
+
+// UpdateAgentSessionState 更新属主一行会话（票 02，agentserver 的
+// SessionStateWriter 半边）：claude 会话键（分叉续开的新 ID 落到目标行）、
+// 映射后的行状态与结束时间点。running/idle 上报会清 ended_at（会话活着），
+// ended 上报记 ended_at。sessionKey 为空不改键。
+func (s *Store) UpdateAgentSessionState(ctx context.Context, userID, rowID, sessionKey, state string, endedAt *time.Time) error {
+	fields := map[string]any{
+		"state": state,
+	}
+	if sessionKey != "" {
+		fields["session_key"] = sessionKey
+	}
+	if endedAt != nil {
+		fields["ended_at"] = *endedAt
+	} else {
+		fields["ended_at"] = nil
+	}
+	result := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("user_id = ? AND id = ?", userID, rowID).
+		Updates(fields)
+	if err := result.Error; err != nil {
+		return fmt.Errorf("failed to update agent session state: %w", err)
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("agent session %s 不存在: %w", rowID, model.ErrNotFound)
+	}
+	return nil
+}
+
+// EndActiveSessionsByToken 把一个代理 Token 名下未结束的会话标记结束
+// （票 02：代理连接下线时 web 显示离线）。只动 running/waiting 且未记
+// 结束的行——idle 的行不动（会话还在等下一条消息，代理重启后可 resume），
+// 已 ended 的行不动（幂等）。返回受影响行数（诊断用）。
+func (s *Store) EndActiveSessionsByToken(ctx context.Context, tokenID string, at time.Time) (int64, error) {
+	result := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("api_token_id = ? AND state IN ? AND ended_at IS NULL", tokenID, []string{model.ClaudeSessionStateRunning, model.ClaudeSessionStateWaiting}).
+		Updates(map[string]any{"state": model.ClaudeSessionStateEnded, "ended_at": at})
+	if err := result.Error; err != nil {
+		return 0, fmt.Errorf("failed to end active sessions by token: %w", err)
+	}
+	return result.RowsAffected, nil
 }

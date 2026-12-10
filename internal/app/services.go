@@ -297,12 +297,16 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Tx:       tx,
 		Log:      deps.Log,
 	})
+	// 会话行仓储先建：会话视图、指令通道的行校验（agentserver 的
+	// AgentSessionReader）与代理上报状态的落行（SessionStateWriter）共用
+	// 同一份（票 02，ADR-0006 属主条件内建于每个方法）。
+	sessionStore := sessionrepo.NewStore(db)
 	// 会话视图（票 14）：列表、详情与事件时间线（只含元数据）。票 06 起
 	// 另挂 pending 计数仓储：列表与详情的 pending_requests 与读视图状态
 	// 校正的依据（只读查询，repository/pendingrequest）。
 	sessionsSvc := servicessessions.New(servicessessions.Config{
 		Clock:        deps.Clock,
-		Sessions:     sessionrepo.NewStore(db),
+		Sessions:     sessionStore,
 		Instructions: instructionStore,
 		Events:       hookeventrepo.NewStore(db),
 		Pending:      pendingrequestrepo.NewStore(db),
@@ -310,13 +314,16 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 	})
 	// 代理通道（票 01，ADR-0013）：WS 连接生命周期、注册表与消息落地。
 	// 鉴权复用 tokenSvc 的代理半边（VerifyAgentToken）；消息与 agent.message
-	// 事件在同一事务里生效（userfeed 的协作契约）。
+	// 事件在同一事务里生效（userfeed 的协作契约）。票 02 起另挂会话行依赖：
+	// 指令通道的行校验与代理上报状态的落行，白名单登记随连接生命周期。
 	agentSvc := servicesagentserver.New(servicesagentserver.Config{
 		Clock:          deps.Clock,
 		Tokens:         tokenSvc,
 		Store:          agentMessageStore,
 		Feed:           userFeedSvc,
 		Tx:             tx,
+		Sessions:       sessionStore,
+		States:         sessionStore,
 		Log:            deps.Log,
 		AuthTimeout:    cfg.Agent.AuthTimeout,
 		MaxUnauthPerIP: cfg.Agent.MaxUnauthPerIP,

@@ -576,3 +576,9 @@ type SessionMessagesResponse struct {
 	Messages []AgentMessageDoc `json:"messages"`
 	HasMore  bool              `json:"has_more"`
 }
+
+// SendMessageRequestDoc 是 POST /sessions/{id}/messages 的请求体（票 02，
+// spec 3.5）：远程会话单条消息，上限与指令正文一致（9000 字符）。
+type SendMessageRequestDoc struct {
+	Text string `json:"text" example:"帮我看一下构建日志" minLength:"1" maxLength:"9000"`
+}

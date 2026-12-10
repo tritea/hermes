@@ -71,8 +71,11 @@ func TestWatchHoldInstructionArrives(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return h.sessionRow(t, sess.ID).FollowupUntil != nil
 	}, 2*time.Second, 5*time.Millisecond, "续做后的结束也要重新开启挂起")
-	h.Clock.Advance(time.Minute)
-	nextRes := <-doneNext
+	// WHY 走 drainHold 而不是一把 Advance：FollowupUntil 落库先于计时器
+	// 注册（holdStop 里 patchSession 在 clock.After 之前）， Eventually 看到
+	// 挂起开出来时计时器可能还没登记，一把推到底就会永远等不到触发——
+	// 小步推进等注册完成（与 helpers_test.go 的 drainHold 同一处理）。
+	nextRes := drainHold(t, h, doneNext)
 	assert.Equal(t, model.HookResponseEmpty, nextRes.Response.Kind)
 	assert.Equal(t, model.HookOutcomeHeld, nextRes.Outcome)
 	row = h.sessionRow(t, sess.ID)

@@ -1,0 +1,470 @@
+// 会话管理（票 02）：白名单校验、并发上限、指令分发与每会话的生命周期
+// 循环。一个会话一个 claude 子进程（spec 3 决策 9）；以 result 为轮边界
+// 串行化 message.send（spec 3 决策 5）：运行中直写 stdin（steering，CLI
+// 原生语义），spawning 窗口内排队，result 后放行。
+package main
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+
+	"git.podcode.net/podcode/hermes/pkg/clock"
+	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
+)
+
+// Upstream 是代理到服务器的下发通道（client.go 实现）。
+type Upstream interface {
+	Send(frame agentserver.Frame) error
+}
+
+// SessionConfig 是会话管理的构造参数。
+type SessionConfig struct {
+	Folders     []string // 白名单目录（本地权威，spec 3 决策 6）
+	MaxSessions int      // 并发会话上限（默认 3）
+	ClaudePath  string   // claude 可执行文件
+	Upstream    Upstream // 帧下发
+	Clock       clock.Clock
+	Log         *slog.Logger
+}
+
+// sessionState 是代理侧会话状态（agentserver 的封闭词汇）。
+type sessionState = string
+
+const (
+	stateSpawning = agentserver.SessionStateSpawning
+	stateRunning  = agentserver.SessionStateRunning
+	stateIdle     = agentserver.SessionStateIdle
+	stateExited   = agentserver.SessionStateExited
+)
+
+// flushThreshold 是待上传批量的条数上限：轮中消息太多时提前合帧上传，
+// 不等 result（web 端增量拉取不必等整轮结束）。
+const flushThreshold = 20
+
+// managedSession 是一个托管中的会话。
+type managedSession struct {
+	rowID     string
+	claudeSID string
+	state     sessionState
+	proc      *claudeProcess
+	// queue 是 spawning 窗口内排队的 message.send：首条 result 之后放行
+	// （spec 3 决策 5：队列只在“等待首条 result”的窗口内使用）。
+	queue []string
+	// batch 是待上传的消息（按轮合帧）。
+	batch []agentserver.IncomingMessage
+}
+
+// SessionManager 管理全部托管会话。按会话行 ID 键控（行 ID 是服务器侧
+// 稳定键；claude 会话键在分叉续开后会变）。
+type SessionManager struct {
+	mu       sync.Mutex
+	sessions map[string]*managedSession
+	cfg      SessionConfig
+	// msgSeqCounter 是上传消息的批内序号（会话间共享递增即可：序号只是
+	// 诊断与重发定位用，服务端 seq 由服务端分配）。
+	msgSeqCounter int64
+}
+
+// NewSessionManager 构造会话管理器；MaxSessions 非正数回默认 3。
+func NewSessionManager(cfg SessionConfig) *SessionManager {
+	if cfg.MaxSessions <= 0 {
+		cfg.MaxSessions = 3
+	}
+	return &SessionManager{
+		sessions: map[string]*managedSession{},
+		cfg:      cfg,
+	}
+}
+
+// SendFrame 下发一帧（日志化包装 Upstream）。
+func (m *SessionManager) SendFrame(frame agentserver.Frame) {
+	if err := m.cfg.Upstream.Send(frame); err != nil {
+		m.cfg.Log.Warn("failed to send frame", "type", frame.Type, "err", err)
+	}
+}
+
+// Count 返回当前托管会话数。
+func (m *SessionManager) Count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sessions)
+}
+
+// sessionError 回一帧错误（代理→服务器的 error 帧；服务器侧只记日志）。
+func (m *SessionManager) sessionError(frame agentserver.Frame, code string) {
+	m.SendFrame(agentserver.Frame{Type: agentserver.FrameError, Error: code, Received: frame.Type})
+}
+
+// HandleCommand 处理服务器下发的一条指令帧（client 的读循环串行调用）。
+func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
+	switch frame.Type {
+	case agentserver.FrameSessionStart:
+		m.handleStart(frame)
+	case agentserver.FrameSessionResume:
+		m.handleResume(frame)
+	case agentserver.FrameSessionStop:
+		m.handleStop(frame)
+	case agentserver.FrameMessageSend:
+		m.handleMessageSend(frame)
+	case agentserver.FramePing:
+		m.SendFrame(agentserver.Frame{Type: agentserver.FramePong})
+	default:
+		m.sessionError(frame, "unknown_frame")
+	}
+}
+
+// handleStart 处理 session.start：白名单校验（不在 → 回 error，不 spawn）、
+// 并发上限、spawn、首条消息、spawning 状态上报。
+func (m *SessionManager) handleStart(frame agentserver.Frame) {
+	if frame.SessionRowID == "" || frame.ClaudeSessionID == "" {
+		m.sessionError(frame, "invalid_frame")
+		return
+	}
+	if !m.cwdAllowed(frame.Cwd) {
+		// WHY 不 spawn：服务器永远无法命令代理访问白名单外目录（spec 3 决策 6）。
+		m.sessionError(frame, "folder_not_allowed")
+		return
+	}
+	if !m.reserveSlot(frame) {
+		m.sessionError(frame, "session_limit")
+		return
+	}
+	proc, err := spawnClaude(context.Background(), m.cfg.ClaudePath, frame.Cwd,
+		claudeArgs("start", frame.ClaudeSessionID))
+	if err != nil {
+		m.releaseSlot(frame.SessionRowID)
+		m.cfg.Log.Warn("failed to spawn claude", "row_id", frame.SessionRowID, "err", err)
+		m.sessionError(frame, "spawn_failed")
+		return
+	}
+	sess := &managedSession{
+		rowID:     frame.SessionRowID,
+		claudeSID: frame.ClaudeSessionID,
+		state:     stateSpawning,
+		proc:      proc,
+	}
+	m.mu.Lock()
+	m.sessions[frame.SessionRowID] = sess
+	m.mu.Unlock()
+	m.reportState(sess, stateSpawning)
+	go m.runSession(sess, frame.Text)
+}
+
+// handleResume 处理 session.resume：原地续开（同 id）或分叉续开
+// （--fork-session，新 id，ADR-0014）。续开必须在原目录（research 第 3 节：
+// 跨目录 resume 失败），目录仍走白名单校验。
+func (m *SessionManager) handleResume(frame agentserver.Frame) {
+	if frame.SessionRowID == "" || frame.ClaudeSessionID == "" {
+		m.sessionError(frame, "invalid_frame")
+		return
+	}
+	if !m.cwdAllowed(frame.Cwd) {
+		m.sessionError(frame, "folder_not_allowed")
+		return
+	}
+	if !m.reserveSlot(frame) {
+		m.sessionError(frame, "session_limit")
+		return
+	}
+	kind := "resume"
+	if frame.Fork {
+		kind = "fork"
+	}
+	proc, err := spawnClaude(context.Background(), m.cfg.ClaudePath, frame.Cwd,
+		claudeArgs(kind, frame.ClaudeSessionID))
+	if err != nil {
+		m.releaseSlot(frame.SessionRowID)
+		m.cfg.Log.Warn("failed to spawn claude for resume", "row_id", frame.SessionRowID, "err", err)
+		m.sessionError(frame, "spawn_failed")
+		return
+	}
+	sess := &managedSession{
+		rowID:     frame.SessionRowID,
+		claudeSID: frame.ClaudeSessionID,
+		state:     stateSpawning,
+		proc:      proc,
+	}
+	m.mu.Lock()
+	m.sessions[frame.SessionRowID] = sess
+	m.mu.Unlock()
+	m.reportState(sess, stateSpawning)
+	go m.runSession(sess, frame.Text)
+}
+
+// handleMessageSend 处理 message.send：spawning 排队、running/idle 直写
+// （idle 的直写就是下一轮的开始）、其余回 unknown_session。
+func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
+	m.mu.Lock()
+	sess, ok := m.sessions[frame.SessionRowID]
+	if !ok {
+		m.mu.Unlock()
+		m.sessionError(frame, "unknown_session")
+		return
+	}
+	switch sess.state {
+	case stateSpawning:
+		// 首条 result 之前：排队（轮边界串行化，spec 3 决策 5）。
+		sess.queue = append(sess.queue, frame.Text)
+		m.mu.Unlock()
+		return
+	case stateRunning, stateIdle:
+		err := sess.proc.SendUserMessage(frame.Text)
+		if err == nil {
+			sess.state = stateRunning
+		}
+		m.mu.Unlock()
+		if err != nil {
+			m.cfg.Log.Warn("failed to send message to claude", "row_id", sess.rowID, "err", err)
+			m.sessionError(frame, "send_failed")
+		}
+		return
+	default:
+		m.mu.Unlock()
+		m.sessionError(frame, "unknown_session")
+	}
+}
+
+// handleStop 处理 session.stop：interrupt（research 第 7 节）并关 stdin；
+// 进程退出后由会话循环上报 exited。
+func (m *SessionManager) handleStop(frame agentserver.Frame) {
+	m.mu.Lock()
+	sess, ok := m.sessions[frame.SessionRowID]
+	m.mu.Unlock()
+	if !ok || sess.state == stateExited {
+		m.sessionError(frame, "unknown_session")
+		return
+	}
+	_ = sess.proc.Interrupt()
+	_ = sess.proc.CloseStdin()
+}
+
+// cwdAllowed 报告目录是否在白名单里（精确目录匹配，agentserver.SameDir
+// 与服务器共用同一判定）。
+func (m *SessionManager) cwdAllowed(cwd string) bool {
+	for _, f := range m.cfg.Folders {
+		if agentserver.SameDir(cwd, f) {
+			return true
+		}
+	}
+	return false
+}
+
+// reserveSlot 占一个并发名额：会话已存在（重复指令）或超过上限时失败。
+func (m *SessionManager) reserveSlot(frame agentserver.Frame) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, dup := m.sessions[frame.SessionRowID]; dup {
+		return false
+	}
+	if len(m.sessions) >= m.cfg.MaxSessions {
+		return false
+	}
+	// 占位先登记，spawn 失败再释放：并发指令不会双双越限。
+	m.sessions[frame.SessionRowID] = &managedSession{rowID: frame.SessionRowID, state: stateSpawning}
+	return true
+}
+
+// releaseSlot 释放占位（spawn 失败时）。
+func (m *SessionManager) releaseSlot(rowID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.sessions, rowID)
+}
+
+// runSession 是一个会话的生命周期循环：消费子进程事件、按轮合帧上传、
+// 推进状态机，直到进程退出。
+func (m *SessionManager) runSession(sess *managedSession, firstMessage string) {
+	if firstMessage != "" {
+		if err := sess.proc.SendUserMessage(firstMessage); err != nil {
+			m.cfg.Log.Warn("failed to send first message", "row_id", sess.rowID, "err", err)
+		}
+	}
+	for {
+		select {
+		case ev, ok := <-sess.proc.Events():
+			if !ok {
+				m.finishSession(sess)
+				return
+			}
+			m.handleEvent(sess, ev)
+		case <-sess.proc.Wait():
+			m.finishSession(sess)
+			return
+		}
+	}
+}
+
+// handleEvent 处理一条子进程事件：归一化上传、会话键追踪、状态推进。
+func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
+	msgs, sid := normalizeEvent(ev)
+	isInit := ev.Type == "system" && ev.Subtype == "init"
+	m.mu.Lock()
+	// 会话键追踪：分叉续开的新 ID 从 init 发现（research 第 2 节：会话键
+	// 一律用 session_id，重复出现的 init 不是新会话）。init 同时是
+	// spawning → running 的推进点（本地状态与上报一致）。
+	if isInit {
+		if sid != "" && sid != sess.claudeSID {
+			sess.claudeSID = sid
+		}
+		sess.state = stateRunning
+	}
+	sess.batch = append(sess.batch, m.toIncomingLocked(msgs)...)
+	shouldFlush := len(sess.batch) >= flushThreshold
+	switch ev.Type {
+	case "result":
+		// result 是轮边界：会话置 idle，批量放行，队列里的消息开下一轮。
+		sess.state = stateIdle
+		shouldFlush = true
+	case "user":
+		// stdin 回显一到就上传：web 端自己发的消息不必等整轮结束才看见。
+		if ev.IsReplay {
+			shouldFlush = true
+		}
+	}
+	// 只在真正放行时取走批量：不到边界的事件（如 assistant 文本）留在
+	// batch 里等轮边界，不能被冲掉。
+	var batch []agentserver.IncomingMessage
+	if shouldFlush {
+		batch = sess.batch
+		sess.batch = nil
+	}
+	// 队列只在轮边界（result）放行：中间事件不能把排队的消息偷走。
+	var queued []string
+	if ev.Type == "result" {
+		queued = sess.queue
+		sess.queue = nil
+	}
+	rowID := sess.rowID
+	claudeSID := sess.claudeSID
+	m.mu.Unlock()
+
+	if len(batch) > 0 {
+		m.sendAppend(rowID, batch)
+	}
+	if isInit {
+		// spawning → running 的推进点：首条 init（首条消息发出后才出现）。
+		m.reportStateByID(rowID, claudeSID, stateRunning)
+	}
+	if ev.Type == "result" {
+		m.reportStateByID(rowID, claudeSID, stateIdle)
+		// 队列放行：直写 stdin 开新一轮。
+		for _, text := range queued {
+			m.handleMessageSend(agentserver.Frame{
+				Type:         agentserver.FrameMessageSend,
+				SessionRowID: rowID,
+				Text:         text,
+			})
+		}
+	}
+}
+
+// toIncomingLocked 把上传消息折成协议消息（带批内序号与 created_at）。
+// 调用方已持 m.mu。
+func (m *SessionManager) toIncomingLocked(msgs []uploadMessage) []agentserver.IncomingMessage {
+	if len(msgs) == 0 {
+		return nil
+	}
+	now := m.cfg.Clock.Now()
+	out := make([]agentserver.IncomingMessage, 0, len(msgs))
+	for _, msg := range msgs {
+		m.msgSeqCounter++
+		out = append(out, agentserver.IncomingMessage{
+			Role:        msg.Role,
+			ContentType: msg.ContentType,
+			Text:        msg.Text,
+			Seq:         m.msgSeqCounter,
+			CreatedAt:   uploadTime(now),
+		})
+	}
+	return out
+}
+
+// sendAppend 上传一批消息（messages.append 的 claude_session_id 是行 ID，
+// 票 01 契约）。
+func (m *SessionManager) sendAppend(rowID string, batch []agentserver.IncomingMessage) {
+	m.SendFrame(agentserver.Frame{
+		Type:            agentserver.FrameMessagesAppend,
+		ClaudeSessionID: rowID,
+		Messages:        batch,
+	})
+}
+
+// reportState 上报会话状态（代理→服务器的 session.state）。
+func (m *SessionManager) reportState(sess *managedSession, state sessionState) {
+	m.mu.Lock()
+	rowID := sess.rowID
+	sid := sess.claudeSID
+	m.mu.Unlock()
+	m.reportStateByID(rowID, sid, state)
+}
+
+// reportStateByID 按行与会话键上报状态。
+func (m *SessionManager) reportStateByID(rowID, claudeSID, state sessionState) {
+	m.SendFrame(agentserver.Frame{
+		Type:            agentserver.FrameSessionState,
+		SessionRowID:    rowID,
+		ClaudeSessionID: claudeSID,
+		State:           state,
+	})
+}
+
+// finishSession 会话收尾：进程退出（stdin 关闭/崩溃）→ 冲洗批量 → 上报
+// exited → 释放本地句柄（web 可 resume 重新 spawn）。
+func (m *SessionManager) finishSession(sess *managedSession) {
+	m.mu.Lock()
+	rowID := sess.rowID
+	claudeSID := sess.claudeSID
+	batch := sess.batch
+	sess.batch = nil
+	sess.state = stateExited
+	delete(m.sessions, rowID)
+	m.mu.Unlock()
+	if len(batch) > 0 {
+		m.sendAppend(rowID, batch)
+	}
+	m.reportStateByID(rowID, claudeSID, stateExited)
+}
+
+// AnnounceStates 在（重）连接认证通过后重报全部会话状态：断线期间服务器
+// 侧的行状态被下线回调标成 ended，重连后以本地实际状态纠正（最终一致）。
+func (m *SessionManager) AnnounceStates() {
+	m.mu.Lock()
+	type snap struct {
+		rowID string
+		sid   string
+		state sessionState
+	}
+	snaps := make([]snap, 0, len(m.sessions))
+	for _, sess := range m.sessions {
+		snaps = append(snaps, snap{rowID: sess.rowID, sid: sess.claudeSID, state: sess.state})
+	}
+	m.mu.Unlock()
+	for _, s := range snaps {
+		m.reportStateByID(s.rowID, s.sid, s.state)
+	}
+}
+
+// Shutdown 优雅关闭：每会话 interrupt + 关 stdin（当前轮跑完退出），
+// grace 到点强杀。Windows 上 Kill 走 TerminateProcess。
+func (m *SessionManager) Shutdown(grace time.Duration) {
+	m.mu.Lock()
+	procs := make([]*claudeProcess, 0, len(m.sessions))
+	for _, sess := range m.sessions {
+		procs = append(procs, sess.proc)
+	}
+	m.mu.Unlock()
+	for _, p := range procs {
+		_ = p.Interrupt()
+		_ = p.CloseStdin()
+	}
+	deadline := time.After(grace)
+	for _, p := range procs {
+		select {
+		case <-p.Wait():
+		case <-deadline:
+			_ = p.Kill()
+		}
+	}
+}

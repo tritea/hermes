@@ -6,18 +6,34 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"git.podcode.net/podcode/hermes/model"
 )
 
-// dispatch 处理一帧：messages.append 落库+事件；pong 静默（保活语义）；
+// dispatch 处理一帧：messages.append 落库+事件；session.state 落行；
+// whitelist.announce 登记；pong/ping/error 静默（保活与代理侧回执语义）；
 // 其他类型回错误帧但不断开。返回值是需要回给代理的错误帧（nil 表示无）。
 func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame, watermark *int64) *Frame {
 	switch frame.Type {
 	case FrameMessagesAppend:
 		return s.handleAppend(ctx, tok, frame, watermark)
-	case FramePong:
-		return nil // 保活应答：静默处理，不回应、不断开
+	case FrameSessionState:
+		if s.states == nil {
+			return nil // 最小装配没有行写入依赖：忽略状态帧（单测场景）
+		}
+		return s.handleSessionState(ctx, tok, frame, watermark)
+	case FrameWhitelistAnnounce:
+		return s.handleAnnounce(tok.ID, frame, watermark)
+	case FramePong, FramePing, FrameError:
+		// ping：代理的保活（票 02 起代理定时发），静默处理。
+		// error：代理对服务器指令的回执，服务器侧只记日志，不回应——
+		// 回应会造成错误帧乒乓。
+		if frame.Type == FrameError {
+			s.log.Warn("agent reported error frame",
+				"token_id", tok.ID, "error", frame.Error, "received", frame.Received)
+		}
+		return nil
 	default:
 		// 未知帧（含认证后的重复 auth）：回错误帧但不断开。
 		return s.unknownFrame(frame)
@@ -55,8 +71,8 @@ func (s *Service) handleAppend(ctx context.Context, tok model.APIToken, frame Fr
 			Role:        m.Role,
 			ContentType: m.ContentType,
 			Text:        []byte(m.Text),
-			CreatedAt:   s.clock.Now(),
-		})
+			CreatedAt:   s.msgTime(m.CreatedAt),
+		}) // WHY created_at 优先采信代理归一化时刻：比服务端时钟更接近真实发生点
 	}
 	err := s.tx.WithinTx(ctx, func(ctx context.Context) error {
 		rows, err := s.store.AppendMessages(ctx, tok.UserID, frame.ClaudeSessionID, msgs)
@@ -90,4 +106,18 @@ func (s *Service) handleAppend(ctx context.Context, tok model.APIToken, frame Fr
 	}
 	*watermark = frame.Seq
 	return nil
+}
+
+// msgTime 把代理上报的 created_at（RFC3339）转成时间；不可解析或缺失时
+// 回业务时钟——两台机器的时钟差异远小于丢一条消息时间戳的代价，缺失
+// 不拦帧。
+func (s *Service) msgTime(raw string) time.Time {
+	if raw == "" {
+		return s.clock.Now()
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return s.clock.Now()
+	}
+	return t.UTC()
 }

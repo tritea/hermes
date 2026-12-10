@@ -14,21 +14,24 @@ import (
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/httpx"
 	"git.podcode.net/podcode/hermes/services"
+	servicesagentserver "git.podcode.net/podcode/hermes/services/agentserver"
 	servicessessions "git.podcode.net/podcode/hermes/services/sessions"
 )
 
 // registerClaudeSessionRoutes 挂会话视图接口。
 func registerClaudeSessionRoutes(api gin.IRouter, deps Deps) {
-	h := &sessionViewHandlers{sessions: deps.Sessions, log: deps.Log}
+	h := &sessionViewHandlers{sessions: deps.Sessions, agents: deps.Agents, log: deps.Log}
 	g := api.Group("", requestMeta(), requireAuth(deps))
 	g.GET("/sessions", h.list)
 	g.GET("/sessions/:id", h.detail)
 	g.GET("/sessions/:id/events", h.events)
 	g.GET("/sessions/:id/messages", h.messages)
+	g.POST("/sessions/:id/messages", h.sendMessage)
 }
 
 type sessionViewHandlers struct {
 	sessions *servicessessions.Service
+	agents   *servicesagentserver.Service
 	log      *slog.Logger
 }
 
@@ -189,6 +192,41 @@ func (h *sessionViewHandlers) messages(c *gin.Context) {
 	httpx.OK(c, http.StatusOK, gin.H{"messages": out, "has_more": hasMore})
 }
 
+// sendMessageReq 是 POST /sessions/{id}/messages 的请求体（票 04 前端契约）。
+type sendMessageReq struct {
+	Text string `json:"text" binding:"required"`
+}
+
+// sendMessage 处理 POST /sessions/{id}/messages（票 02，票 04 的发送端点
+// 后端）：登录用户、属主 404、会话 source=agent 且代理在线，否则 409
+// agent_offline；校验通过把 message.send 帧经注册表下发给代理，204。
+//
+// @Summary     发送远程会话消息
+// @Description 给属主一条远程会话（source=agent）发一条消息（spec 3.5）：校验属主与代理在线后经代理通道下发（message.send 帧），204 无正文——新消息经代理回传落库后由 agent.message 事件驱动增量拉取。回合中发送由代理并入当前轮（steering）。会话未知或不属于当前用户 404；非代理会话或代理离线 409 agent_offline。
+// @Tags        会话
+// @Accept      json
+// @Produce     json
+// @Security    BearerAuth
+// @Param       id   path     string                     true  "会话行 ID"
+// @Param       body body     http.SendMessageRequestDoc true  "消息文本"
+// @Success     204  {object} httpx.Envelope
+// @Failure     400  {object} httpx.Envelope "validation_failed：text 缺失、空白或超过 9000 字符"
+// @Failure     401  {object} httpx.Envelope "unauthorized"
+// @Failure     404  {object} httpx.Envelope "not_found：会话不存在或不属于当前用户"
+// @Failure     409  {object} httpx.Envelope "agent_offline：非代理会话，或代理离线/白名单未就绪"
+// @Router      /api/v1/sessions/{id}/messages [post]
+func (h *sessionViewHandlers) sendMessage(c *gin.Context) {
+	var req sendMessageReq
+	if !bindJSON(c, &req) {
+		return
+	}
+	if err := h.agents.SendMessage(c.Request.Context(), userIDOf(c), c.Param("id"), req.Text); err != nil {
+		writeServiceError(c, h.log, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 // sessionView 拼列表条目（api.md 第 8 节）：状态、标题（票 P2-02）、来源
 // Token、项目目录与最近活动。title 只在用户自定义了会话标题时非空。
 // 短标识三元组（票 02）由 model.SessionRefOf 派生：display_name 标题优先、
@@ -197,14 +235,21 @@ func (h *sessionViewHandlers) messages(c *gin.Context) {
 // services/sessions 在读时补齐：state 是校正后的值（有 pending 就是
 // waiting、ended_at 非空就是 ended、存值 waiting 且无 pending 就是
 // running、其余照存值），pending_requests 只数 status=pending 的请求行，
-// 没有就是 0；校正只影响回应，不改库、不发 session.updated。
+// 没有就是 0；校正只影响回应，不改库、不发 session.updated。source
+// （票 02）：上报 Token 用途是 agent 即远程会话（hook 为缺省）——web 按
+// 它显示“对话”页签（票 04 前端已按此契约就位）。
 func sessionView(v *model.ClaudeSessionView) gin.H {
 	sess := &v.ClaudeSession
 	ref := model.SessionRefOf(*sess)
+	source := "hook"
+	if v.TokenPurpose == model.APITokenPurposeAgent {
+		source = "agent"
+	}
 	return gin.H{
 		"id":               sess.ID,
 		"state":            sess.State,
 		"token_name":       v.TokenName,
+		"source":           source,
 		"title":            sess.Title,
 		"project_name":     sess.ProjectName,
 		"cwd":              sess.CWD,

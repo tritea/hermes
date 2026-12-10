@@ -29,8 +29,16 @@ type agentFrame struct {
 	AgentID         string             `json:"agent_id,omitempty"`
 	ClaudeSessionID string             `json:"claude_session_id,omitempty"`
 	Messages        []agentIncomingMsg `json:"messages,omitempty"`
-	Error           string             `json:"error,omitempty"`
-	Received        string             `json:"received,omitempty"`
+	// 票 02 的指令通道字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
+	SessionRowID  string   `json:"session_row_id,omitempty"`
+	State         string   `json:"state,omitempty"`
+	Cwd           string   `json:"cwd,omitempty"`
+	Text          string   `json:"text,omitempty"`
+	Fork          bool     `json:"fork,omitempty"`
+	Folders       []string `json:"folders,omitempty"`
+	ClaudeVersion string   `json:"claude_version,omitempty"`
+	Error         string   `json:"error,omitempty"`
+	Received      string   `json:"received,omitempty"`
 }
 
 // agentIncomingMsg 是 messages.append 里单条消息的黑盒视图。
@@ -39,6 +47,7 @@ type agentIncomingMsg struct {
 	ContentType string `json:"content_type"`
 	Text        string `json:"text"`
 	Seq         int64  `json:"seq,omitempty"`
+	CreatedAt   string `json:"created_at,omitempty"`
 }
 
 // agentWSURL 拼代理通道的 ws 地址。

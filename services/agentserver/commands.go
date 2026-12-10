@@ -1,0 +1,190 @@
+// 指令通道的业务处理（票 02）：session.start/resume/stop 与行级
+// message.send 的服务器侧校验与转发。全部走“先校验会话行，再经注册表
+// 下发”：
+//   - 属主条件：会话行必须属于调用用户（ADR-0006，不泄露存在性 → 404）
+//   - source=agent：行绑定的 Token 用途必须是 agent（spec 3 决策 4）
+//   - 代理在线：行绑定的代理 Token 必须有在线连接，否则 409 agent_offline
+//   - 白名单：session.start/resume 的目录必须在代理上报的白名单里
+//
+// web 新建/续开/停止的 REST 入口属票 05；本票只把业务处理就位，并把
+// message.send 挂到 REST（票 04 的发送端点后端归本票）。
+package agentserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/services"
+)
+
+// MaxMessageChars 是远程会话单条消息的长度上限：与指令正文同一上限
+// （api.md 第 8 节 9000 字符）——同一把尺子，不为对话消息另立规则。
+const MaxMessageChars = 9000
+
+// AgentSessionReader 是指令通道的会话行读取能力，由 repository/session
+// 实现（接口定义在使用方）。属主条件内建在仓储方法里（ADR-0006）。
+type AgentSessionReader interface {
+	// GetOwnedSession 取属主的一行会话；不存在或不属该用户返回
+	// model.ErrNotFound → 服务层包成 404（不泄露存在性）。
+	GetOwnedSession(ctx context.Context, userID, rowID string) (*model.ClaudeSession, error)
+	// TokenPurposeByID 取属主一条 Token 行的用途（source=agent 判定用）。
+	TokenPurposeByID(ctx context.Context, userID, tokenID string) (string, error)
+}
+
+// loadAgentSession 加载并校验属主与 source=agent：返回会话行与是否代理
+// 会话。ok=false 表示行存在但绑定的不是代理 Token（调用方按 agent_offline
+// 处理）。404 与 409 的语义在调用方按指令类型细化。
+func (s *Service) loadAgentSession(ctx context.Context, userID, rowID string) (*model.ClaudeSession, bool, error) {
+	if s.sessions == nil {
+		return nil, false, services.NewError(500, model.CodeInternal, "服务暂不可用，请稍后再试")
+	}
+	row, err := s.sessions.GetOwnedSession(ctx, userID, rowID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, false, services.NewError(404, model.CodeNotFound, "资源不存在，或不属于当前用户")
+		}
+		return nil, false, fmt.Errorf("failed to load agent session: %w", err)
+	}
+	purpose, err := s.sessions.TokenPurposeByID(ctx, userID, row.APITokenID)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to load agent token purpose: %w", err)
+	}
+	if purpose != model.APITokenPurposeAgent {
+		return row, false, nil
+	}
+	return row, true, nil
+}
+
+// offlineErr 是统一的 409 agent_offline：代理离线、非代理会话与白名单未
+// 上报都归入这一分支（api 契约的单一冲突语义，前端按同一个码提示）。
+func offlineErr() error {
+	return services.NewError(409, model.CodeAgentOffline, "代理不在线或未就绪，指令无法送达")
+}
+
+// whitelistOf 取行绑定代理当前连接的白名单；未上报按离线未就绪处理。
+func (s *Service) whitelistOf(tokenID string) (AnnouncedWhitelist, error) {
+	got, ok := s.Announced(tokenID)
+	if !ok {
+		return AnnouncedWhitelist{}, offlineErr()
+	}
+	return got, nil
+}
+
+// StartSession 校验并转发 session.start：属主、source=agent、代理在线、
+// 目录在白名单里，全部通过才下发。firstMessage 是 web 新建会话的首条消息
+// （代理写入 stdin，经 --replay-user-messages 回流落库，票 05 装配入口）。
+func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage string) error {
+	row, ok, err := s.loadAgentSession(ctx, userID, rowID)
+	if err != nil {
+		return err
+	}
+	if !ok || !s.registry.Online(row.APITokenID) {
+		return offlineErr()
+	}
+	got, err := s.whitelistOf(row.APITokenID)
+	if err != nil {
+		return err
+	}
+	if !inWhitelist(row.CWD, got.Folders) {
+		return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
+	}
+	s.registry.Send(row.APITokenID, Frame{
+		Type:            FrameSessionStart,
+		ClaudeSessionID: row.SessionKey,
+		SessionRowID:    row.ID,
+		Cwd:             row.CWD,
+		Text:            firstMessage,
+	})
+	return nil
+}
+
+// ResumeSession 校验并转发 session.resume：原地续开（fork=false）时
+// source 与 target 是同一行；分叉续开（fork=true，ADR-0014）时 source 是
+// 被分叉的行（允许 hook 会话——终端会话分叉续开是核心诉求），target 是
+// 代理托管的新行，分叉出的新会话 ID 经 session.state 落到 target 行。
+func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, targetRowID string, fork bool) error {
+	if targetRowID == "" {
+		targetRowID = sourceRowID
+	}
+	// 目标行：代理托管的行，全量校验。
+	target, ok, err := s.loadAgentSession(ctx, userID, targetRowID)
+	if err != nil {
+		return err
+	}
+	if !ok || !s.registry.Online(target.APITokenID) {
+		return offlineErr()
+	}
+	// 源行：只校验属主（分叉源允许 hook 会话）；原地续开时就是目标行。
+	source := target
+	if fork && sourceRowID != targetRowID {
+		source, err = s.sessions.GetOwnedSession(ctx, userID, sourceRowID)
+		if err != nil {
+			if errors.Is(err, model.ErrNotFound) {
+				return services.NewError(404, model.CodeNotFound, "资源不存在，或不属于当前用户")
+			}
+			return fmt.Errorf("failed to load fork source session: %w", err)
+		}
+	}
+	got, err := s.whitelistOf(target.APITokenID)
+	if err != nil {
+		return err
+	}
+	if !inWhitelist(source.CWD, got.Folders) {
+		return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
+	}
+	s.registry.Send(target.APITokenID, Frame{
+		Type:            FrameSessionResume,
+		ClaudeSessionID: source.SessionKey,
+		SessionRowID:    target.ID,
+		Cwd:             source.CWD,
+		Fork:            fork,
+	})
+	return nil
+}
+
+// StopSession 校验并转发 session.stop：属主、source=agent、代理在线。
+func (s *Service) StopSession(ctx context.Context, userID, rowID string) error {
+	row, ok, err := s.loadAgentSession(ctx, userID, rowID)
+	if err != nil {
+		return err
+	}
+	if !ok || !s.registry.Online(row.APITokenID) {
+		return offlineErr()
+	}
+	s.registry.Send(row.APITokenID, Frame{
+		Type:            FrameSessionStop,
+		ClaudeSessionID: row.SessionKey,
+		SessionRowID:    row.ID,
+	})
+	return nil
+}
+
+// SendMessage 校验并转发 message.send（票 04 发送端点的后端）：属主、
+// source=agent、代理在线，任一不满足按契约回 404/409。204 由传输层在
+// 无错误时返回；下发走注册表队列，代理不在线本来就是 409 前置拦截。
+func (s *Service) SendMessage(ctx context.Context, userID, rowID, text string) error {
+	trimmed := strings.TrimSpace(text)
+	if len([]rune(trimmed)) == 0 {
+		return services.ValidationError([]model.FieldIssue{{Field: "text", Rule: "required"}})
+	}
+	if len([]rune(trimmed)) > MaxMessageChars {
+		return services.ValidationError([]model.FieldIssue{{Field: "text", Rule: "max"}})
+	}
+	row, ok, err := s.loadAgentSession(ctx, userID, rowID)
+	if err != nil {
+		return err
+	}
+	if !ok || !s.registry.Online(row.APITokenID) {
+		return offlineErr()
+	}
+	s.registry.Send(row.APITokenID, Frame{
+		Type:            FrameMessageSend,
+		ClaudeSessionID: row.SessionKey,
+		SessionRowID:    row.ID,
+		Text:            trimmed,
+	})
+	return nil
+}

@@ -1,0 +1,348 @@
+// WS 客户端（票 02、ADR-0013）：首帧认证、断线指数退避重连（1s→30s 封顶）、
+// 出站客户端 seq、入站服务器 seq 幂等、ping/pong 保活。契约对齐
+// services/agentserver/frames.go（同 module 引用，单一事实源）。
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+
+	"git.podcode.net/podcode/hermes/pkg/clock"
+	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
+)
+
+// 重连退避的默认值（ADR-0013：1s 起、30s 封顶）；测试注入更小的值。
+const (
+	DefaultBackoffBase  = time.Second
+	DefaultBackoffCap   = 30 * time.Second
+	DefaultPingInterval = 30 * time.Second
+)
+
+// errAuthRejected 是首帧认证被拒：Token 不合法不会自愈，Run 直接退出
+// 而不是无限重试。
+var errAuthRejected = errors.New("agent token rejected by server")
+
+// ClientConfig 是 WS 客户端的构造参数。OnFrame 在读循环里串行调用
+// （session 管理器按此假设实现）；OnConnected 在每次认证通过后触发一次。
+type ClientConfig struct {
+	ServerURL string // http(s)/ws(s) 的服务器地址（路径自动补 /api/v1/agent/ws）
+	Token     string // hermes_ 明文（首帧认证）
+	Clock     clock.Clock
+	Log       *slog.Logger
+	// BackoffBase/BackoffCap 是重连退避的起点与封顶（0 用默认）。
+	BackoffBase time.Duration
+	BackoffCap  time.Duration
+	// PingInterval 是代理侧应用层保活的周期（0 用默认，负数禁用）：
+	// 服务器对 ping 静默受理，流量本身用于探测死连接。
+	PingInterval time.Duration
+	// OnFrame 收到入站业务帧（已过服务器 seq 幂等）。
+	OnFrame func(agentserver.Frame)
+	// OnConnected 认证通过（重连后同样触发，用于白名单与会话状态重报）。
+	OnConnected func()
+}
+
+// Client 是代理通道客户端。
+type Client struct {
+	cfg ClientConfig
+	log *slog.Logger
+	// queue 是出站帧队列：连接断开期间积压，重连后按新连接的 seq 放行
+	//（服务器水位按连接重置，见 connection.go 的 serverSeq 注释）。
+	// 队列是客户端级生命周期：连接更替不清空，只在 Close 后拒绝入队。
+	queue outboundQueue
+}
+
+// outboundQueue 是无界出站队列（本地代理，量级为对话消息；无界胜过丢弃）。
+type outboundQueue struct {
+	mu     sync.Mutex
+	frames []agentserver.Frame
+	notify chan struct{}
+	// closed 是客户端级关闭标记：Close 之后不再收帧。
+	closed bool
+}
+
+func (q *outboundQueue) push(frame agentserver.Frame) bool {
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return false
+	}
+	q.frames = append(q.frames, frame)
+	q.mu.Unlock()
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+// take 在锁外取走全部待发帧；closed 报告客户端是否已关闭。
+func (q *outboundQueue) take() ([]agentserver.Frame, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := q.frames
+	q.frames = nil
+	return out, q.closed
+}
+
+func (q *outboundQueue) close() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.closed = true
+}
+
+// NewClient 构造客户端。
+func NewClient(cfg ClientConfig) *Client {
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = clock.NewSystem()
+	}
+	if cfg.BackoffBase <= 0 {
+		cfg.BackoffBase = DefaultBackoffBase
+	}
+	if cfg.BackoffCap <= 0 {
+		cfg.BackoffCap = DefaultBackoffCap
+	}
+	if cfg.PingInterval == 0 {
+		cfg.PingInterval = DefaultPingInterval
+	}
+	return &Client{
+		cfg:   cfg,
+		log:   cfg.Log,
+		queue: outboundQueue{notify: make(chan struct{}, 1)},
+	}
+}
+
+// Send 把一帧排进出站队列（seq 由写循环在写入时盖，重连后从 1 重新编号）。
+func (c *Client) Send(frame agentserver.Frame) error {
+	if !c.queue.push(frame) {
+		return errors.New("agent client is closed")
+	}
+	return nil
+}
+
+// Run 阻塞跑连接循环：断线退避重连，ctx 取消或 Token 被拒时退出。
+func (c *Client) Run(ctx context.Context) {
+	backoff := c.cfg.BackoffBase
+	for {
+		if ctx.Err() != nil {
+			c.queue.close()
+			return
+		}
+		authed, err := c.connectOnce(ctx)
+		if ctx.Err() != nil {
+			c.queue.close()
+			return
+		}
+		if errors.Is(err, errAuthRejected) {
+			c.queue.close()
+			c.log.Error("agent token rejected, giving up（凭证无效不会自愈，请检查 --token）")
+			return
+		}
+		if err != nil {
+			c.log.Warn("agent connection lost, will retry", "err", err)
+		}
+		if authed {
+			backoff = c.cfg.BackoffBase // 认证成功过：抖动重连不必越等越久
+		}
+		// 指数退避：1s→2s→4s…封顶 30s（ADR-0013）。
+		c.log.Info("agent reconnecting", "backoff", backoff.String())
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.cfg.Clock.After(backoff):
+		}
+		backoff *= 2
+		if backoff > c.cfg.BackoffCap {
+			backoff = c.cfg.BackoffCap
+		}
+	}
+}
+
+// Close 关闭客户端（进程退出路径调用；连接本身随 ctx 取消断开）。
+// 之后入队被拒，已积压的帧留在队列里随进程消亡。
+func (c *Client) Close() {
+	c.queue.close()
+}
+
+// connectOnce 跑一次完整连接：拨号 → 首帧认证 → 读写循环。authed 报告
+// 本次连接是否认证通过（Run 据此重置退避）；连接断开或 ctx 取消返回
+// （errAuthRejected 例外，Run 据此放弃重试）。
+func (c *Client) connectOnce(ctx context.Context) (authed bool, err error) {
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = conn.CloseNow() }()
+
+	// 首帧认证（ADR-0013）：认证前不排任何业务帧。
+	authCtx, cancelAuth := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelAuth()
+	if err := wsjson.Write(authCtx, conn, agentserver.Frame{
+		Type:  agentserver.FrameAuth,
+		Token: c.cfg.Token,
+		Proto: agentserver.ProtoVersion,
+	}); err != nil {
+		return false, fmt.Errorf("failed to write auth frame: %w", err)
+	}
+	var hello agentserver.Frame
+	if err := wsjson.Read(authCtx, conn, &hello); err != nil {
+		return false, fmt.Errorf("failed to read auth reply: %w", err)
+	}
+	switch hello.Type {
+	case agentserver.FrameAuthOK:
+		authed = true
+	case agentserver.FrameAuthError:
+		return false, errAuthRejected
+	default:
+		return false, fmt.Errorf("unexpected first frame %q", hello.Type)
+	}
+	c.log.Info("agent connected", "agent_id", hello.AgentID)
+
+	// 每连接重置序号：服务器水位按连接重置（watermark 从 0 起），两侧
+	// 一致地重新编号才能对上。
+	clientSeq := int64(0)
+	lastServerSeq := int64(0)
+
+	// 认证通过后的第一件事：白名单与会话状态重报（OnConnected）。
+	if c.cfg.OnConnected != nil {
+		c.cfg.OnConnected()
+	}
+
+	// 写循环：排空积压 + 消费新帧，写入时盖客户端 seq。连接结束（读循环
+	// 关 connDone）或 ctx 取消时退出；队列本身跨连接存活。
+	connDone := make(chan struct{})
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		for {
+			frames, _ := c.queue.take()
+			for _, frame := range frames {
+				clientSeq++
+				frame.Seq = clientSeq
+				wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				err := wsjson.Write(wctx, conn, frame)
+				cancel()
+				if err != nil {
+					c.log.Warn("failed to write agent frame", "type", frame.Type, "err", err)
+					return
+				}
+			}
+			// 队列空：等新帧、连接结束或 ctx 取消。
+			select {
+			case <-c.queue.notify:
+			case <-connDone:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	// 应用层保活：定时 ping（服务器静默受理）。
+	var pingStop chan struct{}
+	if c.cfg.PingInterval > 0 {
+		pingStop = make(chan struct{})
+		go func() {
+			for {
+				wait := c.cfg.Clock.After(c.cfg.PingInterval)
+				select {
+				case <-wait:
+				case <-pingStop:
+					return
+				case <-ctx.Done():
+					return
+				}
+				c.queue.push(agentserver.Frame{Type: agentserver.FramePing})
+			}
+		}()
+	}
+
+	// 读循环：入站帧按服务器 seq 幂等后交给 OnFrame；ping 答 pong。
+	// 退出只可能是读错误（对端断开、ctx 取消）。
+	var readErr error
+	for {
+		var frame agentserver.Frame
+		if err := wsjson.Read(ctx, conn, &frame); err != nil {
+			readErr = err
+			break
+		}
+		switch {
+		case frame.Type == agentserver.FramePing:
+			c.queue.push(agentserver.Frame{Type: agentserver.FramePong})
+			continue
+		case frame.Type == agentserver.FramePong:
+			continue
+		case frame.Seq > 0 && frame.Seq <= lastServerSeq:
+			// WHY 幂等丢弃：重连重放的残留指令按 seq 去重（ADR-0013）。
+			c.log.Warn("drop duplicate server frame", "type", frame.Type, "seq", frame.Seq)
+			continue
+		}
+		if frame.Seq > 0 {
+			lastServerSeq = frame.Seq
+		}
+		if c.cfg.OnFrame != nil {
+			c.cfg.OnFrame(frame)
+		}
+	}
+	// 收尾次序：先停 ping、再关 connDone（唤醒写循环）、等写循环退出——
+	// 连接关闭交给 defer（不能有协程并发写已死的连接）。
+	if pingStop != nil {
+		close(pingStop)
+	}
+	close(connDone)
+	<-writeDone
+	if readErr != nil {
+		return authed, fmt.Errorf("read loop ended: %w", readErr)
+	}
+	return authed, errors.New("read loop ended without read error")
+}
+
+// dial 拨号到代理通道端点：服务器地址归一成 ws(s)://…/api/v1/agent/ws。
+func (c *Client) dial(ctx context.Context) (*websocket.Conn, error) {
+	u, err := agentWSURL(c.cfg.ServerURL)
+	if err != nil {
+		return nil, err
+	}
+	conn, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{
+		HTTPClient: &http.Client{Transport: &http.Transport{}}, // 不走系统代理
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to dial %s: %w", u, err)
+	}
+	return conn, nil
+}
+
+// agentWSURL 把 http(s)/ws(s) 的服务器地址归一成代理通道的 WS 地址。
+func agentWSURL(server string) (string, error) {
+	raw := strings.TrimSpace(server)
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid server url %q: %w", server, err)
+	}
+	switch u.Scheme {
+	case "https":
+		u.Scheme = "wss"
+	case "http":
+		u.Scheme = "ws"
+	case "ws", "wss":
+	default:
+		return "", fmt.Errorf("unsupported scheme %q in %q", u.Scheme, server)
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/") + "/api/v1/agent/ws"
+	return u.String(), nil
+}

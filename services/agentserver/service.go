@@ -3,6 +3,7 @@
 package agentserver
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"time"
@@ -12,7 +13,9 @@ import (
 
 // Config 是构造参数。Clock、Tokens、Store、Feed、Tx 必填；Log 允许为 nil
 // （用 slog.Default()）。AuthTimeout 与 MaxUnauthPerIP 遵循 ADR-0013 默认
-// （30 秒、5 条），非正数回默认——测试注入更小的值。
+// （30 秒、5 条），非正数回默认——测试注入更小的值。Sessions 与 States
+// 是票 02 指令通道的会话行依赖；缺省（nil）时指令业务处理报错、入站状态
+// 帧忽略——只有最小装配的单元测试会缺省，生产装配恒有。
 type Config struct {
 	Clock          clock.Clock
 	Tokens         AgentTokenVerifier
@@ -22,6 +25,8 @@ type Config struct {
 	Log            *slog.Logger
 	AuthTimeout    time.Duration
 	MaxUnauthPerIP int
+	Sessions       AgentSessionReader
+	States         SessionStateWriter
 }
 
 // Service 是代理通道域服务：连接注册表、同 IP 未认证会计与连接处理。
@@ -35,6 +40,13 @@ type Service struct {
 	authTimeout time.Duration
 	maxUnauth   int
 	registry    *Registry
+	// sessions/states 是指令通道的会话行读取与状态写入（票 02）。
+	sessions AgentSessionReader
+	states   SessionStateWriter
+	// announced 是各 Token 当前连接上报的白名单（票 02，announce.go）：
+	// 连接级生命周期，下线即清除。
+	annMu     sync.Mutex
+	announced map[string]AnnouncedWhitelist
 	// unauth 是同 IP 未认证连接的计数（ADR-0013：上限 5）。只计“已升级
 	// 未认证”的连接：认证后的连接不占未认证名额，对端断开即释放。
 	unauth   map[string]int
@@ -51,10 +63,10 @@ func New(cfg Config) *Service {
 		authTimeout = DefaultAuthTimeout
 	}
 	maxUnauth := cfg.MaxUnauthPerIP
-	if maxUnauth <= 0 {
-		maxUnauth = DefaultMaxUnauthPerIP
-	}
-	return &Service{
+	// 下线回调：清除白名单登记 + 把该 Token 名下未结束的会话标记结束
+	// （“代理重启后 web 显示离线”，票 02 验收）。代理重连后会重新上报
+	// 白名单与会话状态，最终一致；连接抖动的瞬间误标会被重连上报纠正。
+	svc := &Service{
 		clock:       cfg.Clock,
 		tokens:      cfg.Tokens,
 		store:       cfg.Store,
@@ -63,8 +75,27 @@ func New(cfg Config) *Service {
 		log:         cfg.Log,
 		authTimeout: authTimeout,
 		maxUnauth:   maxUnauth,
+		sessions:    cfg.Sessions,
+		states:      cfg.States,
 		registry:    newRegistry(),
+		announced:   map[string]AnnouncedWhitelist{},
 		unauth:      map[string]int{},
+	}
+	svc.registry.SetOfflineHook(svc.onOffline)
+	return svc
+}
+
+// onOffline 在一条连接下线时跑：清白名单登记，并把该 Token 名下未结束的
+// 会话标记结束。States 缺省（最小装配）时只清登记。
+func (s *Service) onOffline(tokenID string) {
+	s.clearAnnounced(tokenID)
+	if s.states != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := s.states.EndActiveSessionsByToken(ctx, tokenID, s.clock.Now()); err != nil {
+			s.log.Warn("failed to end active agent sessions on offline",
+				"token_id", tokenID, "err", err)
+		}
 	}
 }
 
