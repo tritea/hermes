@@ -91,6 +91,42 @@ func (s *Store) AppendMessages(ctx context.Context, userID, claudeSessionID stri
 	return out, nil
 }
 
+// LatestAssistantText 取属主会话最后一条 assistant 消息的明文（票 06：
+// 一轮结束提醒的正文来源）。属主条件与 AppendMessages/ListMessagesBySession
+// 相同：先校验 claude_sessions 归属，不存在或非属主按 model.ErrNotFound。
+// 没有消息或没有 assistant 消息都返回空串（提醒正文为空不是错误）；
+// 读到后解密。
+func (s *Store) LatestAssistantText(ctx context.Context, userID, claudeSessionID string) (string, error) {
+	var exists int64
+	if err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("id = ? AND user_id = ?", claudeSessionID, userID).
+		Count(&exists).Error; err != nil {
+		return "", fmt.Errorf("failed to check agent session owner: %w", err)
+	}
+	if exists == 0 {
+		return "", fmt.Errorf("agent session %s 不存在或不属于该用户: %w", claudeSessionID, model.ErrNotFound)
+	}
+	var row model.AgentMessage
+	err := dbtx.From(ctx, s.db).
+		Where("claude_session_id = ? AND role = ?", claudeSessionID, model.AgentMessageRoleAssistant).
+		Order("seq DESC").
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to read latest assistant message: %w", err)
+	}
+	if len(row.Text) == 0 {
+		return "", nil
+	}
+	text, err := s.codec.OpenAgentMessageText(userID, row.ID, row.Text)
+	if err != nil {
+		return "", fmt.Errorf("failed to open agent message text: %w", err)
+	}
+	return string(text), nil
+}
+
 // ListMessagesBySession 分页取属主会话的消息：按 seq 升序，after 是调用方
 // 已有的最大 seq（增量拉取），limit 之外多取一条只用来算 has_more，
 // 返回的切片已裁剪。text 读后解密；会话不存在或不属于该用户按

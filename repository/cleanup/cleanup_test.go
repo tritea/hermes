@@ -4,6 +4,7 @@ package cleanup_test
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -198,6 +199,60 @@ func TestDeleteEndedSessionsBefore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), n)
 	assert.Equal(t, int64(3), count(t, h.DB, &model.ClaudeSession{}), "只删 ended/idle 且到期的两行")
+}
+
+// TestDeleteEndedSessionsBefore_DeletesAgentMessages 到期会话被删时其代理
+// 消息一并删除（agent_messages 无外键，不能留孤儿）；未到期会话的消息保留。
+func TestDeleteEndedSessionsBefore_DeletesAgentMessages(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	now := baseTime
+	old := now.Add(-31 * 24 * time.Hour)
+	recent := now.Add(time.Hour)
+
+	seedSession := func(id, state string, lastEvent *time.Time, ended *time.Time) {
+		t.Helper()
+		s := model.ClaudeSession{
+			ID: id, UserID: "u1", APITokenID: "t-" + id, SessionKey: id,
+			State: state, LastEventAt: lastEvent, EndedAt: ended,
+			FirstSeenAt: old, CreatedAt: old,
+		}
+		require.NoError(t, h.DB.Create(&s).Error)
+	}
+	seedMsg := func(sessionID string, seq int64) {
+		t.Helper()
+		m := model.AgentMessage{
+			ID:              fmt.Sprintf("msg-%s-%d", sessionID, seq),
+			ClaudeSessionID: sessionID, Seq: seq,
+			Role: model.AgentMessageRoleAssistant, ContentType: model.AgentMessageContentTypeText,
+			Text: []byte("加密前的应用层数据（仓储用例不读 codec）"), CreatedAt: old,
+		}
+		require.NoError(t, h.DB.Create(&m).Error)
+	}
+
+	// 到期 ended：会话与消息都应删除。
+	endedAt := old.Add(time.Hour)
+	seedSession("old-ended", model.ClaudeSessionStateEnded, &endedAt, &endedAt)
+	seedMsg("old-ended", 1)
+	seedMsg("old-ended", 2)
+	// 未到期 idle：会话与消息都应保留。
+	seedSession("new-idle", model.ClaudeSessionStateIdle, &recent, nil)
+	seedMsg("new-idle", 1)
+
+	n, err := h.Store.DeleteEndedSessionsBefore(ctx, now)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), n, "返回受影响会话行数（原语义）")
+
+	var sessions []model.ClaudeSession
+	require.NoError(t, h.DB.Order("id").Find(&sessions).Error)
+	require.Len(t, sessions, 1)
+	assert.Equal(t, "new-idle", sessions[0].ID, "只删到期的会话行")
+
+	var msgs []model.AgentMessage
+	require.NoError(t, h.DB.Order("claude_session_id, seq").Find(&msgs).Error)
+	require.Len(t, msgs, 1, "到期会话的消息一并删除，不留孤儿")
+	assert.Equal(t, "new-idle", msgs[0].ClaudeSessionID)
+	assert.Equal(t, int64(1), msgs[0].Seq, "未到期会话的消息保留")
 }
 
 // count 数表里的行数。

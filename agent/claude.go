@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
@@ -285,6 +286,12 @@ func (p *claudeProcess) readEvents(stdout io.Reader) {
 		case <-p.done:
 			return
 		}
+	}
+	// 超长行（超过 16MiB 缓冲）或读错误会让 Scan 提前结束：不能静默截流，
+	// 记一条 Warn 便于排障。事件流语义不变——Events 仍由 defer 关闭，
+	// 会话循环按进程退出/收尾路径处理。
+	if err := scanner.Err(); err != nil {
+		slog.Default().Warn("claude stdout read stopped", "err", err)
 	}
 }
 

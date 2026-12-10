@@ -319,14 +319,18 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 	// 票 03 起另挂请求审批域桥接：permission.request 复用现有审批流
 	//（wait_seconds/超时拒绝/通知/决策 REST），等待用脱离连接的 ctx。
 	agentSvc := servicesagentserver.New(servicesagentserver.Config{
-		Clock:          deps.Clock,
-		Tokens:         tokenSvc,
-		Store:          agentMessageStore,
-		Feed:           userFeedSvc,
-		Tx:             tx,
-		Sessions:       sessionStore,
-		States:         sessionStore,
-		Permissions:    requestsSvc,
+		Clock:       deps.Clock,
+		Tokens:      tokenSvc,
+		Store:       agentMessageStore,
+		Feed:        userFeedSvc,
+		Tx:          tx,
+		Sessions:    sessionStore,
+		States:      sessionStore,
+		Permissions: requestsSvc,
+		// 票 06：一轮结束（running/waiting→idle）创建 turn_finished 提醒，
+		// 正文取会话最后一条 assistant 文本；两者与状态更新解耦，失败只记日志。
+		Notices:        noticesSvc,
+		Messages:       agentMessageStore,
 		Log:            deps.Log,
 		AuthTimeout:    cfg.Agent.AuthTimeout,
 		MaxUnauthPerIP: cfg.Agent.MaxUnauthPerIP,

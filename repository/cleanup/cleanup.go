@@ -79,15 +79,37 @@ func (s *Store) DeleteUserEventsBefore(ctx context.Context, before time.Time) (i
 // （idle）会话：会话年龄按结束时间、最近事件时间、创建时间里先到者算
 // （system-design 1.4“已结束或长期不活跃的会话”）。running/waiting 的
 // 会话不删——还在用的行不是清理对象。
+//
+// agent_messages 没有外键，孤儿不会随会话级联删除（票 06 清理联调）：
+// 同一事务内先删这些会话的消息，再删会话行。删除条件用子查询表达，
+// SQLite 与 PostgreSQL 都成立；返回值仍是受影响会话行数（原语义）。
 func (s *Store) DeleteEndedSessionsBefore(ctx context.Context, before time.Time) (int64, error) {
-	q := s.db.
-		Where("state IN ?", []string{model.ClaudeSessionStateEnded, model.ClaudeSessionStateIdle}).
-		Where("COALESCE(ended_at, last_event_at, created_at) < ?", before).
-		Delete(&model.ClaudeSession{})
-	if err := q.Error; err != nil {
-		return 0, fmt.Errorf("failed to delete ended sessions: %w", err)
+	var deleted int64
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		expired := func(tx *gorm.DB) *gorm.DB {
+			return tx.Model(&model.ClaudeSession{}).
+				Select("id").
+				Where("state IN ?", []string{model.ClaudeSessionStateEnded, model.ClaudeSessionStateIdle}).
+				Where("COALESCE(ended_at, last_event_at, created_at) < ?", before)
+		}
+		if err := tx.Where("claude_session_id IN (?)", expired(tx)).
+			Delete(&model.AgentMessage{}).Error; err != nil {
+			return fmt.Errorf("failed to delete messages of expired sessions: %w", err)
+		}
+		q := tx.
+			Where("state IN ?", []string{model.ClaudeSessionStateEnded, model.ClaudeSessionStateIdle}).
+			Where("COALESCE(ended_at, last_event_at, created_at) < ?", before).
+			Delete(&model.ClaudeSession{})
+		if q.Error != nil {
+			return fmt.Errorf("failed to delete ended sessions: %w", q.Error)
+		}
+		deleted = q.RowsAffected
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
-	return q.RowsAffected, nil
+	return deleted, nil
 }
 
 // DeleteAuditBefore 删除保留期已过的审计记录。

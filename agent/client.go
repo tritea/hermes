@@ -303,10 +303,9 @@ func (c *Client) connectOnce(ctx context.Context) (authed bool, err error) {
 	}
 	close(connDone)
 	<-writeDone
-	if readErr != nil {
-		return authed, fmt.Errorf("read loop ended: %w", readErr)
-	}
-	return authed, errors.New("read loop ended without read error")
+	// 读循环唯一的退出路径是读错误（见上），readErr 此时恒非空——原分支
+	// 的“没有读错误”判断是永假条件（静态分析判为 tautological）。
+	return authed, fmt.Errorf("read loop ended: %w", readErr)
 }
 
 // dial 拨号到代理通道端点：服务器地址归一成 ws(s)://…/api/v1/agent/ws。

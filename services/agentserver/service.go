@@ -8,7 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/clock"
+	"git.podcode.net/podcode/hermes/services/notices"
 )
 
 // Config 是构造参数。Clock、Tokens、Store、Feed、Tx 必填；Log 允许为 nil
@@ -35,6 +37,25 @@ type Config struct {
 	SessionAdmin AgentSessionAdmin
 	// ResumableTimeout 是等待代理回报可续开列表的上限（0 用默认 10 秒）。
 	ResumableTimeout time.Duration
+	// 票 06 的一轮结束提醒依赖：Notices 创建 turn_finished 提醒（与 ingest
+	// 的 NoticeCoordinator 同一范式，直接引用 notices 的输入类型）；Messages
+	// 取会话最后一条 assistant 文本作正文。任一缺省时只跳过提醒，不影响
+	// session.state 的状态更新。
+	Notices  TurnNoticeWriter
+	Messages AgentMessageReader
+}
+
+// TurnNoticeWriter 是一轮结束提醒的创建能力，由 services/notices.Service
+// 实现（接口定义在使用方）。缺省时（最小装配）跳过提醒。
+type TurnNoticeWriter interface {
+	CreateTurnFinished(ctx context.Context, in notices.TurnFinishedInput) (*model.Notice, error)
+}
+
+// AgentMessageReader 是代理消息的读取能力，由 repository/agentmessage.Store
+// 实现（接口定义在使用方）。LatestAssistantText 的会话参数是会话行 ID
+// （agent_messages.claude_session_id 的语义，与 messages.append 一致）。
+type AgentMessageReader interface {
+	LatestAssistantText(ctx context.Context, userID, claudeSessionID string) (string, error)
 }
 
 // Service 是代理通道域服务：连接注册表、同 IP 未认证会计与连接处理。
@@ -54,6 +75,9 @@ type Service struct {
 	// permissions 是请求审批域的桥接（票 03）：permission.request 落请求行
 	// 并等待决策；nil 时权限帧按未知帧处理。
 	permissions PermissionAwaiter
+	// 票 06：一轮结束提醒的创建与正文读取（缺省时只跳过提醒）。
+	notices  TurnNoticeWriter
+	messages AgentMessageReader
 	// pendingDecisions 是各 Token 离线期间排队的决策回执（票 03）：下发
 	// 失败进队，重连登记（online 回调）时冲掉——回执不能丢（丢了 claude
 	// 挂死在 can_use_tool 上）。
@@ -106,6 +130,8 @@ func New(cfg Config) *Service {
 		sessions:         cfg.Sessions,
 		states:           cfg.States,
 		permissions:      cfg.Permissions,
+		notices:          cfg.Notices,
+		messages:         cfg.Messages,
 		agentTokens:      cfg.AgentTokens,
 		sessionAdmin:     cfg.SessionAdmin,
 		resumableTimeout: resumableTimeout,

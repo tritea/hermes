@@ -179,6 +179,45 @@ func TestAppendMessages_EmptyTextStoredAsNull(t *testing.T) {
 	assert.Empty(t, rows[0].Text, "空文本按“没有值”处理（codec 契约）")
 }
 
+// TestLatestAssistantText 一轮结束提醒的正文来源（票 06）：取该会话
+// seq 最大的 assistant 消息并解密；没有消息或没有 assistant 消息返回空串；
+// 会话不存在/非属主按 ErrNotFound（与 Append/List 同一属主条件）。
+func TestLatestAssistantText(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+
+	// 空会话：没有消息返回空串（提醒正文为空，不是错误）。
+	text, err := h.Store.LatestAssistantText(ctx, h.UserA, "sess-a")
+	require.NoError(t, err)
+	assert.Empty(t, text)
+
+	// 只有 user 消息：没有 assistant 文本可引用。
+	_, err = h.Store.AppendMessages(ctx, h.UserA, "sess-a", []model.AgentMessage{
+		appendMsg(model.AgentMessageRoleUser, "帮我看看"),
+	})
+	require.NoError(t, err)
+	text, err = h.Store.LatestAssistantText(ctx, h.UserA, "sess-a")
+	require.NoError(t, err)
+	assert.Empty(t, text)
+
+	// 追加两条 assistant：取 seq 最大的那条（读后解密）。
+	_, err = h.Store.AppendMessages(ctx, h.UserA, "sess-a", []model.AgentMessage{
+		appendMsg(model.AgentMessageRoleAssistant, "旧的回复"),
+		appendMsg(model.AgentMessageRoleUser, "继续"),
+		appendMsg(model.AgentMessageRoleAssistant, "最新的回复"),
+	})
+	require.NoError(t, err)
+	text, err = h.Store.LatestAssistantText(ctx, h.UserA, "sess-a")
+	require.NoError(t, err)
+	assert.Equal(t, "最新的回复", text)
+
+	// 属主隔离：别人的会话与不存在的会话都按 ErrNotFound。
+	_, err = h.Store.LatestAssistantText(ctx, h.UserB, "sess-a")
+	require.ErrorIs(t, err, model.ErrNotFound)
+	_, err = h.Store.LatestAssistantText(ctx, h.UserA, "ghost")
+	require.ErrorIs(t, err, model.ErrNotFound)
+}
+
 func TestListMessagesBySession_PagingAscendingAndOwnership(t *testing.T) {
 	h := start(t)
 	ctx := context.Background()
