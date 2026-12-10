@@ -5,6 +5,7 @@ package http
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 
 	"github.com/coder/websocket"
@@ -16,15 +17,24 @@ import (
 	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
 )
 
-// registerAgentRoutes 挂代理通道端点。挂在 /api/v1 组下但**不带**
+// registerAgentRoutes 挂代理通道端点。WS 端点挂在 /api/v1 组下但**不带**
 // requireAuth：hermes_ 凭证在首帧里出现，中间件层不做鉴权（ADR-0013）。
+// 票 05b 的四个 REST 端点走登录态（requireAuth）：浏览器里操作当前用户的
+// 代理接入，与 WS 的首帧 Token 是两个不同的鉴权域。
 func registerAgentRoutes(api gin.IRouter, deps Deps) {
-	h := &agentHandlers{agents: deps.Agents}
+	h := &agentHandlers{agents: deps.Agents, log: deps.Log}
 	api.GET("/agent/ws", h.ws)
+
+	g := api.Group("", requireAuth(deps))
+	g.GET("/agent/proxies", h.listProxies)
+	g.POST("/agent/sessions", h.createSession)
+	g.GET("/agent/resumable", h.listResumable)
+	g.POST("/agent/sessions/resume", h.resumeSession)
 }
 
 type agentHandlers struct {
 	agents *agentserver.Service
+	log    *slog.Logger
 }
 
 // ws 升级一条代理连接：先取未认证名额（超限拒绝升级，429），再交给

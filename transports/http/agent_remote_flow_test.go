@@ -1,0 +1,426 @@
+// 远程代理 REST 入口的黑盒用例（票 05b）：代理面板、新建会话、可续开查询与
+// 续开（原地/分叉）。全部复用 agent_ws_helpers_test.go 的假代理 WS 手法：
+// 真实路由、真实装配、临时数据库，帧按线上 JSON 形态对拍。
+package http_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"git.podcode.net/podcode/hermes/internal/testkit"
+	"git.podcode.net/podcode/hermes/model"
+)
+
+// remoteFolder 是白名单里的目录（与 whitelistAnnounceOf 对齐）。
+const remoteFolder = `C:/work/demo`
+
+// rawResult 是异步请求的结果（goroutine 里不能调 require，主 goroutine 断言）。
+type rawResult struct {
+	status int
+	body   []byte
+	err    error
+}
+
+// doRawJSON 发一个 JSON 请求但不在失败时 Fatal：可安全用于 goroutine。
+func doRawJSON(k *testkit.Kit, method, path, token string, body any) rawResult {
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return rawResult{err: err}
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, k.Base+path, reader)
+	if err != nil {
+		return rawResult{err: err}
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := k.Client.Do(req)
+	if err != nil {
+		return rawResult{err: err}
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	return rawResult{status: resp.StatusCode, body: raw, err: err}
+}
+
+// decodeEnvelope 把原始回应解成包络。
+func decodeEnvelope(t *testing.T, res rawResult) testkit.Envelope {
+	t.Helper()
+	require.NoError(t, res.err)
+	var env testkit.Envelope
+	require.NoError(t, json.Unmarshal(res.body, &env), "回应必须是包络 JSON：%s", string(res.body))
+	return env
+}
+
+// waitAnnounced 等到服务端登记了该 Token 的白名单。
+func waitAnnounced(t *testing.T, k *testkit.Kit, tokenID string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		_, ok := k.Agents.Announced(tokenID)
+		return ok
+	}, 2*time.Second, 10*time.Millisecond, "白名单上报应已登记")
+}
+
+// 代理面板：有效 agent Token 一行，在线/白名单/运行中会话数来自注册表与
+// 聚合查询；无代理的属主得到 [] 而不是 null（前端数组契约）。
+func TestAgentProxies_ListsOnlineStateFoldersAndRunningCount(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "proxies@example.com")
+
+	// 两条未结束 + 一条已结束：running_sessions 只数未结束（ended_at 为空）。
+	seedAgentTokenSession(t, k, userID, "row-p1", "sid-p1", tokenID)
+	seedAgentTokenSession(t, k, userID, "row-p2", "sid-p2", tokenID)
+	seedAgentTokenSession(t, k, userID, "row-p3", "sid-p3", tokenID)
+	require.NoError(t, k.DB.Model(&model.ClaudeSession{}).Where("id = ?", "row-p3").
+		Updates(map[string]any{"state": model.ClaudeSessionStateEnded, "ended_at": time.Now().UTC()}).Error)
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	st, env := k.DoJSON(http.MethodGet, "/api/v1/agent/proxies", access, nil)
+	require.Equal(t, http.StatusOK, st)
+	var items []struct {
+		AgentID         string   `json:"agent_id"`
+		Name            string   `json:"name"`
+		Online          bool     `json:"online"`
+		Folders         []string `json:"folders"`
+		RunningSessions int64    `json:"running_sessions"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &items))
+	require.Len(t, items, 1)
+	assert.Equal(t, publicID, items[0].AgentID, "agent_id 是 Token 的 public_id（与 auth_ok 一致）")
+	assert.Equal(t, "远程代理", items[0].Name)
+	assert.True(t, items[0].Online)
+	assert.Equal(t, []string{`C:/work/demo`, `C:/work/other`}, items[0].Folders)
+	assert.Equal(t, int64(2), items[0].RunningSessions, "只数未结束（ended_at 为空）的会话")
+
+	// 另一个没有代理的用户：空数组（不是 null）。
+	otherAccess := k.NewUser("proxies-empty@example.com", "pw-12345678")
+	st, env = k.DoJSON(http.MethodGet, "/api/v1/agent/proxies", otherAccess, nil)
+	require.Equal(t, http.StatusOK, st)
+	assert.JSONEq(t, `[]`, string(env.Data))
+}
+
+// 新建远程会话：服务端预分配 UUID 会话键，落行后经代理通道下发 session.start，
+// 回应 claude_session_id 是会话行 ID（前端拿它拼 /sessions/{id}）。
+func TestAgentCreateSession_StartsAndReturnsRowID(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "create@example.com")
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	st, env := k.DoJSON(http.MethodPost, "/api/v1/agent/sessions", access, map[string]any{
+		"agent_id": publicID, "folder": remoteFolder, "text": "第一条远程消息",
+	})
+	require.Equal(t, http.StatusOK, st, "创建应 200：%+v", env.Error)
+	var created struct {
+		ClaudeSessionID string `json:"claude_session_id"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &created))
+	require.NotEmpty(t, created.ClaudeSessionID)
+
+	f, err := readAgentFrame(t, ws)
+	require.NoError(t, err)
+	assert.Equal(t, "session.start", f.Type)
+	assert.Equal(t, remoteFolder, f.Cwd)
+	assert.Equal(t, "第一条远程消息", f.Text)
+	assert.Equal(t, created.ClaudeSessionID, f.SessionRowID, "回应的键是会话行 ID")
+	_, err = uuid.Parse(f.ClaudeSessionID)
+	require.NoError(t, err, "claude 会话键必须是 UUID（--session-id 要求）")
+
+	var row model.ClaudeSession
+	require.NoError(t, k.DB.Where("id = ?", created.ClaudeSessionID).First(&row).Error)
+	assert.Equal(t, userID, row.UserID)
+	assert.Equal(t, tokenID, row.APITokenID)
+	assert.Equal(t, f.ClaudeSessionID, row.SessionKey)
+	assert.Equal(t, remoteFolder, row.CWD)
+	assert.Equal(t, "demo", row.ProjectName)
+	assert.Equal(t, model.ClaudeSessionStateRunning, row.State)
+	assert.Empty(t, row.AgentID, "代理托管行不记 agent_id（票 02 惯例）")
+}
+
+// 新建的拒绝矩阵：白名单外目录 409、代理离线 409、空白文本 400、别人的
+// 代理 404。
+func TestAgentCreateSession_Rejects(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, _ := newAgentUser(t, k, "create-reject@example.com")
+
+	// 代理离线：即使白名单之前上报过，当前没有连接也 409。
+	st, env := k.DoJSON(http.MethodPost, "/api/v1/agent/sessions", access, map[string]any{
+		"agent_id": publicID, "folder": remoteFolder, "text": "离线消息",
+	})
+	require.Equal(t, http.StatusConflict, st)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, "agent_offline", env.Error.Code)
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	// 白名单外目录 409。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions", access, map[string]any{
+		"agent_id": publicID, "folder": `C:/work/not-listed`, "text": "越界",
+	})
+	require.Equal(t, http.StatusConflict, st)
+	assert.Equal(t, "agent_offline", env.Error.Code)
+
+	// 空白文本 400。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions", access, map[string]any{
+		"agent_id": publicID, "folder": remoteFolder, "text": "   ",
+	})
+	require.Equal(t, http.StatusBadRequest, st)
+	assert.Equal(t, "validation_failed", env.Error.Code)
+
+	// 别人的代理（不属于当前用户）404。
+	otherAccess := k.NewUser("create-reject-other@example.com", "pw-12345678")
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions", otherAccess, map[string]any{
+		"agent_id": publicID, "folder": remoteFolder, "text": "偷用",
+	})
+	require.Equal(t, http.StatusNotFound, st)
+	assert.Equal(t, "not_found", env.Error.Code)
+
+	var count int64
+	require.NoError(t, k.DB.Model(&model.ClaudeSession{}).Where("api_token_id = ?", tokenID).Count(&count).Error)
+	assert.Zero(t, count, "被拒绝的创建不得留下孤儿行")
+}
+
+// 原地续开（fork=false）：按 (属主, 代理 Token, session_key) 找行，不经代理
+// 重写会话键；running 行拒绝（两个进程不能写同一 transcript）。
+func TestAgentResumeSession_OpaqueResumeAndConflict(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "resume@example.com")
+	seedAgentTokenSession(t, k, userID, "row-resume", "orig-sid", tokenID)
+	require.NoError(t, k.DB.Model(&model.ClaudeSession{}).Where("id = ?", "row-resume").
+		Update("state", model.ClaudeSessionStateIdle).Error)
+	seedAgentTokenSession(t, k, userID, "row-busy", "busy-sid", tokenID)
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	st, env := k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "orig-sid", "fork": false,
+	})
+	require.Equal(t, http.StatusOK, st, "原地续开应 200：%+v", env.Error)
+	var created struct {
+		ClaudeSessionID string `json:"claude_session_id"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &created))
+	assert.Equal(t, "row-resume", created.ClaudeSessionID, "原地续开回原行 ID")
+
+	f, err := readAgentFrame(t, ws)
+	require.NoError(t, err)
+	assert.Equal(t, "session.resume", f.Type)
+	assert.Equal(t, "orig-sid", f.ClaudeSessionID)
+	assert.False(t, f.Fork)
+	assert.Equal(t, "row-resume", f.SessionRowID)
+
+	// running 行 409 conflict（避免并发写同一 transcript）。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "busy-sid", "fork": false,
+	})
+	require.Equal(t, http.StatusConflict, st)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, "conflict", env.Error.Code)
+
+	// 未记录的会话 404。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "ghost-sid", "fork": false,
+	})
+	require.Equal(t, http.StatusNotFound, st)
+	assert.Equal(t, "not_found", env.Error.Code)
+}
+
+// 分叉续开（fork=true）：源行可以是 hook 记录的终端交互会话（不属于代理
+// Token），新建代理托管的目标行，代理 --fork-session 出新键落回目标行。
+func TestAgentResumeSession_ForkCreatesTargetRow(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "fork@example.com")
+	hookPlain := k.CreateAPIToken("本机 hook")
+	hookTokenID := agentTokenRowID(t, k, hookPlain[len("hermes_"):][:12])
+	seedAgentTokenSession(t, k, userID, "row-term", "term-sid", hookTokenID)
+	require.NoError(t, k.DB.Model(&model.ClaudeSession{}).Where("id = ?", "row-term").
+		Update("state", model.ClaudeSessionStateEnded).Error)
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	st, env := k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "term-sid", "fork": true,
+	})
+	require.Equal(t, http.StatusOK, st, "分叉续开应 200：%+v", env.Error)
+	var created struct {
+		ClaudeSessionID string `json:"claude_session_id"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &created))
+	require.NotEmpty(t, created.ClaudeSessionID)
+	assert.NotEqual(t, "row-term", created.ClaudeSessionID, "分叉续开新建目标行")
+
+	f, err := readAgentFrame(t, ws)
+	require.NoError(t, err)
+	assert.Equal(t, "session.resume", f.Type)
+	assert.Equal(t, "term-sid", f.ClaudeSessionID, "源会话键来自 hook 记录的行")
+	assert.True(t, f.Fork)
+	assert.Equal(t, created.ClaudeSessionID, f.SessionRowID)
+
+	var target model.ClaudeSession
+	require.NoError(t, k.DB.Where("id = ?", created.ClaudeSessionID).First(&target).Error)
+	assert.Equal(t, tokenID, target.APITokenID)
+	assert.Equal(t, remoteFolder, target.CWD, "目标行沿用源行 cwd（跨目录 resume 失败）")
+	assert.NotEqual(t, "term-sid", target.SessionKey, "目标行先占一个临时 UUID，分叉新键由 session.state 落回")
+	_, err = uuid.Parse(target.SessionKey)
+	require.NoError(t, err)
+	assert.Equal(t, model.ClaudeSessionStateRunning, target.State)
+
+	// 未被 Hermes 记录的终端会话无法分叉（不知道 cwd）→ 404。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "unrecorded-sid", "fork": true,
+	})
+	require.Equal(t, http.StatusNotFound, st)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, "not_found", env.Error.Code)
+}
+
+// 可续开查询：HTTP 等待 WS 往返；interactive 由服务端按“是否存在 purpose=agent
+// Token 名下的同键会话行”计算，不采信代理上报。
+func TestAgentResumable_QueryReportAndInteractive(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "resumable@example.com")
+	// 代理托管的会话行 → interactive=false（原地续开）。
+	seedAgentTokenSession(t, k, userID, "row-agent-owned", "agent-sid", tokenID)
+	// hook 记录的终端会话行 → interactive=true（必须分叉）。
+	hookPlain := k.CreateAPIToken("本机 hook")
+	hookTokenID := agentTokenRowID(t, k, hookPlain[len("hermes_"):][:12])
+	seedAgentTokenSession(t, k, userID, "row-hook-owned", "hook-sid", hookTokenID)
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	done := make(chan rawResult, 1)
+	path := "/api/v1/agent/resumable?agent_id=" + url.QueryEscape(publicID) + "&folder=" + url.QueryEscape(remoteFolder)
+	go func() { done <- doRawJSON(k, http.MethodGet, path, access, nil) }()
+
+	f, err := readAgentFrameWithin(t, ws, 3*time.Second)
+	require.NoError(t, err, "服务端应下发 resumable.query")
+	assert.Equal(t, "resumable.query", f.Type)
+	assert.NotEmpty(t, f.RequestID, "request_id 是查询与报告的关联键")
+	assert.Equal(t, remoteFolder, f.Folder)
+
+	writeAgentFrame(t, ws, agentFrame{
+		Type: "resumable.report", Seq: 2, RequestID: f.RequestID, Folder: remoteFolder,
+		Resumables: []agentResumable{
+			{SessionID: "agent-sid", Folder: remoteFolder, DisplayName: "代理会话", Summary: "第一段", CreatedAt: "2026-12-09T10:00:00Z"},
+			{SessionID: "hook-sid", Folder: remoteFolder, DisplayName: "终端会话", Summary: "第二段", CreatedAt: "2026-12-08T10:00:00Z"},
+			{SessionID: "ghost-sid", Folder: remoteFolder, DisplayName: "未记录", Summary: "第三段", CreatedAt: "2026-12-07T10:00:00Z"},
+		},
+	})
+
+	env := decodeEnvelope(t, <-done)
+	require.True(t, env.Success)
+	var items []struct {
+		SessionID   string `json:"session_id"`
+		DisplayName string `json:"display_name"`
+		Summary     string `json:"summary"`
+		CreatedAt   string `json:"created_at"`
+		Interactive bool   `json:"interactive"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &items))
+	require.Len(t, items, 3)
+	assert.Equal(t, "agent-sid", items[0].SessionID)
+	assert.False(t, items[0].Interactive, "代理托管的会话原地续开")
+	assert.Equal(t, "代理会话", items[0].DisplayName)
+	assert.Equal(t, "2026-12-09T10:00:00Z", items[0].CreatedAt)
+	assert.True(t, items[1].Interactive, "hook 记录的终端会话必须分叉")
+	assert.True(t, items[2].Interactive, "未记录的会话按终端交互会话处理")
+}
+
+// 可续开查询的拒绝：白名单外目录 409，不下发查询帧。
+func TestAgentResumable_RejectsFolderOutsideWhitelist(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, _ := newAgentUser(t, k, "resumable-reject@example.com")
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	path := "/api/v1/agent/resumable?agent_id=" + url.QueryEscape(publicID) + "&folder=" + url.QueryEscape(`C:/nope`)
+	st, env := k.DoJSON(http.MethodGet, path, access, nil)
+	require.Equal(t, http.StatusConflict, st)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, "agent_offline", env.Error.Code)
+}
+
+// 报告超时 → 504 agent_offline；迟到报告按 request_id 丢弃且不卡住后续查询
+// （pending 表项在超时与投递两条路径都要清理）。
+func TestAgentResumable_TimeoutAndLateReportCleanup(t *testing.T) {
+	cfg := testkit.NewTestConfig(t)
+	cfg.Agent.ResumableTimeout = 200 * time.Millisecond
+	k := testkit.New(t, testkit.Options{Cfg: cfg})
+	access, plain, publicID, tokenID, _ := newAgentUser(t, k, "resumable-timeout@example.com")
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	path := "/api/v1/agent/resumable?agent_id=" + url.QueryEscape(publicID) + "&folder=" + url.QueryEscape(remoteFolder)
+	done := make(chan rawResult, 1)
+	go func() { done <- doRawJSON(k, http.MethodGet, path, access, nil) }()
+	f, err := readAgentFrameWithin(t, ws, 3*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "resumable.query", f.Type)
+
+	// 不回应：HTTP 按超时 504 返回。
+	res := <-done
+	env := decodeEnvelope(t, res)
+	require.False(t, env.Success)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, http.StatusGatewayTimeout, res.status, "等待代理报告超时按 504")
+	assert.Equal(t, "agent_offline", env.Error.Code)
+
+	// 迟到报告：request_id 已不在表里，只记日志丢弃；seq 正常推进。
+	writeAgentFrame(t, ws, agentFrame{
+		Type: "resumable.report", Seq: 2, RequestID: f.RequestID, Folder: remoteFolder,
+		Resumables: []agentResumable{{SessionID: "late-sid", Folder: remoteFolder}},
+	})
+
+	// 后续查询仍能正常完成（迟到帧没有破坏水位/留下卡住的表项）。
+	done2 := make(chan rawResult, 1)
+	go func() { done2 <- doRawJSON(k, http.MethodGet, path, access, nil) }()
+	f2, err := readAgentFrameWithin(t, ws, 3*time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, "resumable.query", f2.Type)
+	assert.NotEqual(t, f.RequestID, f2.RequestID, "每次查询独立的 request_id")
+	writeAgentFrame(t, ws, agentFrame{
+		Type: "resumable.report", Seq: 3, RequestID: f2.RequestID, Folder: remoteFolder,
+		Resumables: []agentResumable{{SessionID: "ok-sid", Folder: remoteFolder}},
+	})
+	res = <-done2
+	require.Equal(t, http.StatusOK, res.status, "后续查询应成功：%s", string(res.body))
+}

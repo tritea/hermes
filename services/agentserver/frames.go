@@ -41,6 +41,11 @@ const (
 	// 服务器→代理的决策回执（代理据此写 control_response）。
 	FramePermissionRequest  = "permission.request"
 	FramePermissionDecision = "permission.decision"
+	// 可续开列表（票 05b，spec 3 决策 8/ADR-0014）：服务器发起查询，
+	// 代理扫描白名单目录下的本地 transcripts 后回报只读元数据。
+	// 请求-应答按 request_id 关联（同一连接上可并发多条查询）。
+	FrameResumableQuery  = "resumable.query"
+	FrameResumableReport = "resumable.report"
 )
 
 // 权限决策的封闭词汇（票 03，只增不改）：allow 放行并回填 updatedInput；
@@ -88,6 +93,10 @@ const (
 	DefaultMaxUnauthPerIP = 5
 )
 
+// DefaultResumableTimeout 是 HTTP 等待代理回报可续开列表的上限（票 05b）：
+// 扫描是本地磁盘操作，10 秒足够；超时回 504 并清理等待表项。
+const DefaultResumableTimeout = 10 * time.Second
+
 // Frame 是代理通道上的 JSON 帧。同一结构承载双向的帧：字段按 omitempty
 // 只在相关帧里出现，线上形态见 api.md 的“代理通道”一节。
 type Frame struct {
@@ -123,10 +132,29 @@ type Frame struct {
 	Message      string          `json:"message,omitempty"`
 	UpdatedInput json.RawMessage `json:"updated_input,omitempty"`
 	Interrupt    bool            `json:"interrupt,omitempty"`
+	// 以下为票 05b 的可续开查询字段。RequestID 是查询与报告的关联键（服务器
+	// 生成的 UUID；迟到/未知的报告按它丢弃）；Folder 是查询目录（代理在此
+	// 目录的本地白名单内扫描）；Resumables 是报告里只读的 transcript 元数据。
+	RequestID  string             `json:"request_id,omitempty"`
+	Folder     string             `json:"folder,omitempty"`
+	Resumables []ResumableSession `json:"resumables,omitempty"`
 	// Error 是错误帧的错误键（unknown_frame / invalid_frame / bad_frame /
 	// unknown_session / internal）；Received 回显收到的未知帧类型。
 	Error    string `json:"error,omitempty"`
 	Received string `json:"received,omitempty"`
+}
+
+// ResumableSession 是一条本地 transcript 的只读元数据（票 05b、ADR-0014）：
+// 代理扫描白名单目录下的 *.jsonl，只回报会话键、目录、展示名、首条消息
+// 摘要与创建时间——正文永远不出本机。interactive 不在这里：它由服务器按
+// “是否存在代理托管的同键会话行”计算（不采信代理上报）。
+type ResumableSession struct {
+	SessionID   string `json:"session_id"`
+	Folder      string `json:"folder,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+	// CreatedAt 是 RFC3339 文本；取不到时允许空串（前端 optional）。
+	CreatedAt string `json:"created_at,omitempty"`
 }
 
 // IncomingMessage 是 messages.append 批量里的一条消息。Seq 是代理侧的

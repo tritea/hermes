@@ -1,0 +1,291 @@
+// 本地 transcript 扫描（票 05b、ADR-0014）：代理收到 resumable.query 后，
+// 在对应白名单目录的本地 Claude transcript 目录里只读元数据（会话键、首条
+// 用户消息摘要、创建时间），回报给服务器。正文永远不出本机；单文件读取
+// 失败只跳过该文件并记日志。目录编码与 research/cli-capabilities.md 的
+// 实测一致：路径里非字母数字一律替换成 '-'。
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
+)
+
+// 可续开扫描的上限（票 05b）：一次最多回报 50 条，按创建时间倒序；摘要
+// 截断到约 120 字——只够人对照，不构成正文外泄。
+const (
+	maxResumableSessions  = 50
+	resumableSummaryLimit = 120
+)
+
+// encodeProjectDir 把 cwd 编码成 ~/.claude/projects 下的目录名：字母数字
+// 保留，其余字符（盘符冒号、分隔符、点、空格等）一律换成 '-'。实测：
+// e:\Workspace\plugins\automail\hermes-spike → e--Workspace-plugins-automail-hermes-spike。
+func encodeProjectDir(cwd string) string {
+	var b strings.Builder
+	b.Grow(len(cwd))
+	for _, r := range cwd {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+// transcriptMeta 是扫描一个 transcript 得到的只读元数据。
+type transcriptMeta struct {
+	Summary   string
+	CreatedAt time.Time
+}
+
+// transcriptLine 是 jsonl 行的最小视图（transcript 内部格式属于 Claude Code
+// 私有状态，只取需要的字段，不依赖其余结构）。
+type transcriptLine struct {
+	Type      string `json:"type"`
+	Timestamp string `json:"timestamp"`
+	Message   struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+}
+
+// parseTranscriptMeta 读一个 transcript 的元数据：created_at 优先首行
+// timestamp，缺失/不可解析时回退 fallback（文件 mtime）；summary 取首条
+// user 文本消息（content 为字符串或 text 块数组两种形态），按 rune 截断。
+// 读到首条用户文本即停止，不把整份 transcript 读进内存。
+//
+// 返回已解析到的部分元数据与 scanner 的读错误（超长行 ErrTooLong 或底层
+// reader 错误）：调用方保留部分元数据并记日志，不整体失败——单个坏文件
+// 不该拖垮整个可续开列表。created_at 回退值在出错时仍然有效。
+func parseTranscriptMeta(r io.Reader, fallback time.Time) (transcriptMeta, error) {
+	meta := transcriptMeta{CreatedAt: fallback}
+	scanner := bufio.NewScanner(r)
+	// 单行可能是很长的 tool_result；给足缓冲，避免截断成半行 JSON。
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	const maxLines = 5000
+	first := true
+	for lines := 0; scanner.Scan() && lines < maxLines; lines++ {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if first {
+			first = false
+			if ts := transcriptTimestamp(line); !ts.IsZero() {
+				meta.CreatedAt = ts
+			}
+		}
+		if text := firstUserText(line); text != "" {
+			meta.Summary = truncate(text, resumableSummaryLimit)
+			break
+		}
+	}
+	// WHY 显式检查：read 错误/超长行会让 Scan 静默返回 false，若不检查就是
+	// 静默吞错误。保留已解析到的元数据，把错误交给调用方记日志。
+	return meta, scanner.Err()
+}
+
+// transcriptTimestamp 取一行里的 timestamp（RFC3339）；没有或不可解析返回零值。
+func transcriptTimestamp(line string) time.Time {
+	var raw transcriptLine
+	if err := json.Unmarshal([]byte(line), &raw); err != nil || raw.Timestamp == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw.Timestamp)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.UTC()
+}
+
+// firstUserText 取一行 user 事件的首条文本；非 user、tool_result 或空文本
+// 返回空串。content 支持纯字符串与 `[{type:"text",text:...}]` 两种形态。
+func firstUserText(line string) string {
+	var raw transcriptLine
+	if err := json.Unmarshal([]byte(line), &raw); err != nil || raw.Type != "user" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw.Message.Content, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw.Message.Content, &blocks); err == nil {
+		parts := make([]string, 0, len(blocks))
+		for _, b := range blocks {
+			if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+				parts = append(parts, strings.TrimSpace(b.Text))
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return ""
+}
+
+// scanResumables 扫描 <projectsRoot>/<编码目录> 下的 *.jsonl：只读元数据，
+// 单个文件读不了就跳过（记日志），最后按创建时间倒序取前 50 条。
+// projectsRoot 可注入（测试用 t.TempDir，绝不读写真实 HOME）。
+func scanResumables(projectsRoot, folder string, log *slog.Logger) []agentserver.ResumableSession {
+	if log == nil {
+		log = slog.Default()
+	}
+	dir := filepath.Join(projectsRoot, encodeProjectDir(folder))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			log.Warn("failed to read claude projects dir", "dir", dir, "err", err)
+		}
+		return []agentserver.ResumableSession{}
+	}
+	displayNames := loadDisplayNames(dir, log)
+
+	type scanned struct {
+		item agentserver.ResumableSession
+		at   time.Time
+	}
+	items := make([]scanned, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".jsonl") {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		info, err := entry.Info()
+		if err != nil {
+			log.Warn("skip transcript without file info", "path", path, "err", err)
+			continue
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			log.Warn("skip unreadable transcript", "path", path, "err", err)
+			continue
+		}
+		meta, metaErr := parseTranscriptMeta(file, info.ModTime().UTC())
+		_ = file.Close()
+		if metaErr != nil {
+			// 不整体失败：坏文件（超长行/读错误）跳过剩余内容，保留已解析到的
+			// 元数据（created_at 回退值仍有效），列表照常返回该条目。
+			log.Warn("transcript metadata truncated", "path", path, "err", metaErr)
+		}
+
+		sessionID := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		createdAt := ""
+		if !meta.CreatedAt.IsZero() {
+			createdAt = meta.CreatedAt.UTC().Format(time.RFC3339)
+		}
+		items = append(items, scanned{
+			item: agentserver.ResumableSession{
+				SessionID:   sessionID,
+				Folder:      folder,
+				DisplayName: displayNames[sessionID],
+				Summary:     meta.Summary,
+				CreatedAt:   createdAt,
+			},
+			at: meta.CreatedAt,
+		})
+	}
+	// 时间倒序；同一时刻按会话键倒序，保证输出稳定。
+	sort.SliceStable(items, func(i, j int) bool {
+		if !items[i].at.Equal(items[j].at) {
+			return items[i].at.After(items[j].at)
+		}
+		return items[i].item.SessionID > items[j].item.SessionID
+	})
+	if len(items) > maxResumableSessions {
+		items = items[:maxResumableSessions]
+	}
+	out := make([]agentserver.ResumableSession, 0, len(items))
+	for _, item := range items {
+		out = append(out, item.item)
+	}
+	return out
+}
+
+// sessions-index.json 的最小视图：低成本的展示名来源（summary 优先生成，
+// 没有就用 firstPrompt）。文件不存在或格式变化按“没有展示名”处理——这是
+// 可选的增强，不影响可续开列表本身。
+type sessionsIndex struct {
+	Entries []struct {
+		SessionID   string `json:"sessionId"`
+		Summary     string `json:"summary"`
+		FirstPrompt string `json:"firstPrompt"`
+	} `json:"entries"`
+}
+
+// loadDisplayNames 读取同目录的 sessions-index.json；坏文件只记日志。
+func loadDisplayNames(dir string, log *slog.Logger) map[string]string {
+	names := map[string]string{}
+	raw, err := os.ReadFile(filepath.Join(dir, "sessions-index.json"))
+	if err != nil {
+		return names
+	}
+	var index sessionsIndex
+	if err := json.Unmarshal(raw, &index); err != nil {
+		log.Warn("failed to parse sessions-index.json", "dir", dir, "err", err)
+		return names
+	}
+	for _, entry := range index.Entries {
+		if entry.SessionID == "" {
+			continue
+		}
+		name := entry.Summary
+		if name == "" {
+			name = entry.FirstPrompt
+		}
+		if name != "" {
+			names[entry.SessionID] = name
+		}
+	}
+	return names
+}
+
+// handleResumableQuery 处理 resumable.query：目录必须在本地白名单内（服务器
+// 本该已挡；本地再验一次，不满足只记日志丢弃）。扫描放独立 goroutine，
+// 不堵读循环（其余指令与保活照常处理）。
+func (m *SessionManager) handleResumableQuery(frame agentserver.Frame) {
+	if frame.RequestID == "" {
+		m.sessionError(frame, "invalid_frame")
+		return
+	}
+	if !m.cwdAllowed(frame.Folder) {
+		m.cfg.Log.Warn("resumable query for folder outside whitelist dropped", "folder", frame.Folder)
+		return
+	}
+	go m.scanAndReport(frame.RequestID, frame.Folder)
+}
+
+// scanAndReport 扫描并回报（resumable.report 的 seq 由客户端出站序号机制
+// 统一盖章，与 reportState/sendAppend 同一路径）。
+func (m *SessionManager) scanAndReport(requestID, folder string) {
+	list := scanResumables(m.projectsRoot, folder, m.cfg.Log)
+	m.SendFrame(agentserver.Frame{
+		Type:       agentserver.FrameResumableReport,
+		RequestID:  requestID,
+		Folder:     folder,
+		Resumables: list,
+	})
+}
+
+// defaultClaudeProjectsRoot 返回 ~/.claude/projects（生产路径）。
+func defaultClaudeProjectsRoot() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".claude", "projects")
+	}
+	return filepath.Join(home, ".claude", "projects")
+}

@@ -297,6 +297,91 @@ func (s *Store) GetOwnedSession(ctx context.Context, userID, rowID string) (*mod
 	return s.GetClaudeSessionByID(ctx, userID, rowID)
 }
 
+// GetOwnedSessionByAgentKey 按 (属主, 代理 Token, claude 会话键) 取一行
+// （票 05b 原地续开）：会话键只在同一 Token 作用域内唯一，必须带
+// api_token_id 条件；查不到返回 model.ErrNotFound。
+func (s *Store) GetOwnedSessionByAgentKey(ctx context.Context, userID, tokenID, sessionKey string) (*model.ClaudeSession, error) {
+	var row model.ClaudeSession
+	err := dbtx.From(ctx, s.db).
+		Where("user_id = ? AND api_token_id = ? AND session_key = ?", userID, tokenID, sessionKey).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("claude session %s/%s 不存在: %w", tokenID, sessionKey, model.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get claude session by agent key: %w", err)
+	}
+	return &row, nil
+}
+
+// GetOwnedSessionBySessionKey 按 (属主, claude 会话键) 取最近的一行（票 05b
+// 分叉续开的源行）：终端交互会话由 hook 上报，绑定的可能是 hooks Token——
+// 分叉源只要求属于当前用户。同一会话键理论上可能有多行（不同 Token），
+// 取最近的创建行作为源（cwd 与上下文一致）。
+func (s *Store) GetOwnedSessionBySessionKey(ctx context.Context, userID, sessionKey string) (*model.ClaudeSession, error) {
+	var row model.ClaudeSession
+	err := dbtx.From(ctx, s.db).
+		Where("user_id = ? AND session_key = ?", userID, sessionKey).
+		Order("created_at DESC, id DESC").
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("claude session %s 不存在: %w", sessionKey, model.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get claude session by session key: %w", err)
+	}
+	return &row, nil
+}
+
+// CountActiveSessionsByTokens 统计属主在给定 Token 名下未结束（ended_at 为空）
+// 的会话数（票 05b 代理面板的 running_sessions）：一条 GROUP BY，不做 N+1。
+// 没有会话的 Token 不出现在 map 里，调用方按 0 处理。
+func (s *Store) CountActiveSessionsByTokens(ctx context.Context, userID string, tokenIDs []string) (map[string]int64, error) {
+	counts := make(map[string]int64, len(tokenIDs))
+	if len(tokenIDs) == 0 {
+		return counts, nil
+	}
+	var rows []struct {
+		APITokenID string
+		Count      int64
+	}
+	err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Select("api_token_id, COUNT(*) AS count").
+		Where("user_id = ? AND api_token_id IN ? AND ended_at IS NULL", userID, tokenIDs).
+		Group("api_token_id").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to count active sessions by tokens: %w", err)
+	}
+	for _, row := range rows {
+		counts[row.APITokenID] = row.Count
+	}
+	return counts, nil
+}
+
+// AgentSessionKeysOwned 批量报告 keys 里哪些是当前用户 purpose=agent Token
+// 名下的会话键（票 05b 的 interactive 判定）：一条 IN + JOIN，属主条件与
+// Token 用途都内建在查询里（ADR-0006）。返回集合；空 keys 不发查询。
+func (s *Store) AgentSessionKeysOwned(ctx context.Context, userID string, keys []string) (map[string]bool, error) {
+	owned := make(map[string]bool, len(keys))
+	if len(keys) == 0 {
+		return owned, nil
+	}
+	var found []string
+	err := dbtx.From(ctx, s.db).Table("claude_sessions AS cs").
+		Joins("JOIN api_tokens AS t ON t.id = cs.api_token_id").
+		Where("cs.user_id = ? AND t.user_id = ? AND t.purpose = ? AND cs.session_key IN ?",
+			userID, userID, model.APITokenPurposeAgent, keys).
+		Pluck("cs.session_key", &found).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to query owned agent session keys: %w", err)
+	}
+	for _, key := range found {
+		owned[key] = true
+	}
+	return owned, nil
+}
+
 // TokenPurposeByID 取属主一条 Token 行的用途（票 02 指令通道的
 // AgentSessionReader 半边）：source=agent 判定。Token 行不存在或已删除时
 // 按 hooks 兜底——hook 是默认来源，缺行按“不是代理会话”处理是安全侧。

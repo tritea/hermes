@@ -91,13 +91,17 @@ func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage 
 	if !inWhitelist(row.CWD, got.Folders) {
 		return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
 	}
-	s.registry.Send(row.APITokenID, Frame{
+	if !s.registry.Send(row.APITokenID, Frame{
 		Type:            FrameSessionStart,
 		ClaudeSessionID: row.SessionKey,
 		SessionRowID:    row.ID,
 		Cwd:             row.CWD,
 		Text:            firstMessage,
-	})
+	}) {
+		// 在线检查与入队之间连接可能断开/队列满：按 409 返回，调用方据此
+		// 清理刚建的会话行（票 05b 的孤儿行处理）。
+		return offlineErr()
+	}
 	return nil
 }
 
@@ -135,13 +139,16 @@ func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, target
 	if !inWhitelist(source.CWD, got.Folders) {
 		return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
 	}
-	s.registry.Send(target.APITokenID, Frame{
+	if !s.registry.Send(target.APITokenID, Frame{
 		Type:            FrameSessionResume,
 		ClaudeSessionID: source.SessionKey,
 		SessionRowID:    target.ID,
 		Cwd:             source.CWD,
 		Fork:            fork,
-	})
+	}) {
+		// 与 StartSession 同一兜底：入队失败按 409，调用方标记目标行 ended。
+		return offlineErr()
+	}
 	return nil
 }
 

@@ -1,0 +1,273 @@
+// 远程入口的业务处理（票 05b，spec 3.11）：代理面板、新建远程会话、续开
+// （原地/分叉）。全部走“登录属主 + purpose=agent Token 反查 + 代理在线 +
+// 白名单”的校验链；会话行与 Token 行的属主条件内建在仓储里（ADR-0006）。
+// 传输层（transports/http）只做请求解码与回应编码。
+package agentserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/services"
+)
+
+// AgentTokenReader 是代理 Token 行的查询能力（票 05b），由
+// repository/apitoken 实现。接口定义在使用方；属主条件内建在查询里。
+type AgentTokenReader interface {
+	// GetAgentTokenByPublicID 取属主一条有效的 purpose=agent Token；
+	// 不存在/不属该属主/用途不对/已吊销/已过期都返回 model.ErrNotFound。
+	GetAgentTokenByPublicID(ctx context.Context, userID, publicID string, at time.Time) (*model.APIToken, error)
+	// ListValidAgentTokensByUser 列出属主全部有效的 purpose=agent Token。
+	ListValidAgentTokensByUser(ctx context.Context, userID string, at time.Time) ([]model.APIToken, error)
+}
+
+// AgentSessionAdmin 是票 05b 需要的会话行写入与聚合查询能力，由
+// repository/session 实现。接口按使用方需要裁剪，属主条件内建在方法里。
+type AgentSessionAdmin interface {
+	// CreateClaudeSession 插入一条会话行（新建远程会话/分叉续开的目标行）。
+	CreateClaudeSession(ctx context.Context, sess *model.ClaudeSession) error
+	// GetOwnedSessionByAgentKey 按 (属主, 代理 Token, claude 会话键) 取行。
+	GetOwnedSessionByAgentKey(ctx context.Context, userID, tokenID, sessionKey string) (*model.ClaudeSession, error)
+	// GetOwnedSessionBySessionKey 按 (属主, claude 会话键) 取最近的会话行
+	// （分叉续开的源行，允许是 hook 记录的终端会话）。
+	GetOwnedSessionBySessionKey(ctx context.Context, userID, sessionKey string) (*model.ClaudeSession, error)
+	// CountActiveSessionsByTokens 批量统计 Token 名下未结束的会话数。
+	CountActiveSessionsByTokens(ctx context.Context, userID string, tokenIDs []string) (map[string]int64, error)
+	// AgentSessionKeysOwned 批量报告哪些会话键属于 purpose=agent Token。
+	AgentSessionKeysOwned(ctx context.Context, userID string, keys []string) (map[string]bool, error)
+}
+
+// AgentProxy 是代理面板的一行（api.md 第 7 节 GET /agent/proxies）：
+// agent_id 是 Token 的 public_id（与 WS auth_ok 一致）。
+type AgentProxy struct {
+	AgentID         string
+	Name            string
+	Online          bool
+	Folders         []string
+	RunningSessions int64
+}
+
+// internalErr 是远程入口缺依赖时的兜底：生产装配恒有依赖，缺省只出现在
+// 最小装配的单测里。
+func internalErr() error {
+	return services.NewError(500, model.CodeInternal, "服务暂不可用，请稍后再试")
+}
+
+// notFoundErr 是属主条件统一的 404：不泄露资源是否存在（api.md 第 2 节）。
+func notFoundErr() error {
+	return services.NewError(404, model.CodeNotFound, "资源不存在，或不属于当前用户")
+}
+
+// notRecordedErr 是分叉续开源行的 404：终端会话没有被 Hermes 记录过，服务器
+// 不知道它的 cwd，无法在正确目录里 resume。
+func notRecordedErr() error {
+	return services.NewError(404, model.CodeNotFound, "该会话未被 Hermes 记录，无法续开")
+}
+
+// folderNotAllowedErr 与 commands.go 的离线分支同一 409 语义：目录不在
+// 代理当前连接上报的白名单里，指令无法送达。
+func folderNotAllowedErr() error {
+	return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
+}
+
+// resumeConflictErr 是 running 会话的 409：原地续开会让两个 claude 进程
+// 同时写同一份 transcript（不可逆的损坏，ADR-0014 的核心边界）。
+func resumeConflictErr() error {
+	return services.NewError(409, model.CodeConflict, "会话正在运行，不能重复续开")
+}
+
+// agentToken 按 (属主, public_id) 反查代理 Token；不存在/用途不对 404。
+func (s *Service) agentToken(ctx context.Context, userID, publicID string) (*model.APIToken, error) {
+	if s.agentTokens == nil {
+		return nil, internalErr()
+	}
+	tok, err := s.agentTokens.GetAgentTokenByPublicID(ctx, userID, publicID, s.clock.Now())
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, notFoundErr()
+		}
+		return nil, fmt.Errorf("failed to load agent token: %w", err)
+	}
+	return tok, nil
+}
+
+// ListProxies 返回属主全部有效代理接入的面板数据（票 05b，spec 3.11）：
+// 在线与否取注册表，白名单取当前连接的上报，运行中会话数走一条聚合查询。
+// 无代理时返回空切片（前端按数组契约渲染，不是 null）。
+func (s *Service) ListProxies(ctx context.Context, userID string) ([]AgentProxy, error) {
+	if s.agentTokens == nil || s.sessionAdmin == nil {
+		return nil, internalErr()
+	}
+	toks, err := s.agentTokens.ListValidAgentTokensByUser(ctx, userID, s.clock.Now())
+	if err != nil {
+		return nil, fmt.Errorf("failed to list agent tokens: %w", err)
+	}
+	tokenIDs := make([]string, 0, len(toks))
+	for _, tok := range toks {
+		tokenIDs = append(tokenIDs, tok.ID)
+	}
+	counts, err := s.sessionAdmin.CountActiveSessionsByTokens(ctx, userID, tokenIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to count active agent sessions: %w", err)
+	}
+	out := make([]AgentProxy, 0, len(toks))
+	for _, tok := range toks {
+		// 空切片而不是 nil：未上报白名单的代理在 JSON 里是 []，前端可安全 map。
+		folders := []string{}
+		if ann, ok := s.Announced(tok.ID); ok && len(ann.Folders) > 0 {
+			folders = ann.Folders
+		}
+		out = append(out, AgentProxy{
+			AgentID:         tok.PublicID,
+			Name:            tok.Name,
+			Online:          s.registry.Online(tok.ID),
+			Folders:         folders,
+			RunningSessions: counts[tok.ID],
+		})
+	}
+	return out, nil
+}
+
+// CreateSession 新建一条远程会话（票 05b，spec 3.11）：校验文本、代理归属、
+// 在线与目录白名单，预分配 UUID 会话键并落行，再经既有 StartSession 下发
+// session.start。任何下发失败都把新行标 ended，避免留下孤儿行。
+func (s *Service) CreateSession(ctx context.Context, userID, agentID, folder, text string) (string, error) {
+	trimmed := strings.TrimSpace(text)
+	if len([]rune(trimmed)) == 0 {
+		return "", services.ValidationError([]model.FieldIssue{{Field: "text", Rule: "required"}})
+	}
+	if len([]rune(trimmed)) > MaxMessageChars {
+		return "", services.ValidationError([]model.FieldIssue{{Field: "text", Rule: "max"}})
+	}
+	tok, err := s.agentToken(ctx, userID, agentID)
+	if err != nil {
+		return "", err
+	}
+	if !s.registry.Online(tok.ID) {
+		return "", offlineErr()
+	}
+	ann, err := s.whitelistOf(tok.ID)
+	if err != nil {
+		return "", err
+	}
+	if !inWhitelist(folder, ann.Folders) {
+		return "", folderNotAllowedErr()
+	}
+	if s.sessionAdmin == nil {
+		return "", internalErr()
+	}
+
+	now := s.clock.Now()
+	row := &model.ClaudeSession{
+		ID:          uuid.NewString(),
+		UserID:      userID,
+		APITokenID:  tok.ID,
+		SessionKey:  uuid.NewString(), // claude --session-id 要求 UUID
+		AgentID:     "",               // 代理托管行不记 agent_id（票 02 惯例）
+		CWD:         folder,
+		ProjectName: model.ProjectNameFromCWD(folder),
+		State:       model.ClaudeSessionStateRunning,
+		FirstSeenAt: now,
+		CreatedAt:   now,
+	}
+	if err := s.sessionAdmin.CreateClaudeSession(ctx, row); err != nil {
+		return "", fmt.Errorf("failed to create agent session row: %w", err)
+	}
+	// 复用指令通道的校验与下发；Send=false 已改为返回 offlineErr。这里再
+	// 兜一次校验（代理可能在两次检查之间离线/白名单失效），失败即清理孤儿行。
+	if err := s.StartSession(ctx, userID, row.ID, trimmed); err != nil {
+		s.endOrphanSession(ctx, userID, row.ID)
+		return "", err
+	}
+	return row.ID, nil
+}
+
+// ResumeRemoteSession 续开一条本地会话（票 05b，ADR-0014）：
+//   - fork=false：代理托管的会话原地 --resume（会话键不变）；running 时 409，
+//     避免两个进程写同一 transcript。
+//   - fork=true：终端交互会话分叉续开；源行允许绑定 hooks Token（只要求属于
+//     当前用户），新建代理托管的目标行，分叉出的新会话键经 session.state 落回。
+func (s *Service) ResumeRemoteSession(ctx context.Context, userID, agentID, sessionID string, fork bool) (string, error) {
+	tok, err := s.agentToken(ctx, userID, agentID)
+	if err != nil {
+		return "", err
+	}
+	if !s.registry.Online(tok.ID) {
+		return "", offlineErr()
+	}
+	if s.sessionAdmin == nil || s.sessions == nil {
+		return "", internalErr()
+	}
+	if fork {
+		return s.forkRemoteSession(ctx, userID, tok.ID, sessionID)
+	}
+	row, err := s.sessionAdmin.GetOwnedSessionByAgentKey(ctx, userID, tok.ID, sessionID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return "", notFoundErr()
+		}
+		return "", fmt.Errorf("failed to load resumable agent session: %w", err)
+	}
+	if row.State == model.ClaudeSessionStateRunning {
+		return "", resumeConflictErr()
+	}
+	if err := s.ResumeSession(ctx, userID, row.ID, row.ID, false); err != nil {
+		// 下发失败（离线/队列满/白名单失效）：行标 ended，下一次可重试。
+		s.endOrphanSession(ctx, userID, row.ID)
+		return "", err
+	}
+	return row.ID, nil
+}
+
+// forkRemoteSession 是分叉续开的分支：源行按会话键反查（不限 Token），
+// 目标行绑当前代理 Token。新建失败与下发失败都要清理目标行。
+func (s *Service) forkRemoteSession(ctx context.Context, userID, tokenID, sessionID string) (string, error) {
+	source, err := s.sessionAdmin.GetOwnedSessionBySessionKey(ctx, userID, sessionID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return "", notRecordedErr()
+		}
+		return "", fmt.Errorf("failed to load fork source session: %w", err)
+	}
+	now := s.clock.Now()
+	target := &model.ClaudeSession{
+		ID:          uuid.NewString(),
+		UserID:      userID,
+		APITokenID:  tokenID,
+		SessionKey:  uuid.NewString(), // 临时键；分叉出的新键经 session.state 落回
+		AgentID:     "",
+		CWD:         source.CWD, // 跨目录 resume 失败：必须沿用源目录
+		ProjectName: model.ProjectNameFromCWD(source.CWD),
+		State:       model.ClaudeSessionStateRunning,
+		FirstSeenAt: now,
+		CreatedAt:   now,
+	}
+	if err := s.sessionAdmin.CreateClaudeSession(ctx, target); err != nil {
+		return "", fmt.Errorf("failed to create fork target session: %w", err)
+	}
+	if err := s.ResumeSession(ctx, userID, source.ID, target.ID, true); err != nil {
+		s.endOrphanSession(ctx, userID, target.ID)
+		return "", err
+	}
+	return target.ID, nil
+}
+
+// endOrphanSession 把一条没能下发成功的会话行标 ended（票 05b）：不留没有
+// 对应进程的 running 行，也避免它出现在 running_sessions 计数里。清理失败
+// 只记日志——原始错误更重要。
+func (s *Service) endOrphanSession(ctx context.Context, userID, rowID string) {
+	if s.states == nil {
+		return
+	}
+	at := s.clock.Now()
+	if err := s.states.UpdateAgentSessionState(ctx, userID, rowID, "", model.ClaudeSessionStateEnded, &at); err != nil {
+		s.log.Warn("failed to mark orphan agent session ended",
+			"row_id", rowID, "err", err)
+	}
+}

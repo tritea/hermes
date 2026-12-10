@@ -47,6 +47,19 @@ type agentFrame struct {
 	Message      string          `json:"message,omitempty"`
 	UpdatedInput json.RawMessage `json:"updated_input,omitempty"`
 	Interrupt    bool            `json:"interrupt,omitempty"`
+	// 票 05b 的可续开查询字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
+	RequestID  string           `json:"request_id,omitempty"`
+	Folder     string           `json:"folder,omitempty"`
+	Resumables []agentResumable `json:"resumables,omitempty"`
+}
+
+// agentResumable 是 resumable.report 里一条本地 transcript 的黑盒视图。
+type agentResumable struct {
+	SessionID   string `json:"session_id"`
+	Folder      string `json:"folder,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+	CreatedAt   string `json:"created_at,omitempty"`
 }
 
 // agentIncomingMsg 是 messages.append 里单条消息的黑盒视图。

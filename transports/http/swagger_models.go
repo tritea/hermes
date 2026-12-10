@@ -582,3 +582,42 @@ type SessionMessagesResponse struct {
 type SendMessageRequestDoc struct {
 	Text string `json:"text" example:"帮我看一下构建日志" minLength:"1" maxLength:"9000"`
 }
+
+// AgentProxyDoc 是 GET /agent/proxies 的一行（票 05b）：一条有效的
+// purpose=agent 接入、当前在线状态、白名单与运行中会话数。
+type AgentProxyDoc struct {
+	AgentID         string   `json:"agent_id" example:"a1b2c3d4e5f6"`
+	Name            string   `json:"name" example:"远程代理"`
+	Online          bool     `json:"online"`
+	Folders         []string `json:"folders"`
+	RunningSessions int64    `json:"running_sessions"`
+}
+
+// AgentCreateRequestDoc 是 POST /agent/sessions 的请求体（票 05b）。
+type AgentCreateRequestDoc struct {
+	AgentID string `json:"agent_id" example:"a1b2c3d4e5f6"`
+	Folder  string `json:"folder" example:"C:/work/demo"`
+	Text    string `json:"text" example:"帮我看一下构建日志" maxLength:"9000"`
+}
+
+// AgentResumeRequestDoc 是 POST /agent/sessions/resume 的请求体（票 05b）。
+type AgentResumeRequestDoc struct {
+	AgentID   string `json:"agent_id" example:"a1b2c3d4e5f6"`
+	SessionID string `json:"session_id" example:"0f8fad5b-d9cb-469f-a165-70867728950e"`
+	Fork      bool   `json:"fork"`
+}
+
+// AgentSessionCreatedDoc 是新建/续开的回应：值实际是会话行 ID（前端按它
+// 跳转 /sessions/{id}），键名沿用前端契约（票 05b）。
+type AgentSessionCreatedDoc struct {
+	ClaudeSessionID string `json:"claude_session_id" example:"3f1c2a9e-7d4b-4e2a-9f00-1a2b3c4d5e6f"`
+}
+
+// ResumableSessionDoc 是可续开列表的一行（票 05b、ADR-0014）。
+type ResumableSessionDoc struct {
+	SessionID   string `json:"session_id" example:"0f8fad5b-d9cb-469f-a165-70867728950e"`
+	DisplayName string `json:"display_name"`
+	Summary     string `json:"summary"`
+	CreatedAt   string `json:"created_at"`
+	Interactive bool   `json:"interactive"`
+}

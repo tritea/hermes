@@ -217,7 +217,7 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 
 - 连接建立后 30 秒内首帧必须是 `{type:"auth", token:"hermes_…", proto:1}`；认证前收到的帧一律丢弃。校验失败、超时或用途不对：回 `{type:"auth_error"}` 后以 1008 关闭。成功回 `{type:"auth_ok", agent_id:"<token public_id>"}`。
 - 同一 IP 未认证并发连接上限 5，超出的连接在升级前被 429 拒绝。
-- 帧 JSON 封闭词汇（只增不改）：代理→服务器 `messages.append`、`session.state`、`whitelist.announce`、`permission.request`、`pong`/`ping`/`error`；服务器→代理 `session.start`/`session.resume`/`session.stop`/`message.send`、`permission.decision`、`ping` 与错误帧（票 01 打通通道，票 02 接入业务处理，票 03 接入权限转发）。
+- 帧 JSON 封闭词汇（只增不改）：代理→服务器 `messages.append`、`session.state`、`whitelist.announce`、`permission.request`、`resumable.report`、`pong`/`ping`/`error`；服务器→代理 `session.start`/`session.resume`/`session.stop`/`message.send`、`permission.decision`、`resumable.query`、`ping` 与错误帧（票 01 打通通道，票 02 接入业务处理，票 03 接入权限转发，票 05b 接入可续开查询）。
 - `session.state`（代理→服务器）：`{type, seq, session_row_id, claude_session_id, state}`，state 取封闭词汇 `spawning|running|idle|exited|error`。服务器映射到会话行：spawning/running→`running`、idle→`idle`、exited/error→`ended`（记 ended_at），claude 会话键一并刷新（分叉续开的新 ID 落到目标行）。行不存在回错误帧 `unknown_session`。代理连接下线时，该代理 Token 名下未结束的会话被标记 `ended`（web 显示离线，可 resume）；重连后代理重报实际状态纠正。
 - `whitelist.announce`（代理→服务器）：`{type, seq, folders:[...], claude_version}`，每次连接认证通过后上报；服务器只登记与展示（本地配置权威），断线即失效。`session.start`/`session.resume` 的白名单校验以当前连接的上报为准，未上报或目录不在其中按 409 `agent_offline` 拒绝。
 - `session.start`（服务器→代理）：`{type, seq, session_row_id, claude_session_id, cwd, text}`，claude_session_id 是服务器预分配的会话键（代理以 `--session-id` 下发）。`session.resume`：`{type, seq, session_row_id, claude_session_id, cwd, fork}`——原地续开（同 id）或分叉续开（`--fork-session`，新 ID 经 session.state 落回目标行，ADR-0014）。`message.send`：`{type, seq, claude_session_id, session_row_id, text}`。代理侧拒绝回错误帧（`folder_not_allowed`/`session_limit`/`unknown_session` 等），服务器只记日志。
@@ -228,6 +228,22 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 - `permission.decision`（服务器→代理，票 03）：`{type, session_row_id, claude_session_id, tool_use_id, decision, message?, updated_input?, interrupt?}`。决策映射：web 允许（含提问答案/计划同意）→ `decision:"allow"` 且 `updated_input` 原样回填请求里的 input（代理以此写 `control_response`）；拒绝 → `decision:"deny"` 带决策附言（超时未配置附言时回“审批超时”）；拒绝并停止 → deny 另带 `interrupt:true`（代理补发 interrupt 控制帧）。代理离线时决策帧进入按 Token 的补投队列，重连登记后送达——回执不能丢，丢了 claude 会挂死在 `can_use_tool` 上。
 - 未知帧类型回 `{type:"error", error:"unknown_frame", received:"<type>"}`，连接保持打开。校验失败回 `error:"invalid_frame"`。`ping`/`pong` 是保活语义：服务器可下发 `ping`，代理回 `pong`，服务器静默处理。
 - 消息增量拉取（登录用户）：`GET /sessions/{id}/messages?after=<seq>&limit=`，`{id}` 是会话行 ID，属主校验，按 `seq` 升序返回解密文本，回应 `{messages:[{id, seq, role, content_type, text, created_at}], has_more}`。`after` 是客户端已有的最大 `seq`（缺省 0），`limit` 缺省 50、上限 200；非属主 404。
+- `resumable.query`（服务器→代理，票 05b）：`{type, seq, request_id, folder}`；`resumable.report`（代理→服务器）：`{type, seq, request_id, folder, resumables:[{session_id, folder, display_name, summary, created_at}]}`。代理只扫描本地 `~/.claude/projects/<目录编码>/` 下的 `*.jsonl`，回报只读元数据（首条 user 文本摘要约 120 字、创建时间；可选 `sessions-index.json` 的展示名），**不上传 transcript 正文**；最多 50 条、按创建时间倒序。`request_id` 由服务器生成；迟到/未知报告只记日志丢弃（合法 seq 照常推进水位）。`interactive` 不在报告里——服务器按“是否存在 purpose=agent Token 名下的同键会话行”计算。
+
+### 7.2 远程会话入口（票 05b，spec 3.11）
+
+四个登录态端点（浏览器用 Access Token；代理侧仍用 WS 首帧 Token）。`agent_id` 一律是代理 Token 的 `public_id`（与 `auth_ok` 的 `agent_id` 一致）。
+
+| 方法与路径 | 请求 | 回应 |
+|---|---|---|
+| `GET /agent/proxies` | | `[{agent_id, name, online, folders, running_sessions}]`。只列未吊销未过期的 purpose=agent Token；`folders` 是代理当前连接上报的白名单（未上报为 `[]`），`running_sessions` 是该 Token 名下 `ended_at` 为空的会话数。无代理返回 `[]`；不依赖代理在线 |
+| `POST /agent/sessions` | `{agent_id, folder, text}` | 200 `{claude_session_id}`。校验归属（404）、文本（去空白后必填且 ≤9000 字符）、代理在线与目录白名单（409 `agent_offline`）。服务端预分配 UUID 会话键并落会话行，经代理通道下发 `session.start`；下发失败把新行标 `ended` 并回 409，不留孤儿行 |
+| `GET /agent/resumable` | `?agent_id=&folder=` | `[{session_id, display_name, summary, created_at, interactive}]`。校验归属（404）、在线与白名单（409 `agent_offline`），经 WS 下发 `resumable.query` 并等待 `resumable.report`；等待上限 10 秒，超时回 504 `agent_offline`（代理未响应）。`created_at` 可能为空串 |
+| `POST /agent/sessions/resume` | `{agent_id, session_id, fork}` | 200 `{claude_session_id}`。`fork=false` 原地续开代理托管会话（按属主 + 该代理 Token + `session_key` 找行，找不到 404；`state=running` 回 409 `conflict`）；`fork=true` 分叉续开终端交互会话（源行允许绑定 hooks Token，只要求属于当前用户；未被 Hermes 记录 404）——新建目标行后下发带 `fork` 的 `session.resume`。下发失败同样标目标行 `ended` 并回 409 |
+
+**回应键名是前端已提交的契约**：`claude_session_id` 的值实际是**会话行 ID**（分叉时是新行 ID），前端按它拼 `/sessions/{id}` 跳转；不要按字段名把它当成 claude 的 UUID 会话键。
+
+`interactive=true` 表示终端交互会话，续开必须分叉（ADR-0014）；`false` 表示代理托管会话，可原地 `--resume`（会话键不变）。
 
 ## 8. 会话与指令
 

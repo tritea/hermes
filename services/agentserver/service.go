@@ -29,6 +29,12 @@ type Config struct {
 	Sessions       AgentSessionReader
 	States         SessionStateWriter
 	Permissions    PermissionAwaiter
+	// 票 05b 的远程入口依赖：AgentTokens 是代理 Token 行的属主反查与面板
+	// 列表；SessionAdmin 是会话行的新建、按会话键反查与批量聚合查询。
+	AgentTokens  AgentTokenReader
+	SessionAdmin AgentSessionAdmin
+	// ResumableTimeout 是等待代理回报可续开列表的上限（0 用默认 10 秒）。
+	ResumableTimeout time.Duration
 }
 
 // Service 是代理通道域服务：连接注册表、同 IP 未认证会计与连接处理。
@@ -53,6 +59,14 @@ type Service struct {
 	// 挂死在 can_use_tool 上）。
 	pendingMu        sync.Mutex
 	pendingDecisions map[string][]Frame
+	// 票 05b：代理 Token 行与远程会话行的读写依赖（缺省时远程入口报 500）。
+	agentTokens  AgentTokenReader
+	sessionAdmin AgentSessionAdmin
+	// 可续开查询的等待表（票 05b）：request_id → 一次性投递通道。超时、
+	// HTTP 客户端断开与报告迟到三条路径都要清理，否则 map 泄漏。
+	resumableMu      sync.Mutex
+	pendingResumable map[string]chan []ResumableSession
+	resumableTimeout time.Duration
 	// announced 是各 Token 当前连接上报的白名单（票 02，announce.go）：
 	// 连接级生命周期，下线即清除。
 	annMu     sync.Mutex
@@ -72,6 +86,10 @@ func New(cfg Config) *Service {
 	if authTimeout <= 0 {
 		authTimeout = DefaultAuthTimeout
 	}
+	resumableTimeout := cfg.ResumableTimeout
+	if resumableTimeout <= 0 {
+		resumableTimeout = DefaultResumableTimeout
+	}
 	maxUnauth := cfg.MaxUnauthPerIP
 	// 下线回调：清除白名单登记 + 把该 Token 名下未结束的会话标记结束
 	// （“代理重启后 web 显示离线”，票 02 验收）。代理重连后会重新上报
@@ -88,8 +106,12 @@ func New(cfg Config) *Service {
 		sessions:         cfg.Sessions,
 		states:           cfg.States,
 		permissions:      cfg.Permissions,
+		agentTokens:      cfg.AgentTokens,
+		sessionAdmin:     cfg.SessionAdmin,
+		resumableTimeout: resumableTimeout,
 		registry:         newRegistry(),
 		pendingDecisions: map[string][]Frame{},
+		pendingResumable: map[string]chan []ResumableSession{},
 		announced:        map[string]AnnouncedWhitelist{},
 		unauth:           map[string]int{},
 	}

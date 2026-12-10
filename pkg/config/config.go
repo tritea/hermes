@@ -111,6 +111,8 @@ type AgentConfig struct {
 	AuthTimeout time.Duration `mapstructure:"auth_timeout"`
 	// MaxUnauthPerIP 是同一 IP 未认证连接的并发上限（ADR-0013：5）。
 	MaxUnauthPerIP int `mapstructure:"max_unauth_per_ip"`
+	// ResumableTimeout 是 HTTP 等待代理回报可续开列表的上限（票 05b：10 秒）。
+	ResumableTimeout time.Duration `mapstructure:"resumable_timeout"`
 }
 
 // WebPushConfig 是浏览器推送的 VAPID 凭据，可选。

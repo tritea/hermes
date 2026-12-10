@@ -27,6 +27,9 @@ type SessionConfig struct {
 	Upstream    Upstream // 帧下发
 	Clock       clock.Clock
 	Log         *slog.Logger
+	// ProjectsRoot 是 ~/.claude/projects 的根（票 05b 的 transcript 扫描）：
+	// 空值时用当前用户的 HOME；测试注入 t.TempDir，绝不读写真实 HOME。
+	ProjectsRoot string
 }
 
 // sessionState 是代理侧会话状态（agentserver 的封闭词汇）。
@@ -68,6 +71,8 @@ type SessionManager struct {
 	// msgSeqCounter 是上传消息的批内序号（会话间共享递增即可：序号只是
 	// 诊断与重发定位用，服务端 seq 由服务端分配）。
 	msgSeqCounter int64
+	// projectsRoot 是票 05b transcript 扫描的根（构造时解析一次）。
+	projectsRoot string
 }
 
 // NewSessionManager 构造会话管理器；MaxSessions 非正数回默认 3。
@@ -75,9 +80,13 @@ func NewSessionManager(cfg SessionConfig) *SessionManager {
 	if cfg.MaxSessions <= 0 {
 		cfg.MaxSessions = 3
 	}
+	if cfg.ProjectsRoot == "" {
+		cfg.ProjectsRoot = defaultClaudeProjectsRoot()
+	}
 	return &SessionManager{
-		sessions: map[string]*managedSession{},
-		cfg:      cfg,
+		sessions:     map[string]*managedSession{},
+		cfg:          cfg,
+		projectsRoot: cfg.ProjectsRoot,
 	}
 }
 
@@ -115,6 +124,9 @@ func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 		m.SendFrame(agentserver.Frame{Type: agentserver.FramePong})
 	case agentserver.FramePermissionDecision:
 		m.handlePermissionDecision(frame)
+	case agentserver.FrameResumableQuery:
+		// 票 05b：扫描本地 transcripts 并回报；扫描在独立 goroutine 里跑。
+		m.handleResumableQuery(frame)
 	default:
 		m.sessionError(frame, "unknown_frame")
 	}

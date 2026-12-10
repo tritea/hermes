@@ -92,6 +92,41 @@ func (s *Store) CountValidAPITokensByUser(ctx context.Context, userID string, at
 	return count, nil
 }
 
+// GetAgentTokenByPublicID 取属主一条有效的 purpose=agent Token（票 05b）：
+// public_id 是代理面板的 agent_id（与 auth_ok 一致）。不存在、不属于该
+// 属主、用途不是 agent、已吊销或已过期都返回 model.ErrNotFound——远程入口
+// 按 404 隐藏资源存在性（ADR-0006）。
+func (s *Store) GetAgentTokenByPublicID(ctx context.Context, userID, publicID string, at time.Time) (*model.APIToken, error) {
+	var tok model.APIToken
+	err := dbtx.From(ctx, s.db).
+		Where("user_id = ? AND public_id = ? AND purpose = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+			userID, publicID, model.APITokenPurposeAgent, at).
+		First(&tok).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("agent token %s 不存在: %w", publicID, model.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get agent token by public id: %w", err)
+	}
+	return &tok, nil
+}
+
+// ListValidAgentTokensByUser 列出属主在 at 时刻有效的 purpose=agent Token
+// （票 05b 代理面板的数据源）：已吊销/已过期的不返回（面板只展示可用的
+// 代理接入）。新建的在前，与 Token 列表同一排序。
+func (s *Store) ListValidAgentTokensByUser(ctx context.Context, userID string, at time.Time) ([]model.APIToken, error) {
+	var toks []model.APIToken
+	err := dbtx.From(ctx, s.db).
+		Where("user_id = ? AND purpose = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+			userID, model.APITokenPurposeAgent, at).
+		Order("created_at DESC, id DESC").
+		Find(&toks).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list valid agent tokens: %w", err)
+	}
+	return toks, nil
+}
+
 // UpdateAPITokenPolicy 更新属主一条 Token 的值守策略，返回更新后的完整行。
 // 只动属主的记录；行不存在或不属于该用户时返回 model.ErrNotFound。
 // 字段按 patch 的非 nil 项落库，event_policy 由调用方编码成 JSON 文本。

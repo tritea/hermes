@@ -86,6 +86,8 @@ func newTestManager(t *testing.T, mutate func(*SessionConfig)) (*SessionManager,
 		Upstream:    up,
 		Clock:       systemClock{},
 		Log:         testLogger(t),
+		// 票 05b：transcript 扫描根固定到临时目录，绝不读写真实 HOME。
+		ProjectsRoot: t.TempDir(),
 	}
 	if mutate != nil {
 		mutate(&cfg)

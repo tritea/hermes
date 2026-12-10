@@ -330,6 +330,11 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Log:            deps.Log,
 		AuthTimeout:    cfg.Agent.AuthTimeout,
 		MaxUnauthPerIP: cfg.Agent.MaxUnauthPerIP,
+		// 票 05b：代理面板/新建/续开的 Token 行与远程会话行依赖；可续开
+		// 查询的等待上限来自配置（默认 10 秒）。
+		AgentTokens:      tokens,
+		SessionAdmin:     sessionStore,
+		ResumableTimeout: cfg.Agent.ResumableTimeout,
 	})
 	// 首次初始化（票 01）：管理员不存在时提供一次性初始化码、状态查询
 	// 与提交接口。用户创建复用 account，登录发行复用 auth。
