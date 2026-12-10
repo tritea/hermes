@@ -337,6 +337,30 @@ export default {
     outcomeShed: '超出挂起上限',
     outcomeFailed: '载荷无法处理',
     outcomeReceived: '处理中',
+    // “远程”来源标记（remote-agent 票 05，spec 3.11）：source=agent 的行。
+    remoteSource: '远程',
+  },
+  // 代理面板（remote-agent 票 05，spec 3.11）：在线代理、新建远程会话与
+  // 可续开列表（分叉续开语义见 ADR-0014）。
+  agentPanel: {
+    title: '远程代理',
+    newSession: '新建远程会话',
+    agentLabel: '代理',
+    folderLabel: '目录',
+    firstMessage: '首条消息',
+    firstMessagePlaceholder: '告诉代理要做什么，发送即开出会话的第一轮',
+    create: '创建',
+    createFailed: '创建失败',
+    online: '在线',
+    offline: '离线',
+    runningSessions: '{n} 个运行中',
+    noOnlineAgent: '没有在线代理，等代理上线后再新建',
+    resumable: '可续开',
+    resume: '继续',
+    resumableEmpty: '没有可续开的会话',
+    // 分叉标记：本地交互会话续开一律 --fork-session（ADR-0014）。
+    forkMark: '将分叉',
+    resumeFailed: '续开失败',
   },
   settings: {
     title: '设置',

@@ -3,6 +3,8 @@
 // 每行分得清、看得出哪里在等——展示名、短标识、子代理标记、状态徽标
 // （读视图校正后的 state）、“N 条待处理”徽标（大于 0 才显示）与相对时间
 // （悬停标题保留绝对时间，超过 24 小时回退绝对时间）；ended 行置灰。
+// 页首挂代理面板（remote-agent 票 05，spec 3.11）：新建远程会话与可续开
+// 列表的入口；agent 来源的行带“远程”标记。
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
@@ -10,6 +12,7 @@ import { ApiError } from '@/api/client'
 import { listClaudeSessions } from '@/api/endpoints'
 import type { SessionSummary } from '@/api/schema'
 import { formatDate, formatRelative } from '@/utils/format'
+import AgentPanel from '@/components/AgentPanel.vue'
 import AppHeader from '@/components/AppHeader.vue'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -70,6 +73,9 @@ function relativeLabel(iso: string): string {
 <template>
   <div class="sessions-page">
     <AppHeader :title="t('sessions.title')" />
+    <!-- 代理面板（票 05）：自带降级（接口不可用/无代理时整块隐藏），不
+         参与下面的 loading/error 状态机——面板拉不到不该拖垮会话列表。 -->
+    <AgentPanel />
     <van-skeleton v-if="state === 'loading'" class="sessions-page__skeleton" title :row="2" :loading="true" />
     <van-skeleton v-if="state === 'loading'" class="sessions-page__skeleton" title :row="2" :loading="true" />
     <van-empty v-else-if="state === 'error'" :description="t('common.loadFailed')">
@@ -91,6 +97,9 @@ function relativeLabel(iso: string): string {
             <span class="sessions-page__name">{{ sessionName(session) }}</span>
             <span v-if="session.short_key !== ''" class="sessions-page__key tabular">{{ session.short_key }}</span>
             <span v-if="session.sub_agent" class="sessions-page__sub" data-testid="sessions-subagent">{{ t('inbox.subAgent') }}</span>
+            <!-- 远程来源标记（remote-agent 票 05）：source=agent 才渲染；
+                 旧服务端缺 source 解析为 hook，不出现。 -->
+            <span v-if="session.source === 'agent'" class="sessions-page__remote" data-testid="sessions-remote">{{ t('sessions.remoteSource') }}</span>
             <span class="sessions-page__state" :class="`sessions-page__state--${session.state ?? 'idle'}`" data-testid="sessions-state">{{ stateLabel(session) }}</span>
             <span
               v-if="(session.pending_requests ?? 0) > 0"
@@ -179,6 +188,18 @@ function relativeLabel(iso: string): string {
     font-size: var(--fs-11);
     color: var(--warning);
     background: var(--warning-tint);
+    border-radius: 4px;
+    padding: 0 5px;
+    line-height: 18px;
+  }
+
+  // “远程”来源标记（remote-agent 票 05）：agent 托管的会话行与本地
+  // hook 上报区分开，用强调色系与子代理标记区分开。
+  &__remote {
+    flex-shrink: 0;
+    font-size: var(--fs-11);
+    color: var(--accent-strong);
+    background: var(--accent-tint);
     border-radius: 4px;
     padding: 0 5px;
     line-height: 18px;

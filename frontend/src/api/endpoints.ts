@@ -7,6 +7,8 @@ import {
   adminStatsSchema,
   adminUserSchema,
   adminUsersListSchema,
+  agentProxySchema,
+  agentSessionCreatedSchema,
   auditListSchema,
   decisionResultSchema,
   hookConfigSchema,
@@ -18,6 +20,7 @@ import {
   requestsListSchema,
   requestDetailSchema,
   requestStatsSchema,
+  resumableSessionSchema,
   sessionDetailSchema,
   sessionEventsListSchema,
   sessionsListSchema,
@@ -34,6 +37,8 @@ import type {
   AdminSettings,
   AdminStats,
   AdminUser,
+  AgentProxy,
+  AgentSessionCreated,
   AuditItem,
   DecisionResult,
   HookConfig,
@@ -44,6 +49,7 @@ import type {
   RequestDetail,
   RequestStats,
   RequestSummary,
+  ResumableSession,
   SessionDetail,
   SessionEvent,
   SessionSummary,
@@ -384,6 +390,65 @@ export function sendSessionMessage(sessionID: string, text: string): Promise<voi
     body: { text },
     schema: voidSchema,
   }).then(() => undefined)
+}
+
+// —— 远程代理面板（remote-agent 票 05，spec 3.11）——
+// 后端端点由后续票实现（路径/形状以此处注释为准）：代理面板与新建远程
+// 会话的四个接口都挂在 /agent 前缀下，与代理 WS 通道（ADR-0013）同一
+// 鉴权域（登录态访问；代理侧才用 API token）。
+
+// AgentCreateInput 是新建远程会话的请求体：在线代理、其白名单内的目录
+// 与首条消息（消息必填——发送即开出会话的第一轮）。
+export interface AgentCreateInput {
+  agent_id: string
+  folder: string
+  text: string
+}
+
+// listAgentProxies 拉代理面板数据（在线状态、白名单、运行中会话数）。
+// 404 表示服务端没有代理通道（旧版本）：返回 null 而不是抛错，调用方
+// 据此整块隐藏面板（票 13 推送开关的降级模式）；其余错误照常抛 ApiError。
+export function listAgentProxies(): Promise<AgentProxy[] | null> {
+  return request({ method: 'GET', path: '/agent/proxies', schema: z.array(agentProxySchema) })
+    .then((r) => r.data)
+    .catch((err: unknown) => {
+      if (err instanceof ApiError && err.status === 404) return null
+      throw err
+    })
+}
+
+// createAgentSession 新建远程会话：服务端经代理通道下发 session.start
+// （cwd∈白名单由代理校验）。回应只带 claude_session_id，前端跳该会话的
+// “对话”页签。409 agent_offline（代理离线）/白名单不符等错误由调用方
+// toast 展示服务端消息。
+export function createAgentSession(input: AgentCreateInput): Promise<AgentSessionCreated> {
+  return request({ method: 'POST', path: '/agent/sessions', body: input, schema: agentSessionCreatedSchema }).then(
+    (r) => r.data,
+  )
+}
+
+// listResumableSessions 拉某代理某白名单目录下的可续开会话（ADR-0014：
+// 代理扫描本地 transcripts，白名单外不扫）。interactive=true 的条目续开
+// 时必须分叉。
+export function listResumableSessions(agentId: string, folder: string): Promise<ResumableSession[]> {
+  const params = new URLSearchParams({ agent_id: agentId, folder })
+  return request({
+    method: 'GET',
+    path: `/agent/resumable?${params.toString()}`,
+    schema: z.array(resumableSessionSchema),
+  }).then((r) => r.data)
+}
+
+// resumeAgentSession 续开一个可续开会话：fork=true 时服务端下发
+// session.resume 带 --fork-session（交互会话），false 原地 --resume（代理
+// 托管会话）。回应带实际会话行 ID（分叉后是新 ID），前端按它跳转。
+export function resumeAgentSession(agentId: string, sessionId: string, fork: boolean): Promise<AgentSessionCreated> {
+  return request({
+    method: 'POST',
+    path: '/agent/sessions/resume',
+    body: { agent_id: agentId, session_id: sessionId, fork },
+    schema: agentSessionCreatedSchema,
+  }).then((r) => r.data)
 }
 
 // —— 提醒（api.md 第 7 节，票 13 落地） ——

@@ -393,6 +393,39 @@ export const messagesPageSchema = z.object({
   has_more: z.boolean(),
 })
 
+// —— 远程代理面板（remote-agent 票 05，spec 3.11）——
+// 后端端点由后续票实现（契约见 endpoints.ts 注释）；字段缺省容错沿用
+// “default 内层 + optional 外层”模式：旧服务端缺键解析成缺省值，存量
+// 手写 fixture 才能省略这些键。
+
+// 代理行（GET /agent/proxies）：一条 purpose=agent 的接入 + 代理连接
+// 上报的白名单与运行状态。name 是代理展示名（token public_id）。
+export const agentProxySchema = z.object({
+  agent_id: z.string(),
+  name: z.string().default('').optional(),
+  online: z.boolean().default(false).optional(),
+  folders: z.array(z.string()).default([]).optional(),
+  running_sessions: z.number().default(0).optional(),
+})
+
+// 可续开条目（GET /agent/resumable）：代理对白名单目录下本地 transcripts
+// 的扫描结果（ADR-0014）。interactive=true 表示本地交互会话——续开将
+// --fork-session 分叉出新会话 ID，列表里与原会话并存。
+export const resumableSessionSchema = z.object({
+  session_id: z.string(),
+  display_name: z.string().default('').optional(),
+  summary: z.string().default('').optional(),
+  created_at: z.string().default('').optional(),
+  interactive: z.boolean().default(false).optional(),
+})
+
+// 新建/续开的回应（POST /agent/sessions、POST /agent/sessions/resume）：
+// 只带会话行 ID；代理创建的会话原地续开时与请求的 session_id 相同，
+// 分叉续开时是新会话 ID，前端一律以回应为准做跳转。
+export const agentSessionCreatedSchema = z.object({
+  claude_session_id: z.string(),
+})
+
 // —— 管理员（api.md 第 11 节，票 14） ——
 
 export const adminUserSchema = z.object({
@@ -516,6 +549,9 @@ export type SessionDetail = z.infer<typeof sessionDetailSchema>
 export type SessionEvent = z.infer<typeof sessionEventSchema>
 export type AgentMessage = z.infer<typeof agentMessageSchema>
 export type MessagesPage = z.infer<typeof messagesPageSchema>
+export type AgentProxy = z.infer<typeof agentProxySchema>
+export type ResumableSession = z.infer<typeof resumableSessionSchema>
+export type AgentSessionCreated = z.infer<typeof agentSessionCreatedSchema>
 export type AdminUser = z.infer<typeof adminUserSchema>
 export type AdminSettings = z.infer<typeof adminSettingsSchema>
 export type AdminStats = z.infer<typeof adminStatsSchema>

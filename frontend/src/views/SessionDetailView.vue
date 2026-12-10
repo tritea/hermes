@@ -143,6 +143,12 @@ async function refresh(): Promise<void> {
     ])
     session.value = detail
     instructions.value = queue
+    // ?tab=chat 只对远程会话生效：页签随 source 渲染，hook 会话没有
+    // “对话”页签，查询参数无效时留在收件箱。
+    if (route.query.tab === 'chat' && detail.source === 'agent') {
+      activeTab.value = 'chat'
+      chatOpened.value = true
+    }
   } catch (err) {
     loadFailed.value = true
     if (err instanceof ApiError && err.status === 404) {
@@ -161,6 +167,10 @@ const chatRunning = computed(() => session.value?.state === 'running')
 // chatOpened 首次进入对话页签才挂载面板（契约“打开页签拉”）：详情页
 // 打开时不为还没看过的消息流打接口；挂载后常驻，事件增量在后台继续跟进。
 const chatOpened = ref(false)
+// 初始页签（remote-agent 票 05）：新建/续开远程会话后跳转带 ?tab=chat，
+// 详情页按查询参数落在对话页签；参数缺失或会话非远程（页签不存在）时
+// 保持默认收件箱。
+const activeTab = ref('inbox')
 
 // switchTab 每次进入时间线 tab 都重新拉取：挂起中的 Stop 在入口记录落库
 // 后才会出现，回来切 tab 时不能拿旧列表。
@@ -285,7 +295,7 @@ function goBack(): void {
           </aside>
 
           <div class="session-detail__main">
-            <van-tabs class="session-detail__tabs" @change="switchTab">
+            <van-tabs v-model:active="activeTab" class="session-detail__tabs" @change="switchTab">
             <!-- 收件箱（票 05）：默认页签，本会话的待处理与提醒都在这里 -->
             <van-tab :title="t('sessions.inboxTab')" name="inbox">
               <!-- 注意：prop 名带大写 I，绑定必须写 :sessionID（:session-id

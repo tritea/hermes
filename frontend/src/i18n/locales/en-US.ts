@@ -337,6 +337,30 @@ export default {
     outcomeShed: 'Hold limit exceeded',
     outcomeFailed: 'Payload could not be processed',
     outcomeReceived: 'In progress',
+    // Remote source mark (remote-agent ticket 05, spec 3.11): rows with source=agent.
+    remoteSource: 'Remote',
+  },
+  // Agent panel (remote-agent ticket 05, spec 3.11): online agents, new remote
+  // sessions and the resumable list (fork-resume semantics in ADR-0014).
+  agentPanel: {
+    title: 'Remote agents',
+    newSession: 'New remote session',
+    agentLabel: 'Agent',
+    folderLabel: 'Folder',
+    firstMessage: 'First message',
+    firstMessagePlaceholder: 'Tell the agent what to do; sending starts the first turn',
+    create: 'Create',
+    createFailed: 'Failed to create',
+    online: 'Online',
+    offline: 'Offline',
+    runningSessions: '{n} running',
+    noOnlineAgent: 'No agent online. New sessions wait until one is.',
+    resumable: 'Resumable',
+    resume: 'Resume',
+    resumableEmpty: 'No sessions to resume',
+    // Fork mark: interactive sessions always resume with --fork-session (ADR-0014).
+    forkMark: 'Will fork',
+    resumeFailed: 'Failed to resume',
   },
   settings: {
     title: 'Settings',
