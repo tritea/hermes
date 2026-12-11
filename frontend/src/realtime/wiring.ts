@@ -26,7 +26,21 @@ export function dispatchEvent(ev: StreamEvent): void {
 // 掉线后完成续期时自动重启循环。
 export function startRealtime(): void {
   if (handle !== null) return
-  handle = startLongPoll({ getToken: getAccessToken, dispatch: dispatchEvent })
+  const loop = startLongPoll({ getToken: getAccessToken, dispatch: dispatchEvent })
+  handle = loop
+  // 循环自行退出（longPoll 对 401/403 直接停止，交给认证层续期后经
+  // auth.recovered 走这里的重启路径）时清掉句柄。不清的话 handle 恒非
+  // 空：recovered 回调与后续 startRealtime 都被幂等守卫挡住，循环直到
+  // 重新登录前再也不会被拉起（realtime 永久静默）。等值检查保证旧循环
+  // 迟到的退出不会动 stopRealtime 之后新起的循环；stop() 主动停止的路
+  // 径由 stopRealtime 自己置 null。
+  void loop.done
+    .finally(() => {
+      if (handle === loop) handle = null
+    })
+    .catch(() => {
+      // 循环异常退出同样清理句柄；退出原因不影响重启路径。
+    })
   if (offRecovered === null) {
     offRecovered = onAuthRecovered(() => {
       if (handle !== null) return // 循环还在跑，无需重启
