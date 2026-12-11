@@ -44,6 +44,15 @@ body {
   }
 }
 
+// 对话工作台（票 08）：≥900px 的双栏工作台需要整幅宽度（比侧栏断点早
+// 一档），同认证页一样跳出 768px 内容壳；窄屏仍是单栏两态，壳宽不变。
+// 侧栏让位（≥1024）沿用上面的 padding-left，工作台在主区里自适应。
+@media (min-width: 900px) {
+  .app-shell:has(> .chat-workspace) {
+    max-width: none;
+  }
+}
+
 .van-tabbar {
   max-width: 768px;
   left: 50%;

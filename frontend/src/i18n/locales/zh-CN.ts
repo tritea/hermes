@@ -342,6 +342,12 @@ export default {
     // “远程”来源标记（remote-agent 票 05，spec 3.11）：source=agent 的行。
     remoteSource: '远程',
   },
+  // 对话工作台（remote-agent 票 08）：/chat/:id 的独立对话视图 + 左侧列表。
+  // “新建远程会话”入口复用 agentPanel.newSession，不另设键。
+  chatWorkspace: {
+    pickHint: '在左侧选择一个会话，或新建远程会话',
+    nonRemote: '这个会话不是远程会话，没有对话',
+  },
   // 代理面板（remote-agent 票 05，spec 3.11）：在线代理、新建远程会话与
   // 可续开列表（分叉续开语义见 ADR-0014）。
   agentPanel: {

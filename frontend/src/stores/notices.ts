@@ -99,7 +99,7 @@ export const useNoticesStore = defineStore('notices', {
         sessionId: notice.session_id ?? '',
         session: notice.session ?? null,
         holdEndedAt: notice.hold_ended_at ?? null,
-        seq: ev.seq,
+        seq: ev.seq ?? 0,
       }
       this.items = [entry, ...this.items.filter((it) => it.id !== ev.ref_id)].slice(0, noticeCap)
       syncAppBadge(this.items)

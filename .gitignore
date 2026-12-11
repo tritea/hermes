@@ -25,3 +25,6 @@ etc/config.yaml
 /serve.pid
 /target-view.json
 *.stackdump
+
+# 本地联调目录（临时配置与数据库，含密钥，绝不入库）
+/test-dir/

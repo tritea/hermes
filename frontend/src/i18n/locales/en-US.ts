@@ -342,6 +342,12 @@ export default {
     // Remote source mark (remote-agent ticket 05, spec 3.11): rows with source=agent.
     remoteSource: 'Remote',
   },
+  // Chat workspace (remote-agent ticket 08): the standalone chat view at /chat/:id with
+  // the session list on the side. The "new remote session" entry reuses agentPanel.newSession.
+  chatWorkspace: {
+    pickHint: 'Pick a session on the left, or start a new remote session',
+    nonRemote: 'This is not a remote session, so there is no chat here',
+  },
   // Agent panel (remote-agent ticket 05, spec 3.11): online agents, new remote
   // sessions and the resumable list (fork-resume semantics in ADR-0014).
   agentPanel: {

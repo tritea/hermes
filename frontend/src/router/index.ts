@@ -20,6 +20,10 @@ export const routes: RouteRecordRaw[] = [
   { path: '/notices/:id', name: 'notice-detail', component: () => import('@/views/NoticeDetailView.vue') },
   { path: '/sessions', name: 'sessions', component: () => import('@/views/SessionsView.vue') },
   { path: '/sessions/:id', name: 'session-detail', component: () => import('@/views/SessionDetailView.vue') },
+  // 对话工作台（remote-agent 票 08）：独立对话视图 + 左侧列表可切换；
+  // /sessions/:id?tab=chat 深链由详情页重定向到这里（会话非远程时留在
+  // 详情页收件箱）。id 可省略：窄屏从对话态返回列表态就是 /chat。
+  { path: '/chat/:id?', name: 'chat-workspace', component: () => import('@/views/ChatWorkspaceView.vue') },
   { path: '/tokens', name: 'tokens', component: () => import('@/views/TokensView.vue') },
   { path: '/tokens/new', name: 'token-new', component: () => import('@/views/TokenNewView.vue') },
   { path: '/tokens/:id/done', name: 'token-done', component: () => import('@/views/TokenDoneView.vue') },

@@ -103,8 +103,9 @@ function onFolderChange(folder: string): void {
 }
 
 // create 开新会话：服务端经代理通道下发 session.start（cwd∈白名单由代理
-// 校验）；成功即跳新会话的“对话”页签，失败 toast 服务端消息（409 代理
-// 离线 / 白名单不符等契约错误都带可读 message）。
+// 校验）；成功即跳新会话的对话工作台（票 08 的 /chat/:id，独立视图 + 左
+// 侧列表可切换），失败 toast 服务端消息（409 代理离线 / 白名单不符等契
+// 约错误都带可读 message）。
 async function create(): Promise<void> {
   if (!canCreate.value || creating.value) return
   creating.value = true
@@ -114,7 +115,7 @@ async function create(): Promise<void> {
       folder: selectedFolder.value,
       text: messageText.value.trim(),
     })
-    router.push(`/sessions/${resumeTargetId(created.claude_session_id, '')}?tab=chat`)
+    router.push(`/chat/${resumeTargetId(created.claude_session_id, '')}`)
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('agentPanel.createFailed'))
   } finally {
@@ -123,13 +124,13 @@ async function create(): Promise<void> {
 }
 
 // resume 续开：fork 按 interactive 判定（ADR-0014），跳返回会话（分叉后
-// 是新 ID）的“对话”页签；进行中的一次续开锁住其它按钮，避免重复下发。
+// 是新 ID）的对话工作台；进行中的一次续开锁住其它按钮，避免重复下发。
 async function resume(item: ResumableSession): Promise<void> {
   if (resumingId.value !== '') return
   resumingId.value = item.session_id
   try {
     const created = await resumeAgentSession(selectedAgentId.value, item.session_id, isForkResume(item))
-    router.push(`/sessions/${resumeTargetId(created.claude_session_id, item.session_id)}?tab=chat`)
+    router.push(`/chat/${resumeTargetId(created.claude_session_id, item.session_id)}`)
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('agentPanel.resumeFailed'))
   } finally {

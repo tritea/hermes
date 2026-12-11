@@ -46,10 +46,11 @@ const listNotices = vi.mocked(endpoints.listNotices)
 const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
 
 // vue-router 的 useRoute/useRouter：详情页从路由取会话 ID（面板级用例不
-// 走路由，但组件树里的 AppHeader 等需要 router mock 兜底）。
+// 走路由，但组件树里的 AppHeader 等需要 router mock 兜底）；票 08 起详情
+// 页对 ?tab=chat 深链会 replace 到工作台，mock 里补上 replace 兜底。
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { id: 'sess-1' } }),
-  useRouter: () => ({ push: pushMock }),
+  useRoute: () => ({ params: { id: 'sess-1' }, query: {} }),
+  useRouter: () => ({ push: pushMock, replace: vi.fn() }),
 }))
 
 async function flush(times = 4): Promise<void> {
@@ -419,6 +420,140 @@ describe('SessionDetailView 的对话页签（票 04）', () => {
 
     expect(chatTab(wrapper).find('[data-testid="chat-ended"]').text()).toBe('会话已结束')
     expect(chatTab(wrapper).find('[data-testid="chat-send"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+// deltaEvent 造一条 agent.delta 流式片段（票 08 契约：text 是增量片段，
+// 事件不落库；终稿仍走 agent.message 回拉，气泡只是过渡形态）。
+// delta 条目不带 seq（票 07 契约：bus-only 透传，游标不推进），面板按
+// delta 专列计数消费。
+function deltaEvent(claudeSessionID: string, streamID: string, blockIndex: number, text: string): StreamEvent {
+  return {
+    type: StreamEventType.AgentDelta,
+    ref_id: claudeSessionID,
+    payload: { claude_session_id: claudeSessionID, stream_id: streamID, block_index: blockIndex, text },
+    created_at: '2026-01-02T00:10:00Z',
+  }
+}
+
+describe('流式气泡（票 08，agent.delta 契约）', () => {
+  it('agent.delta 增量按 stream_id+block_index 累积成一条流式气泡，暂替空态', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanel()
+    await flush()
+    expect(wrapper.find('[data-testid="chat-empty"]').exists()).toBe(true)
+
+    dispatchEvent(deltaEvent('sess-1', 's1', 0, '你好'))
+    dispatchEvent(deltaEvent('sess-1', 's1', 0, '，世界'))
+    await flush()
+
+    const bubbles = wrapper.findAll('[data-testid="chat-streaming"]')
+    expect(bubbles).toHaveLength(1)
+    expect(bubbles[0]!.text()).toContain('你好，世界')
+    // 流式气泡是 assistant 侧的临时气泡（左对齐 + 打字光标视觉）。
+    expect(bubbles[0]!.classes()).toContain('session-chat__row--assistant')
+    expect(bubbles[0]!.attributes('data-stream-key')).toBe('s1:0')
+    // 首条回答正在到达：空态让位给流式气泡。
+    expect(wrapper.find('[data-testid="chat-empty"]').exists()).toBe(false)
+  })
+
+  it('不同 block_index 各成一条气泡；stream_id 缺省归入 noid 桶', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanel()
+    await flush()
+
+    dispatchEvent(deltaEvent('sess-1', 's1', 0, 'A'))
+    dispatchEvent(deltaEvent('sess-1', 's1', 1, 'B'))
+    dispatchEvent({
+      seq: 3,
+      type: StreamEventType.AgentDelta,
+      ref_id: 'sess-1',
+      payload: { claude_session_id: 'sess-1', block_index: 0, text: 'C' },
+      created_at: '2026-01-02T00:10:00Z',
+    })
+    await flush()
+
+    const bubbles = wrapper.findAll('[data-testid="chat-streaming"]')
+    expect(bubbles).toHaveLength(3)
+    expect(bubbles[0]!.attributes('data-stream-key')).toBe('s1:0')
+    expect(bubbles[1]!.attributes('data-stream-key')).toBe('s1:1')
+    expect(bubbles[2]!.attributes('data-stream-key')).toBe('noid:0')
+    expect(bubbles[2]!.text()).toContain('C')
+  })
+
+  it('载荷缺键/类型不对/其它会话的 delta 一律忽略', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanel()
+    await flush()
+
+    const bad: StreamEvent[] = [
+      { type: StreamEventType.AgentDelta, ref_id: 'sess-1', payload: 'not-an-object', created_at: '2026-01-02T00:10:00Z' },
+      { type: StreamEventType.AgentDelta, ref_id: 'sess-1', payload: { claude_session_id: 'sess-1', block_index: 0 }, created_at: '2026-01-02T00:10:00Z' },
+      { type: StreamEventType.AgentDelta, ref_id: 'sess-1', payload: { claude_session_id: 'sess-1', block_index: 0, text: 42 }, created_at: '2026-01-02T00:10:00Z' },
+      { type: StreamEventType.AgentDelta, ref_id: 'sess-1', payload: { claude_session_id: 'sess-1', text: 'x' }, created_at: '2026-01-02T00:10:00Z' },
+      { type: StreamEventType.AgentDelta, ref_id: 'sess-1', payload: { claude_session_id: 'sess-1', block_index: '0', text: 'x' }, created_at: '2026-01-02T00:10:00Z' },
+      { type: StreamEventType.AgentDelta, ref_id: 'sess-1', payload: { claude_session_id: 'other-sess', block_index: 0, text: 'x' }, created_at: '2026-01-02T00:10:00Z' },
+    ]
+    for (const ev of bad) dispatchEvent(ev)
+    await flush()
+
+    expect(wrapper.findAll('[data-testid="chat-streaming"]')).toHaveLength(0)
+  })
+
+  it('agent.message 回拉完成后清空流式气泡，终稿以持久化消息为准', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanel()
+    await flush()
+
+    dispatchEvent(deltaEvent('sess-1', 's1', 0, '部分回答'))
+    await flush()
+    expect(wrapper.findAll('[data-testid="chat-streaming"]')).toHaveLength(1)
+
+    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(1, { role: 'assistant', text: '完整回答' })]))
+    dispatchEvent(agentMessageEvent('sess-1', 1, 2))
+    await flush()
+
+    expect(wrapper.findAll('[data-testid="chat-streaming"]')).toHaveLength(0)
+    const rows = wrapper.findAll('[data-testid="chat-message"]')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.text()).toContain('完整回答')
+  })
+
+  it('增量拉取失败时流式气泡保留，不进入首拉错误态', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanel()
+    await flush()
+
+    dispatchEvent(deltaEvent('sess-1', 's1', 0, '还没落库的流'))
+    await flush()
+    listSessionMessages.mockRejectedValueOnce(new Error('boom'))
+    dispatchEvent(agentMessageEvent('sess-1', 5, 2))
+    await flush()
+
+    expect(wrapper.findAll('[data-testid="chat-streaming"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="chat-load-error"]').exists()).toBe(false)
+  })
+
+  it('流式期间输入框与发送仍可用（steering 语义不变），发送不清流式气泡', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanel()
+    await flush()
+
+    dispatchEvent(deltaEvent('sess-1', 's1', 0, '正在回答'))
+    await flush()
+
+    const textarea = wrapper.find('[data-testid="chat-input"] textarea')
+    await textarea.setValue('换个方向')
+    await wrapper.find('[data-testid="chat-send"]').trigger('click')
+    await flush()
+
+    expect(sendSessionMessage).toHaveBeenCalledWith('sess-1', '换个方向')
+    expect((wrapper.find('[data-testid="chat-input"] textarea').element as HTMLTextAreaElement).value).toBe('')
+    expect(wrapper.findAll('[data-testid="chat-streaming"]')).toHaveLength(1)
+  })
+
+  it('schema：StreamEventType.AgentDelta 就是 agent.delta', () => {
+    expect(StreamEventType.AgentDelta).toBe('agent.delta')
   })
 })
 

@@ -9,7 +9,9 @@
 //
 // 实时监听与 SessionDetailView 的时间线同一模式（watch realtime store 的
 // lastSeq，按事件序号去重），不新增 store：消息是会话维度的分页状态，不
-// 是收件箱那样的全局投影。
+// 是收件箱那样的全局投影。流式增量（remote-agent 票 08，agent.delta）在
+// 同一条监听里累积成临时气泡——不落库，agent.message 回拉完成后清空，
+// 终稿以持久化消息为准。
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
@@ -22,9 +24,12 @@ import MarkdownBody from '@/components/MarkdownBody.vue'
 import { useRealtimeStore } from '@/stores/realtime'
 
 // ended 由会话详情按 session.state 传入：已结束的会话不再接受输入（服务端
-// 也不会再开新回合），面板据此禁用发送并给一行提示。
-const props = withDefaults(defineProps<{ sessionID: string; running: boolean; ended?: boolean }>(), {
+// 也不会再开新回合），面板据此禁用发送并给一行提示。fullHeight 是工作台
+// 形态（remote-agent 票 08）：消息区吃掉容器剩余高度内部滚动、输入区贴底
+// （页签里维持 60vh 的内嵌形态）。
+const props = withDefaults(defineProps<{ sessionID: string; running: boolean; ended?: boolean; fullHeight?: boolean }>(), {
   ended: false,
+  fullHeight: false,
 })
 
 const { t } = useI18n({ useScope: 'global' })
@@ -53,8 +58,61 @@ const stickToBottom = ref(true)
 // 已按升序回，这里是对乱序回包的防御）。
 const sortedMessages = computed(() => [...messages.value].sort((a, b) => a.seq - b.seq))
 
-// isEmpty 只在“拉完且确实没有消息”时为真：首拉未完成不闪空态。
-const isEmpty = computed(() => loaded.value && sortedMessages.value.length === 0)
+// —— 流式气泡（remote-agent 票 08，agent.delta 契约）——
+// delta 不落库：text 是增量片段，按 (stream_id||'noid')+':'+block_index
+// 累积成临时的 assistant 气泡；agent.message 触发的增量拉取完成后再清空，
+// 终稿以持久化消息为准（服务端是消息的唯一权威，前端不做本地插值的同一
+// 原则）。切换会话由 :key 重挂清空，卸载随实例销毁。
+
+interface StreamingBubble {
+  key: string
+  text: string
+}
+
+const streaming = ref<StreamingBubble[]>([])
+
+// DeltaPiece 是宽松解析后可信的片段：只有字段齐且类型对才产出。
+interface DeltaPiece {
+  streamKey: string
+  text: string
+}
+
+// deltaOf 宽松解析一条 agent.delta：载荷按普通对象收，键缺失/类型不对
+// （含 claude_session_id 不属于本会话）返回 null，事件整体忽略——与
+// isAgentMessageForSession 同一防御风格，坏载荷不触发渲染也不报错。
+function deltaOf(ev: StreamEvent, sessionID: string): DeltaPiece | null {
+  if (ev.type !== StreamEventType.AgentDelta) return null
+  if (ev.payload === null || typeof ev.payload !== 'object') return null
+  const payload = ev.payload as Record<string, unknown>
+  if (payload.claude_session_id !== sessionID) return null
+  if (typeof payload.block_index !== 'number') return null
+  if (typeof payload.text !== 'string') return null
+  const streamID = typeof payload.stream_id === 'string' && payload.stream_id !== '' ? payload.stream_id : 'noid'
+  return { streamKey: `${streamID}:${payload.block_index}`, text: payload.text }
+}
+
+// applyDelta 把增量并进气泡：新键追加一条，旧键拼接文本；全程新数组新
+// 对象，不改原引用（不可变约定）。
+function applyDelta(key: string, text: string): void {
+  const index = streaming.value.findIndex((bubble) => bubble.key === key)
+  if (index === -1) {
+    streaming.value = [...streaming.value, { key, text }]
+    return
+  }
+  streaming.value = streaming.value.map((bubble, at) => (at === index ? { ...bubble, text: bubble.text + text } : bubble))
+}
+
+function clearStreaming(): void {
+  streaming.value = []
+}
+
+// isEmpty 只在“拉完且确实没有消息、也没有进行中的流”时为真：首拉未完成
+// 不闪空态；首条回答正在流式到达时空态让位给气泡。
+const isEmpty = computed(() => loaded.value && sortedMessages.value.length === 0 && streaming.value.length === 0)
+
+// streamingVolume 流式内容的总量：delta 高频到达，观察总量一个信号即可，
+// 贴底时跟随到最新片段。
+const streamingVolume = computed(() => streaming.value.reduce((sum, bubble) => sum + bubble.text.length, 0))
 
 // appendMessages 合并一页新消息：按 seq 去重（翻页与事件触发可能交叠），
 // 全部新数组，不改原引用。
@@ -109,12 +167,19 @@ async function pullOnce(): Promise<void> {
   loaded.value = true
 }
 
-// enqueuePull 排一次拉取。首拉失败必须进入可重试的错误态——否则 loaded
-// 永远为 false，页面会一直转圈；增量失败则保留已渲染的消息（下一轮事件
-// 再来时续拉），只做一次轻提示。
-function enqueuePull(): void {
+// enqueuePull 排一次拉取。opts.clearStreamingAfter：agent.message 触发的
+// 拉取在成功后清空流式气泡（终稿已入库，气泡完成使命）；首拉不带这个
+// 选项——挂载初拉与首轮 delta 可能交叠，此时流还在进行中。拉取失败不清
+// （气泡可能还没落库，清了就白屏）。首拉失败必须进入可重试的错误态——
+// 否则 loaded 永远为 false，页面会一直转圈；增量失败则保留已渲染的消息
+// （下一轮事件再来时续拉），只做一次轻提示。
+function enqueuePull(opts: { clearStreamingAfter?: boolean } = {}): void {
+  const clearAfter = opts.clearStreamingAfter === true
   pullChain = pullChain
     .then(pullOnce)
+    .then(() => {
+      if (clearAfter) clearStreaming()
+    })
     .catch((err: unknown) => {
       if (loaded.value) {
         showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
@@ -141,26 +206,46 @@ function isAgentMessageForSession(ev: StreamEvent): boolean {
 }
 
 // 只对挂载之后新到的事件反应：挂载本身会从 after=0 全量拉平，历史事件
-// 不需要再拉一次（SessionDetailView 的时间线同一初始化次序）。
+// 不需要再拉一次（SessionDetailView 的时间线同一初始化次序）。delta 走
+// 专列计数，与 seq 主道互不相干。
 let seenEventSeq = 0
+let seenDeltaCount = 0
 
 onMounted(() => {
   seenEventSeq = realtime.lastSeq
+  seenDeltaCount = realtime.deltaCount
   enqueuePull()
 })
 
+// 流式增量（票 08）：delta 专列按计数差取尾部新条目，并进本会话的气泡。
+// 计数差取尾法在专列被 cap 裁剪时仍取到“这次新增的”那几条（新增条目
+// 恒在尾部）；真被挤掉的片段由终稿补全，无损正确性。
+watch(
+  () => realtime.deltaCount,
+  () => {
+    const fresh = realtime.deltas.slice(realtime.deltas.length - (realtime.deltaCount - seenDeltaCount))
+    seenDeltaCount = realtime.deltaCount
+    for (const ev of fresh) {
+      const delta = deltaOf(ev, props.sessionID)
+      if (delta !== null) applyDelta(delta.streamKey, delta.text)
+    }
+  },
+)
+
+// 终稿信号：agent.message 触发增量拉取并在成功后清气泡（终稿以持久化
+// 消息为准）；其余序列事件与本面板无关。
 watch(
   () => realtime.lastSeq,
   () => {
-    const fresh = realtime.events.filter((ev) => ev.seq > seenEventSeq)
+    const fresh = realtime.events.filter((ev) => typeof ev.seq === 'number' && ev.seq > seenEventSeq)
     seenEventSeq = realtime.lastSeq
-    if (fresh.some(isAgentMessageForSession)) enqueuePull()
+    if (fresh.some(isAgentMessageForSession)) enqueuePull({ clearStreamingAfter: true })
   },
 )
 
 // 新消息渲染后（flush: 'post' 保证 DOM 已更新）在贴底时跟随到最底。
 // 首拉完成与增量拉取都会经过这里；上翻历史的用户 stickToBottom=false，
-// 不抢滚动位置。
+// 不抢滚动位置。流式片段的高频到达走下面同一个门槛，不逐条观察。
 watch(
   () => sortedMessages.value.length,
   () => {
@@ -169,6 +254,11 @@ watch(
   },
   { flush: 'post' },
 )
+
+watch(streamingVolume, () => {
+  if (!stickToBottom.value) return
+  scrollStreamToBottom()
+}, { flush: 'post' })
 
 // send 发送当前输入：空串直接忽略；成功只清空输入框——回应无正文，新
 // 消息经 agent.message 事件回流再增量拉取。
@@ -194,7 +284,7 @@ async function send(): Promise<void> {
 </script>
 
 <template>
-  <div class="session-chat" data-testid="session-chat-tab">
+  <div class="session-chat" :class="{ 'session-chat--full': props.fullHeight }" data-testid="session-chat-tab">
     <!-- 首拉失败：明确错误态 + 重试，替代会一直转圈的 loading -->
     <EmptyState
       v-if="loadFailed && !loaded"
@@ -233,6 +323,19 @@ async function send(): Promise<void> {
           <MarkdownBody v-else class="session-chat__system" :text="msg.text" />
         </div>
       </template>
+
+      <!-- 流式气泡（票 08）：agent.delta 累积的临时 assistant 气泡，半透明
+           + 打字光标；agent.message 回拉完成后整体清空，终稿以持久化消息
+           为准。放在持久化消息之后，符合“回答正在生成”的阅读顺序。 -->
+      <div
+        v-for="bubble in streaming"
+        :key="bubble.key"
+        class="session-chat__row session-chat__row--assistant"
+        data-testid="chat-streaming"
+        :data-stream-key="bubble.key"
+      >
+        <MarkdownBody class="session-chat__bubble session-chat__bubble--streaming" :text="bubble.text" />
+      </div>
     </div>
 
     <!-- 输入框随时可发：会话 running 时旁注 steering（并入当前轮）；
@@ -276,6 +379,20 @@ async function send(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
+
+  // 工作台全高形态（票 08）：根元素吃掉容器剩余高度，消息区内部滚动，
+  // 输入区贴底（含安全区）。页签里维持 60vh 的内嵌形态，不受影响。
+  &--full {
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+
+    .session-chat__stream {
+      flex: 1;
+      min-height: 0;
+      max-height: none;
+    }
+  }
 
   &__loading {
     padding: var(--sp-6);
@@ -345,6 +462,18 @@ async function send(): Promise<void> {
     word-break: break-word;
   }
 
+  // 流式中的气泡（票 08）：半透明 + 打字光标；终稿替换后光标消失。
+  &__bubble--streaming {
+    opacity: 0.85;
+
+    &::after {
+      content: '▍';
+      margin-left: 2px;
+      color: var(--ink-3);
+      animation: chat-cursor 1s steps(2, start) infinite;
+    }
+  }
+
   // 占位卡（未知内容类型）：虚线弱提示，与收件箱分区空态同一形态。
   &__unsupported {
     align-self: center;
@@ -382,6 +511,19 @@ async function send(): Promise<void> {
     border-radius: var(--radius-md);
     background: var(--surface-2);
     padding: var(--sp-1) var(--sp-2);
+  }
+}
+
+// 打字光标闪烁；减弱动效偏好下退化为常显光标。
+@keyframes chat-cursor {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-chat__bubble--streaming::after {
+    animation: none;
   }
 }
 </style>

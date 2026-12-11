@@ -43,8 +43,10 @@ const listRequests = vi.mocked(endpoints.listRequests)
 const listNotices = vi.mocked(endpoints.listNotices)
 const markNoticeRead = vi.mocked(endpoints.markNoticeRead)
 
-const { pushMock, routeQuery } = vi.hoisted(() => ({
+const { pushMock, replaceMock, routeQuery } = vi.hoisted(() => ({
   pushMock: vi.fn(),
+  // replaceMock：票 08 起 ?tab=chat 深链重定向到对话工作台走 replace。
+  replaceMock: vi.fn(),
   // routeQuery 用可换的壳：详情页按查询参数落页签（票 05 的 ?tab=chat），
   // 用例里先改 query 再挂载。
   routeQuery: { value: {} as Record<string, unknown> },
@@ -54,7 +56,7 @@ const { pushMock, routeQuery } = vi.hoisted(() => ({
 // 与提醒行的跳转都走 push（票 05 的点击跳转断言要拿到同一个 mock）。
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: { id: 'sess-1' }, query: routeQuery.value }),
-  useRouter: () => ({ push: pushMock }),
+  useRouter: () => ({ push: pushMock, replace: replaceMock }),
 }))
 
 function detailRow(overrides: Partial<SessionDetail> = {}): SessionDetail {
@@ -225,6 +227,7 @@ beforeEach(() => {
   listNotices.mockReset()
   markNoticeRead.mockReset()
   pushMock.mockReset()
+  replaceMock.mockReset()
   routeQuery.value = {}
   getClaudeSession.mockResolvedValue(detailRow())
   getSettings.mockResolvedValue(settingsRow())
@@ -248,24 +251,26 @@ describe('SessionDetailView', () => {
     expect(wrapper.find('[data-testid="session-queued"]').text()).toContain('2')
   })
 
-  it('带 ?tab=chat 进入远程会话：直接落在对话页签并拉消息流（票 05）', async () => {
+  it('带 ?tab=chat 进入远程会话：重定向到对话工作台（票 08）', async () => {
     routeQuery.value = { tab: 'chat' }
     getClaudeSession.mockResolvedValue(detailRow({ source: 'agent' }))
-    const wrapper = mountDetail()
+    mountDetail()
     await flush(8)
 
-    // 对话页签激活（收件箱是默认页签，这里被查询参数覆盖）；面板首次进入
-    // 即挂载，拉首页消息流（after=0，limit=100）。
-    expect(wrapper.findAll('.van-tab--active').map((tab) => tab.text())).toEqual(['对话'])
-    expect(listSessionMessages).toHaveBeenCalledWith('sess-1', 0, 100)
+    // 对话入口改落对话工作台（/chat/:id，独立视图 + 左侧列表可切换），
+    // replace 掉带参中间态，返回键不会落回 detail?tab=chat 再弹一次；
+    // 详情页不再为对话流拉消息。
+    expect(replaceMock).toHaveBeenCalledWith('/chat/sess-1')
+    expect(listSessionMessages).not.toHaveBeenCalled()
   })
 
-  it('带 ?tab=chat 进入本地会话：页签不存在，留在收件箱也不拉消息流', async () => {
+  it('带 ?tab=chat 进入本地会话：不重定向，留在收件箱也不拉消息流', async () => {
     routeQuery.value = { tab: 'chat' }
     const wrapper = mountDetail()
     await flush(8)
 
     expect(wrapper.findAll('.van-tab--active').map((tab) => tab.text())).toEqual(['收件箱'])
+    expect(replaceMock).not.toHaveBeenCalled()
     expect(listSessionMessages).not.toHaveBeenCalled()
   })
 

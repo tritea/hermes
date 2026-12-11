@@ -143,11 +143,13 @@ async function refresh(): Promise<void> {
     ])
     session.value = detail
     instructions.value = queue
-    // ?tab=chat 只对远程会话生效：页签随 source 渲染，hook 会话没有
-    // “对话”页签，查询参数无效时留在收件箱。
+    // ?tab=chat 只对远程会话生效：深链落点是对话工作台（remote-agent 票
+    // 08 的 /chat/:id，独立视图 + 左侧列表可切换）。replace 掉带参中间态，
+    // 返回键不会落回 detail?tab=chat 再弹一次；hook 会话没有对话工作台，
+    // 查询参数无效时留在收件箱。
     if (route.query.tab === 'chat' && detail.source === 'agent') {
-      activeTab.value = 'chat'
-      chatOpened.value = true
+      void router.replace(`/chat/${sessionID.value}`)
+      return
     }
   } catch (err) {
     loadFailed.value = true
@@ -196,7 +198,7 @@ let seenSeq = 0
 watch(
   () => realtime.lastSeq,
   () => {
-    const fresh = realtime.events.filter((ev) => ev.seq > seenSeq)
+    const fresh = realtime.events.filter((ev) => typeof ev.seq === 'number' && ev.seq > seenSeq)
     seenSeq = realtime.lastSeq
     if (fresh.some(eventTouchesSession)) {
       loadEvents().catch(() => undefined)

@@ -27,7 +27,7 @@
 //   [data-testid="sessions-remote"]        会话列表行的“远程”来源标记
 //                                          （source=agent 才渲染）
 // 端点契约（后端由后续票实现，见 endpoints.ts 注释）：列表/新建/可续开/
-// 续开在测试里全部 mock，跳转目标为 /sessions/{id}?tab=chat。
+// 续开在测试里全部 mock，跳转目标为对话工作台 /chat/{id}（票 08）。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import SessionsView from '@/views/SessionsView.vue'
@@ -228,7 +228,7 @@ describe('新建远程会话（票 05）', () => {
 
     expect(createAgentSession).toHaveBeenCalledTimes(1)
     expect(createAgentSession).toHaveBeenCalledWith({ agent_id: 'ag-1', folder: '/y/blog', text: '把登录页修好' })
-    expect(pushMock).toHaveBeenCalledWith('/sessions/cs-new?tab=chat')
+    expect(pushMock).toHaveBeenCalledWith('/chat/cs-new')
   })
 
   it('没有在线代理时表单禁用并提示，不发出创建请求', async () => {
@@ -291,7 +291,7 @@ describe('可续开列表（票 05，ADR-0014）', () => {
     await buttons[0]!.trigger('click')
     await flush()
     expect(resumeAgentSession).toHaveBeenLastCalledWith('ag-1', 'sess-r1', true)
-    expect(pushMock).toHaveBeenLastCalledWith('/sessions/cs-res?tab=chat')
+    expect(pushMock).toHaveBeenLastCalledWith('/chat/cs-res')
 
     await buttons[1]!.trigger('click')
     await flush()

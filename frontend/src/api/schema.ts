@@ -14,7 +14,10 @@ export const envelopeSchema = z.object({
 })
 
 export const streamEventSchema = z.object({
-  seq: z.number(),
+  // seq 对 agent.delta 可缺省（票 07 契约）：流式增量是 bus-only 的易失
+  // 信号，不落库、不占事件 seq 序列、游标不推进——服务端透传条目没有
+  // seq，前端也不做 seq 去重（终稿由 agent.message 权威补全）。
+  seq: z.number().optional(),
   type: z.string(),
   ref_id: z.string(),
   payload: z.unknown(),
@@ -49,6 +52,10 @@ export const StreamEventType = {
   // 远程会话的轻量消息信号（remote-agent 票 04，spec 3.5/5）：载荷只有
   // claude_session_id 与 max_seq，不含正文——客户端按 seq 回拉增量。
   AgentMessage: 'agent.message',
+  // 流式增量片段（remote-agent 票 08）：text 是增量，事件不落库；终稿仍走
+  // agent.message 回拉。载荷 {claude_session_id, stream_id, block_index,
+  // text}，前端按 (stream_id||'noid')+':'+block_index 累积成流式气泡。
+  AgentDelta: 'agent.delta',
 } as const
 
 // —— 认证与用户（api.md 第 5 节） ——
