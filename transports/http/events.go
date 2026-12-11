@@ -176,13 +176,14 @@ func (h *eventHandlers) waitEvents(ctx context.Context, userID string, cursor in
 		evs, err := query()
 		return evs, drainAgentDeltas(deltaCh), lastSeq(evs, cursor), err
 	case ev := <-deltaCh: // 4. 总线事件到达：agent.delta 立即交付（≤300ms 量级）
+		drained := drainAgentDeltas(deltaCh)
 		// WHY 过滤：总线上还有其他定位型事件（它们有权威行可重读，且已经
 		// 体现在存储事件里）——只有 bus-only 的 agent.delta 进透传条目。
 		var deltas []realtime.Event
 		if ev.Type == realtime.EventAgentDelta {
 			deltas = append(deltas, ev)
 		}
-		deltas = append(deltas, drainAgentDeltas(deltaCh)...)
+		deltas = append(deltas, drained...)
 		// WHY 再查一次库：唤醒事件与终稿 append 常在同一瞬（代理合帧后
 		// 紧跟 append），终稿可能已落库——同一回应里一并带上，前端
 		// “终稿到达清空流式气泡”的替换不必等下一轮轮询。
