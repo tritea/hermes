@@ -18,6 +18,8 @@ func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame,
 	switch frame.Type {
 	case FrameMessagesAppend:
 		return s.handleAppend(ctx, tok, frame, watermark)
+	case FrameMessagesDelta:
+		return s.handleMessagesDelta(ctx, tok, frame, watermark)
 	case FrameSessionState:
 		if s.states == nil {
 			return nil // 最小装配没有行写入依赖：忽略状态帧（单测场景）
@@ -41,6 +43,14 @@ func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame,
 		if frame.Type == FrameError {
 			s.log.Warn("agent reported error frame",
 				"token_id", tok.ID, "error", frame.Error, "received", frame.Received)
+		}
+		// WHY 推进水位：代理的出站写循环给每一帧盖连接内自增 seq，保活帧
+		// 与错误回执也消耗序号（agent/client.go 的 clientSeq）。这里不推进
+		// 的话，紧随其后的业务帧（seq == 水位+1 的严格门）会永久错位被
+		// 静默吞掉——票 07 实测根因：ping 之后的第一条 messages.append
+		// 整条丢失，无日志、无错误帧。Seq>0 才推进：没有 seq 的帧不占号。
+		if frame.Seq > 0 {
+			*watermark = frame.Seq
 		}
 		return nil
 	default:

@@ -33,6 +33,12 @@ type SessionStateWriter interface {
 // 读失败按与更新相同的错误帧语义返回。更新成功后尽力创建提醒——提醒失败
 // 只记日志，不把已成功的状态更新变成错误帧。
 func (s *Service) handleSessionState(ctx context.Context, tok model.APIToken, frame Frame, watermark *int64) *Frame {
+	// WHY 严格 seq 门放在最前：与其他业务帧同一口径（只认水位+1）。修复前
+	// 无条件 *watermark = frame.Seq 跳号推进，会掩盖与保活帧之间的序号错位
+	// （票 07）——重复/乱序的 state 不落行、不推进，代理重发无害。
+	if frame.Seq != *watermark+1 {
+		return nil
+	}
 	if !IsAgentSessionState(frame.State) || frame.SessionRowID == "" {
 		return s.invalidFrame(frame)
 	}

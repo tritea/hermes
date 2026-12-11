@@ -13,6 +13,7 @@ import (
 
 	"git.podcode.net/podcode/hermes/pkg/clock"
 	"git.podcode.net/podcode/hermes/pkg/httpx"
+	"git.podcode.net/podcode/hermes/pkg/realtime"
 	servicesaccount "git.podcode.net/podcode/hermes/services/account"
 	servicesadmin "git.podcode.net/podcode/hermes/services/admin"
 	servicesagentserver "git.podcode.net/podcode/hermes/services/agentserver"
@@ -61,6 +62,7 @@ type Deps struct {
 	VAPIDPublicKey   string                        // 浏览器推送的 VAPID 公钥；空 = 推送未配置（vapid-key 404）
 	Events           EventFeed                     // 事件流读取（services/userfeed.Service）
 	Wake             WakeWaiter                    // 事件唤醒订阅（services/userfeed.Service 或 pkg/realtime 的事件总线）；nil 退化为只靠超时再查
+	Realtime         *realtime.Bus                 // 进程内事件总线（票 07）：agent.delta 的透传订阅端；nil 时透传旁路关闭
 }
 
 // NewRouter 装配路由：恢复 → 请求 ID → 访问日志；健康探针不带 /api/v1 前缀；

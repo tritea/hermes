@@ -23,10 +23,13 @@ import (
 // message.send 是服务器→代理的业务指令（票 02 接入处理逻辑）；session.state
 // 与 whitelist.announce 是代理→服务器的状态上报（票 02）。
 const (
-	FrameAuth              = "auth"
-	FrameAuthOK            = "auth_ok"
-	FrameAuthError         = "auth_error"
-	FrameMessagesAppend    = "messages.append"
+	FrameAuth           = "auth"
+	FrameAuthOK         = "auth_ok"
+	FrameAuthError      = "auth_error"
+	FrameMessagesAppend = "messages.append"
+	// FrameMessagesDelta 实时流式增量（票 07，只增不改）：代理把 claude 的
+	// text_delta 折算上传；服务器不落库，只发总线透传给 web。
+	FrameMessagesDelta     = "messages.delta"
 	FramePing              = "ping"
 	FramePong              = "pong"
 	FrameError             = "error"
@@ -132,6 +135,12 @@ type Frame struct {
 	Message      string          `json:"message,omitempty"`
 	UpdatedInput json.RawMessage `json:"updated_input,omitempty"`
 	Interrupt    bool            `json:"interrupt,omitempty"`
+	// 以下为票 07 的实时流式字段。StreamID 是增量流的归属键（claude
+	// message_start 事件 message.id，同一条流里的块与片段用它对齐）；
+	// BlockIndex 是 content block 的序号；Text 复用为 messages.delta 的
+	// 增量片段（与 message.send 的文本同字段，按帧类型区分语义）。
+	StreamID   string `json:"stream_id,omitempty"`
+	BlockIndex int    `json:"block_index,omitempty"`
 	// 以下为票 05b 的可续开查询字段。RequestID 是查询与报告的关联键（服务器
 	// 生成的 UUID；迟到/未知的报告按它丢弃）；Folder 是查询目录（代理在此
 	// 目录的本地白名单内扫描）；Resumables 是报告里只读的 transcript 元数据。

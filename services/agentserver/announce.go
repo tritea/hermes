@@ -30,8 +30,13 @@ type AnnouncedWhitelist struct {
 }
 
 // handleAnnounce 处理 whitelist.announce：按 Token 登记（连接级生命周期，
-// 断线清除）。登记前帧已过 seq 幂等。返回给代理的错误帧（nil 表示成功）。
+// 断线清除）。与其他业务帧同一严格 seq 门（票 07）：重复/乱序/跳号的上报
+// 不登记也不推进水位——修复前无条件 *watermark = frame.Seq 跳号推进，会
+// 吞掉紧随其后的合法业务帧。返回给代理的错误帧（nil 表示成功）。
 func (s *Service) handleAnnounce(tokenID string, frame Frame, watermark *int64) *Frame {
+	if frame.Seq != *watermark+1 {
+		return nil
+	}
 	s.annMu.Lock()
 	s.announced[tokenID] = AnnouncedWhitelist{
 		Folders:       append([]string(nil), frame.Folders...),

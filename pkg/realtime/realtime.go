@@ -15,9 +15,13 @@ const subscriberBuffer = 128
 
 // Event 是总线事件：type 是 api.md 第 9 节事件流词汇里的一个值，refID
 // 指向相关资源。事件只带定位信息，不带载荷——消费者重读权威状态。
+// Payload 是 bus-only 事件的可选载荷（票 07 的 agent.delta）：定位型事件
+// 不带（消费方重读权威状态）；实时增量是易失信号，没有权威状态可重读，
+// 载荷随事件走。发布后调用方不得再改 Payload（不可变约定，订阅者只读）。
 type Event struct {
-	Type  string
-	RefID string
+	Type    string
+	RefID   string
+	Payload map[string]any
 }
 
 // 事件类型的封闭词汇（api.md 第 9 节）。
@@ -103,3 +107,8 @@ const EventInstructionUpdated = "instruction.updated"
 // 不含加密的正文）。追问窗口的挂起循环也订阅它——同一总线上
 // instruction.updated 的唤醒一样用。
 const EventNoticeCreated = "notice.created"
+
+// EventAgentDelta 远程代理会话的实时增量（票 07）：bus-only 事件——不落
+// user_events、不占事件 seq 序列，由长轮询的透传旁路立即投递给前端；终稿
+// 由 agent.message 权威落库，断线/重连不补发 delta。
+const EventAgentDelta = "agent.delta"

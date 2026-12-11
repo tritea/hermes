@@ -39,6 +39,13 @@ type config struct {
 	// 在权限等待中崩溃——FAKE_CLAUDE_CRASH_MS 的退出点在收输入之前，
 	// 走不到握手）。
 	permCrash time.Duration
+	// streamText 非空时在终稿 assistant 之前发 stream_event 增量行（票 07）：
+	// 一条 message_start（固定消息 id）加若干段 text_delta（逗号分隔），
+	// 复刻 research 第 2 节实测的流式形态。
+	streamText []string
+	// streamStep 是相邻 text_delta 段的间隔（FAKE_CLAUDE_STREAM_STEP_MS）：
+	// 非零时按它Sleep，让增量跨越代理的合帧窗口（定时冲刷路径的驱动器）。
+	streamStep time.Duration
 }
 
 func envConfig() config {
@@ -95,6 +102,18 @@ func envConfig() config {
 	if v := os.Getenv("FAKE_CLAUDE_PERM_CRASH_MS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.permCrash = time.Duration(n) * time.Millisecond
+		}
+	}
+	if v := os.Getenv("FAKE_CLAUDE_STREAM_TEXT"); v != "" {
+		for _, seg := range strings.Split(v, ",") {
+			if seg != "" {
+				c.streamText = append(c.streamText, seg)
+			}
+		}
+	}
+	if v := os.Getenv("FAKE_CLAUDE_STREAM_STEP_MS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			c.streamStep = time.Duration(n) * time.Millisecond
 		}
 	}
 	return c
@@ -212,6 +231,7 @@ func main() {
 				}
 			}
 		}
+		emitStreamEvents(sid, cfg.streamText, cfg.streamStep)
 		writeLine(map[string]any{"type": "assistant", "session_id": sid, "message": map[string]any{
 			"role": "assistant", "content": []map[string]any{{"type": "text", "text": marker}},
 		}})
@@ -312,6 +332,34 @@ func main() {
 		turn.Stop()
 	}
 	os.Exit(0)
+}
+
+// fakeStreamMsgID 是 FAKE_CLAUDE_STREAM_TEXT 模式的固定流 id（message_start
+// 的 message.id）：代理侧用“最近一次 message_start”归属增量，测试据此断言
+// messages.delta 帧的 stream_id。
+const fakeStreamMsgID = "msg_fake_stream_1"
+
+// emitStreamEvents 按 FAKE_CLAUDE_STREAM_TEXT 发 stream_event 增量行
+// （research 第 2 节的形态：message_start → 若干 content_block_delta/text_delta
+// → 完整 assistant → result）。segments 为空时是普通模式，不发流事件。
+func emitStreamEvents(sid string, segments []string, step time.Duration) {
+	if len(segments) == 0 {
+		return
+	}
+	writeLine(map[string]any{
+		"type": "stream_event", "session_id": sid,
+		"event": map[string]any{"type": "message_start", "message": map[string]any{"id": fakeStreamMsgID}},
+	})
+	for i, seg := range segments {
+		if i > 0 && step > 0 {
+			time.Sleep(step)
+		}
+		writeLine(map[string]any{
+			"type": "stream_event", "session_id": sid,
+			"event": map[string]any{"type": "content_block_delta", "index": 0,
+				"delta": map[string]any{"type": "text_delta", "text": seg}},
+		})
+	}
 }
 
 // interruptRequested 报告一行 control_request 是否 interrupt 子型。

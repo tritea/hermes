@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -30,6 +31,9 @@ type SessionConfig struct {
 	// ProjectsRoot 是 ~/.claude/projects 的根（票 05b 的 transcript 扫描）：
 	// 空值时用当前用户的 HOME；测试注入 t.TempDir，绝不读写真实 HOME。
 	ProjectsRoot string
+	// DeltaFlush 是增量合帧窗口（票 07）：0 用 DefaultDeltaFlush（200ms），
+	// 负数禁用定时冲刷（只靠事件边界）——测试用。
+	DeltaFlush time.Duration
 }
 
 // sessionState 是代理侧会话状态（agentserver 的封闭词汇）。
@@ -46,6 +50,12 @@ const (
 // 不等 result（web 端增量拉取不必等整轮结束）。
 const flushThreshold = 20
 
+// DefaultDeltaFlush 是流式增量的合帧窗口（票 07）：同一 (stream_id,
+// block_index) 的增量在窗口内拼成一段，合一个 messages.delta 帧——逐字
+// 上传帧量太大，整轮等 result 又失去“逐字到达”。事件边界（assistant/
+// user/result 等非增量事件）同样触发冲刷。
+const DefaultDeltaFlush = 200 * time.Millisecond
+
 // managedSession 是一个托管中的会话。
 type managedSession struct {
 	rowID     string
@@ -60,6 +70,23 @@ type managedSession struct {
 	// perms 是等待服务器决策的权限转发（票 03）：按 tool_use_id 关联，
 	// 决策帧经 HandleCommand 路由进来；进程退出后由 relay 清理。
 	perms map[string]chan agentserver.Frame
+	// deltas 是待合帧的流式增量（票 07）：键是 streamID+"\x00"+blockIndex，
+	// 同键增量按到达序拼接；由 ~200ms 定时窗口或事件边界冲刷成
+	// messages.delta 帧。生产路径只在会话循环协程读写（与 handleEvent/
+	// flushDeltas 串行），仍统一在 m.mu 内访问——白盒测试直连 handleEvent。
+	deltas map[string]*pendingDelta
+}
+
+// pendingDelta 是一个 (stream_id, block_index) 键的待发增量段。
+type pendingDelta struct {
+	streamID   string
+	blockIndex int
+	text       string
+}
+
+// deltaKey 构造增量累积键。
+func deltaKey(streamID string, blockIndex int) string {
+	return streamID + "\x00" + strconv.Itoa(blockIndex)
 }
 
 // SessionManager 管理全部托管会话。按会话行 ID 键控（行 ID 是服务器侧
@@ -82,6 +109,9 @@ func NewSessionManager(cfg SessionConfig) *SessionManager {
 	}
 	if cfg.ProjectsRoot == "" {
 		cfg.ProjectsRoot = defaultClaudeProjectsRoot()
+	}
+	if cfg.DeltaFlush == 0 {
+		cfg.DeltaFlush = DefaultDeltaFlush
 	}
 	return &SessionManager{
 		sessions:     map[string]*managedSession{},
@@ -326,6 +356,8 @@ func (m *SessionManager) runSession(sess *managedSession, firstMessage string) {
 			m.cfg.Log.Warn("failed to send first message", "row_id", sess.rowID, "err", err)
 		}
 	}
+	flushTick := time.NewTicker(m.cfg.DeltaFlush)
+	defer flushTick.Stop()
 	for {
 		select {
 		case ev, ok := <-sess.proc.Events():
@@ -337,7 +369,34 @@ func (m *SessionManager) runSession(sess *managedSession, firstMessage string) {
 		case <-sess.proc.Wait():
 			m.finishSession(sess)
 			return
+		case <-flushTick.C:
+			// 合帧窗口到点：把累积的增量合成 messages.delta 发出（票 07）。
+			m.flushDeltas(sess)
 		}
+	}
+}
+
+// flushDeltas 取走会话累积的全部增量并逐键发出 messages.delta（只在会话
+// 循环协程上调用：与 handleEvent 串行，帧序与事件序一致）。
+func (m *SessionManager) flushDeltas(sess *managedSession) {
+	m.mu.Lock()
+	pending := sess.deltas
+	sess.deltas = nil
+	m.mu.Unlock()
+	m.sendDeltas(sess.rowID, pending)
+}
+
+// sendDeltas 按键把累积段发出（帧序按 map 遍历无序——不同键之间本无顺序
+// 契约，前端按键累积渲染）。
+func (m *SessionManager) sendDeltas(rowID string, pending map[string]*pendingDelta) {
+	for _, pd := range pending {
+		m.SendFrame(agentserver.Frame{
+			Type:            agentserver.FrameMessagesDelta,
+			ClaudeSessionID: rowID,
+			StreamID:        pd.streamID,
+			BlockIndex:      pd.blockIndex,
+			Text:            pd.text,
+		})
 	}
 }
 
@@ -352,7 +411,33 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 	}
 	msgs, sid := normalizeEvent(ev)
 	isInit := ev.Type == "system" && ev.Subtype == "init"
+	// 流式增量（票 07）：不进消息流，按 (stream_id, block_index) 累积待合帧。
+	if ev.Type == eventStreamDelta {
+		m.mu.Lock()
+		key := deltaKey(ev.StreamID, ev.BlockIndex)
+		pd := sess.deltas[key]
+		if pd == nil {
+			pd = &pendingDelta{streamID: ev.StreamID, blockIndex: ev.BlockIndex}
+			if sess.deltas == nil {
+				sess.deltas = map[string]*pendingDelta{}
+			}
+			sess.deltas[key] = pd
+		}
+		pd.text += ev.DeltaText
+		m.mu.Unlock()
+		return
+	}
+	// 事件边界：非增量事件到来时先冲掉累积增量，保证浏览器侧流式片段先于
+	// 权威内容（终稿随本事件上传）到达。result 是轮边界：按票 07 契约清空
+	// 累积状态——残留增量属于上一轮，补发只会渲染出过期碎片（终稿已落库）。
 	m.mu.Lock()
+	var boundaryDeltas map[string]*pendingDelta
+	if ev.Type == "result" {
+		sess.deltas = nil // 轮边界清空累积状态（票 07）
+	} else if len(sess.deltas) > 0 {
+		boundaryDeltas = sess.deltas
+		sess.deltas = nil
+	}
 	// 会话键追踪：分叉续开的新 ID 从 init 发现（research 第 2 节：会话键
 	// 一律用 session_id，重复出现的 init 不是新会话）。init 同时是
 	// spawning → running 的推进点（本地状态与上报一致）。
@@ -392,6 +477,7 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 	claudeSID := sess.claudeSID
 	m.mu.Unlock()
 
+	m.sendDeltas(rowID, boundaryDeltas)
 	if len(batch) > 0 {
 		m.sendAppend(rowID, batch)
 	}

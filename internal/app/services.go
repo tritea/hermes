@@ -339,6 +339,8 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		AgentTokens:      tokens,
 		SessionAdmin:     sessionStore,
 		ResumableTimeout: cfg.Agent.ResumableTimeout,
+		// 票 07：实时流式增量经总线发布（agent.delta，bus-only 不落库）。
+		Bus: bus,
 	})
 	// 首次初始化（票 01）：管理员不存在时提供一次性初始化码、状态查询
 	// 与提交接口。用户创建复用 account，登录发行复用 auth。

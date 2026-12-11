@@ -80,6 +80,20 @@ type claudeEvent struct {
 	// Permission 非 nil 时这是一条 can_use_tool 权限请求控制帧（票 03）：
 	// 会话循环据此转发服务器并等待决策回执。
 	Permission *permissionAsk
+	// 以下为 stream_event 行折算的实时增量字段（票 07）。
+	// StreamKind 是内嵌事件的 type（message_start/content_block_delta/...）。
+	StreamKind string
+	// StreamMsgID 是 message_start 的 message.id（解析层原样带出；“当前流
+	// id”由 streamFolder 维护）。
+	StreamMsgID string
+	// DeltaType/DeltaText 是 content_block_delta 的 delta（text_delta 才上传）。
+	DeltaType string
+	DeltaText string
+	// BlockIndex 是 content_block_delta 的 index（块归属键的一半）。
+	BlockIndex int
+	// StreamID 是折算后的流 id（当前 message_start 的消息 id；streamFolder
+	// 维护，会话层据此合成 messages.delta 帧）。
+	StreamID string
 }
 
 // claudeBlock 是 message.content 里的一个块（research 第 2 节）。
@@ -117,6 +131,19 @@ type claudeStdoutLine struct {
 			Content json.RawMessage `json:"content"` // tool_result 的字符串或块数组
 		} `json:"content"`
 	} `json:"message"`
+	// Event 是 stream_event 的内嵌事件体（--include-partial-messages，票 07）：
+	// message_start 带 message.id；content_block_delta 带 index 与 delta。
+	Event struct {
+		Type  string `json:"type"`
+		Index int    `json:"index"`
+		Delta struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"delta"`
+		Message struct {
+			ID string `json:"id"`
+		} `json:"message"`
+	} `json:"event"`
 	Result     json.RawMessage `json:"result"`
 	IsError    bool            `json:"is_error"`
 	NumTurns   int             `json:"num_turns"`
@@ -154,6 +181,16 @@ func parseClaudeLine(line string) claudeEvent {
 		}
 		return ev
 	}
+	// stream_event 行（票 07）：折成增量视图字段（不在此处决定上传与否——
+	// 只取 text_delta 的判定在 streamFolder，那里还维护“当前流 id”）。
+	if raw.Type == "stream_event" {
+		ev.StreamKind = raw.Event.Type
+		ev.StreamMsgID = raw.Event.Message.ID
+		ev.BlockIndex = raw.Event.Index
+		ev.DeltaType = raw.Event.Delta.Type
+		ev.DeltaText = raw.Event.Delta.Text
+		return ev
+	}
 	if len(raw.Result) > 0 && !strings.EqualFold(string(raw.Result), "null") {
 		_ = json.Unmarshal(raw.Result, &ev.ResultText)
 	}
@@ -165,6 +202,52 @@ func parseClaudeLine(line string) claudeEvent {
 		ev.Blocks = append(ev.Blocks, block)
 	}
 	return ev
+}
+
+// eventStreamDelta 是 stream_event 折算后的代理内部事件类型（票 07，不进
+// agentserver 的封闭词汇，也不进消息流——归一化上传与增量帧分开走）。
+const eventStreamDelta = "stream_delta"
+
+// streamFolder 把 stream_event 行折成上传事件（票 07）：只转发
+// content_block_delta 的 text_delta——thinking_delta 是内部推理、
+// input_json_delta 是工具参数增量，终稿由 messages.append 权威落库，增量
+// 对 web 渲染没有意义；其余流事件（start/stop/message_delta）同理。
+// 状态是“最近一次 message_start 的消息 id”：增量行自身不带可归属的消息
+// id，用它补齐（拿不到给空串——协议上 message_start 先行，缺失只在畸形
+// 流里发生）；result 是轮边界，清空状态，旧轮的流 id 不带进新轮。
+// 保持纯函数可测：状态在 folder 上，readEvents 逐行喂。
+type streamFolder struct {
+	currentMsgID string
+}
+
+// fold 折算一条解析事件：返回折算结果与是否进入事件流。
+func (f *streamFolder) fold(ev claudeEvent) (claudeEvent, bool) {
+	if ev.Type == "result" {
+		// 轮边界：清空“当前流 id”（票 07 契约的累积状态清理点）；result
+		// 本身照常放行——它是状态机推进与批量放行的驱动事件，不能丢。
+		f.currentMsgID = ""
+		return ev, true
+	}
+	if ev.Type != "stream_event" {
+		return ev, true
+	}
+	switch ev.StreamKind {
+	case "message_start":
+		if ev.StreamMsgID != "" {
+			f.currentMsgID = ev.StreamMsgID
+		}
+		return claudeEvent{}, false
+	case "content_block_delta":
+		if ev.DeltaType != "text_delta" || ev.DeltaText == "" {
+			return claudeEvent{}, false
+		}
+		out := ev
+		out.Type = eventStreamDelta
+		out.StreamID = f.currentMsgID
+		return out, true
+	default:
+		return claudeEvent{}, false
+	}
 }
 
 // toolResultText 把 tool_result 的 content（字符串或块数组）摊平成文本。
@@ -218,6 +301,9 @@ func baseClaudeArgs() []string {
 		"--replay-user-messages",
 		"--permission-mode", "default",
 		"--permission-prompt-tool", "stdio",
+		// WHY include-partial-messages：没有它 stdout 不出现 stream_event 行
+		// （research 第 2 节），web 端的实时流式退化为“等终稿”（票 07）。
+		"--include-partial-messages",
 	}
 }
 
@@ -272,6 +358,9 @@ func (p *claudeProcess) readEvents(stdout io.Reader) {
 	defer close(p.events)
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 1024*1024), 16*1024*1024)
+	// “当前流 id”是 readEvents 的行间状态（票 07）：放在这里而不是解析
+	// 函数里，保持 parseClaudeLine 与 streamFolder 都是纯函数可测。
+	folder := &streamFolder{}
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.TrimSpace(line) == "" {
@@ -281,8 +370,12 @@ func (p *claudeProcess) readEvents(stdout io.Reader) {
 		if ev.Type == "" {
 			continue // 未知/畸形行：不进事件流（诊断靠日志，不在协议里）
 		}
+		folded, emit := folder.fold(ev)
+		if !emit || folded.Type == "" {
+			continue // 折算后不上传的流事件
+		}
 		select {
-		case p.events <- ev:
+		case p.events <- folded:
 		case <-p.done:
 			return
 		}

@@ -101,6 +101,7 @@ func Build(cfg *config.Config, db *gorm.DB, deps Deps) (*App, error) {
 		VAPIDPublicKey:   cfg.WebPush.VAPIDPublicKey,
 		Events:           services.UserFeed,
 		Wake:             newBusWake(services.Realtime),
+		Realtime:         services.Realtime,
 	})
 	if err != nil {
 		return nil, err

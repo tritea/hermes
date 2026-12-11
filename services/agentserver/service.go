@@ -10,6 +10,7 @@ import (
 
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/clock"
+	"git.podcode.net/podcode/hermes/pkg/realtime"
 	"git.podcode.net/podcode/hermes/services/notices"
 )
 
@@ -43,6 +44,10 @@ type Config struct {
 	// session.state 的状态更新。
 	Notices  TurnNoticeWriter
 	Messages AgentMessageReader
+	// Bus 是进程内事件总线（票 07，pkg/realtime）：messages.delta 校验通过
+	// 后经它发布 agent.delta（bus-only，不落 user_events）。缺省（nil，
+	// 最小装配）时不发布——实时增量是易失信号，丢弃无害。
+	Bus *realtime.Bus
 }
 
 // TurnNoticeWriter 是一轮结束提醒的创建能力，由 services/notices.Service
@@ -78,6 +83,9 @@ type Service struct {
 	// 票 06：一轮结束提醒的创建与正文读取（缺省时只跳过提醒）。
 	notices  TurnNoticeWriter
 	messages AgentMessageReader
+	// bus 是进程内事件总线（票 07）：messages.delta 发布 agent.delta 用；
+	// nil（最小装配）时不发布——增量是易失信号，丢弃无害。
+	bus *realtime.Bus
 	// pendingDecisions 是各 Token 离线期间排队的决策回执（票 03）：下发
 	// 失败进队，重连登记（online 回调）时冲掉——回执不能丢（丢了 claude
 	// 挂死在 can_use_tool 上）。
@@ -132,6 +140,7 @@ func New(cfg Config) *Service {
 		permissions:      cfg.Permissions,
 		notices:          cfg.Notices,
 		messages:         cfg.Messages,
+		bus:              cfg.Bus,
 		agentTokens:      cfg.AgentTokens,
 		sessionAdmin:     cfg.SessionAdmin,
 		resumableTimeout: resumableTimeout,

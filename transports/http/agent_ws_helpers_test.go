@@ -47,6 +47,9 @@ type agentFrame struct {
 	Message      string          `json:"message,omitempty"`
 	UpdatedInput json.RawMessage `json:"updated_input,omitempty"`
 	Interrupt    bool            `json:"interrupt,omitempty"`
+	// 票 07 的实时流式字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
+	StreamID   string `json:"stream_id,omitempty"`
+	BlockIndex int    `json:"block_index,omitempty"`
 	// 票 05b 的可续开查询字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
 	RequestID  string           `json:"request_id,omitempty"`
 	Folder     string           `json:"folder,omitempty"`
