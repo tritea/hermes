@@ -4,6 +4,9 @@
 // 清空输入框（不本地插值）、agent.message 事件按 seq 增量拉、非远程会话
 // 不出现页签、空态。端点全部 mock（POST /messages 与 WS 下发是票 02 的
 // 服务端范围，客户端函数照契约就位），schema 断言用真实解析钉住容错语义。
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -98,6 +101,11 @@ const scrollToMock = vi.fn()
 
 function mountPanel(running = false, ended = false): VueWrapper {
   return mountWithApp(SessionChatPanel, { props: { sessionID: 'sess-1', running, ended } }) as VueWrapper
+}
+
+// mountPanelFull 挂工作台形态（fullHeight）：布局契约与页签形态分开验证。
+function mountPanelFull(running = false, ended = false): VueWrapper {
+  return mountWithApp(SessionChatPanel, { props: { sessionID: 'sess-1', running, ended, fullHeight: true } }) as VueWrapper
 }
 
 // stubScrollMetrics 让 jsdom 元素具备可断言的滚动几何：默认 scrollTop 为 0。
@@ -586,5 +594,114 @@ describe('票 04 schema 契约（真实解析）', () => {
     }
     expect(sessionSummarySchema.parse(summary()).source).toBe('hook')
     expect(sessionSummarySchema.parse(summary({ source: 'agent' })).source).toBe('agent')
+  })
+})
+
+// —— ui 评审修复（对话工作台）——
+
+// 评审 1【高】：fullHeight 形态下 loading/错误/空态分支时 composer 悬浮
+// 半空。修复=消息区容器恒存在（full 形态 flex:1 撑开），输入区排在其后
+// （贴底）。jsdom 没有布局，钉底用“结构契约”钉住：容器恒在 + 输入区是
+// 它的下一个兄弟；视觉效果由 Playwright 截图留证。
+describe('工作台钉底布局（ui 评审修复 1）', () => {
+  // expectComposerPinned 断言输入区紧跟消息区容器之后（文档流恒在底部）。
+  function expectComposerPinned(wrapper: VueWrapper): void {
+    const body = wrapper.find('[data-testid="chat-body"]')
+    expect(body.exists()).toBe(true)
+    expect(body.element.nextElementSibling?.classList.contains('session-chat__composer')).toBe(true)
+  }
+
+  it('fullHeight 空态：消息区容器撑场，输入区钉在其后', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanelFull()
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-empty"]').exists()).toBe(true)
+    expectComposerPinned(wrapper)
+  })
+
+  it('fullHeight 加载中：容器恒存在，输入区不悬浮', async () => {
+    listSessionMessages.mockReturnValue(new Promise<never>(() => {}))
+    const wrapper = mountPanelFull()
+
+    expect(wrapper.find('.van-loading').exists()).toBe(true)
+    expectComposerPinned(wrapper)
+  })
+
+  it('fullHeight 首拉失败：错误态渲染在容器内，输入区仍钉底', async () => {
+    listSessionMessages.mockRejectedValue(new Error('network down'))
+    const wrapper = mountPanelFull()
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-load-error"]').exists()).toBe(true)
+    expectComposerPinned(wrapper)
+  })
+
+  it('fullHeight 有消息：消息流在容器内 flex:1，结构不变', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([messageRow(1)]))
+    const wrapper = mountPanelFull()
+    await flush()
+
+    const body = wrapper.find('[data-testid="chat-body"]')
+    expect(body.find('[data-testid="chat-stream"]').exists()).toBe(true)
+    expectComposerPinned(wrapper)
+  })
+
+  it('页签形态（非 fullHeight）保持现状：容器引入不改变根类名', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanel()
+    await flush()
+
+    expect(wrapper.find('[data-testid="session-chat-tab"]').classes()).not.toContain('session-chat--full')
+    expectComposerPinned(wrapper)
+  })
+})
+
+// 评审 2【高】：markdown 有序列表/短行时 assistant 气泡塌成窄列。jsdom
+// 无布局：类名挂钩用行为断言，CSS 契约（min-width 地板、全宽块级元素、
+// 气泡底色可辨）读组件源码钉住——仓库已有 sourceScan 的读源先例。
+describe('assistant 气泡防塌缩（ui 评审修复 2）', () => {
+  it('assistant 气泡带防塌缩修饰类，user 气泡不带', async () => {
+    listSessionMessages.mockResolvedValue(
+      pageOf([
+        messageRow(1, { role: 'user', text: '帮我看看' }),
+        messageRow(2, { role: 'assistant', text: '1. 第一步\n2. 第二步' }),
+      ]),
+    )
+    const wrapper = mountPanel()
+    await flush()
+
+    const rows = wrapper.findAll('[data-testid="chat-message"]')
+    const userBubble = rows[0]!.find('.session-chat__bubble')
+    const assistantBubble = rows[1]!.find('.session-chat__bubble')
+    expect(assistantBubble.classes()).toContain('session-chat__bubble--assistant')
+    expect(userBubble.classes()).not.toContain('session-chat__bubble--assistant')
+    // 流式气泡同属 assistant 侧：同样的防塌缩挂钩。
+    dispatchEvent(deltaEvent('sess-1', 's1', 0, '部分回答'))
+    await flush()
+    const streamingBubble = wrapper.find('[data-testid="chat-streaming"] .session-chat__bubble')
+    expect(streamingBubble.classes()).toContain('session-chat__bubble--assistant')
+  })
+
+  it('样式契约：assistant 气泡 min-width 地板 + 底色可辨；markdown 块级元素全宽', () => {
+    const panelSrc = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'components', 'SessionChatPanel.vue'),
+      'utf8',
+    )
+    // 地板取“面板宽 30% 与 220px 的较小者”（评审建议），挂在 assistant
+    // 修饰类上；user 气泡保持 min-width: 0。
+    const assistantBlock = panelSrc.match(/&__bubble--assistant\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(assistantBlock).toContain('min-width: min(220px, 30%)')
+    // 底色从 --surface-2（与面板底色几乎不可辨）换成 --surface 白底，
+    // 加描边让边界可辨。
+    expect(assistantBlock).toContain('background: var(--surface)')
+    expect(assistantBlock).toContain('border: 1px solid var(--border)')
+
+    const markdownSrc = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'components', 'MarkdownBody.vue'),
+      'utf8',
+    )
+    // ol/ul/pre/blockquote/table 全宽渲染：列表不再把气泡收成窄列。
+    expect(markdownSrc).toMatch(/:deep\(ol\),\s*:deep\(ul\),\s*:deep\(pre\),\s*:deep\(blockquote\),\s*:deep\(table\)\s*\{\s*width: 100%;/)
   })
 })

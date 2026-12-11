@@ -64,6 +64,17 @@ const renderedBody = computed(() => renderMarkdown(props.text))
     padding-left: 20px;
   }
 
+  // 块级内容全宽渲染（ui 评审修复 2）：assistant 气泡是 shrink-to-fit，
+  // 列表/代码块/引用/表格按内容宽排会把气泡收成窄列——统一铺满气泡宽，
+  // 气泡自身的 min-width 地板保证窄内容也有一块可读的宽度。
+  :deep(ol),
+  :deep(ul),
+  :deep(pre),
+  :deep(blockquote),
+  :deep(table) {
+    width: 100%;
+  }
+
   :deep(li) {
     margin: 2px 0;
   }

@@ -16,12 +16,14 @@ import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { getClaudeSession, listClaudeSessions } from '@/api/endpoints'
-import type { SessionDetail, SessionSummary } from '@/api/schema'
+import type { SessionDetail, SessionSummary, StreamEvent } from '@/api/schema'
+import { StreamEventType } from '@/api/schema'
 import AppHeader from '@/components/AppHeader.vue'
 import ChatSessionList from '@/components/ChatSessionList.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import SessionChatPanel from '@/components/SessionChatPanel.vue'
-import { sessionDisplayName } from '@/components/chatWorkspaceModel'
+import { sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
+import { useRealtimeStore } from '@/stores/realtime'
 
 // WIDE_QUERY 桌面双栏断点：≥900px 双栏，窄屏单栏两态。CHROME_QUERY 是
 // 全局导航断点（≥1024px 出侧栏）：/chat 不在底部标签栏的页面清单里，
@@ -32,6 +34,9 @@ const CHROME_QUERY = '(min-width: 1024px)'
 const { t } = useI18n({ useScope: 'global' })
 const route = useRoute()
 const router = useRouter()
+// 实时事件是工作台状态保真的唯一通道（ui 评审修复 5①）：服务端不发
+// session.updated，会话状态的 running→idle 迁移只能靠轮次信号重拉详情。
+const realtime = useRealtimeStore()
 
 const sessionID = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
 
@@ -90,12 +95,18 @@ const showMain = computed(() => isWide.value || sessionID.value !== '')
 // chatReady 远程会话才渲染对话面板（与会话详情页的页签显隐同一把关）。
 const chatReady = computed(() => session.value !== null && session.value.source === 'agent' && !sessionMissing.value)
 
-// mainTitle 主区标题：展示名（title 优先），未选会话时用列表页标题。
+// mainTitle 主区标题（ui 评审修复 4）：“展示名 · 短标识”（展示名 title
+// 优先）；未选会话时用列表页标题，短标识缺省不挂尾巴。
 const mainTitle = computed(() => {
   const detail = session.value
-  if (sessionID.value !== '' && detail !== null) return sessionDisplayName(detail)
-  return t('sessions.title')
+  if (sessionID.value === '' || detail === null) return t('sessions.title')
+  const name = sessionDisplayName(detail)
+  return detail.short_key !== '' ? `${name} · ${detail.short_key}` : name
 })
+
+// mainStateKey 主区头部徽标的文案键（ui 评审修复 4）：封闭词汇内才给
+// （running/waiting/idle/ended），未知或未选会话不给徽标。
+const mainStateKey = computed(() => (session.value === null ? null : stateLabelKey(session.value.state)))
 
 // loadList 拉会话列表：失败给可重试错误态（列表是工作台的另一半，不能
 // 静默空着）。
@@ -134,6 +145,48 @@ function select(id: string): void {
   void router.push(`/chat/${id}`)
 }
 
+// touchesCurrentSession 选出“本会话有轮次进展”的事件（ui 评审修复 5①）：
+// 本会话的 agent.message（终稿/续传消息落库），或会话块指向本会话的
+// notice.created（一轮结束提醒，running→idle 时服务端必发——终稿缺席时
+// 唯一的收敛信号）。其余事件与本工作台无关。载荷按普通对象收，键缺/型
+// 不对返回 false（与对话面板同一防御风格）。
+function touchesCurrentSession(ev: StreamEvent): boolean {
+  if (sessionID.value === '') return false
+  if (ev.type === StreamEventType.AgentMessage) return ev.ref_id === sessionID.value
+  if (ev.type === StreamEventType.NoticeCreated) {
+    if (ev.payload === null || typeof ev.payload !== 'object') return false
+    const payloadSession = (ev.payload as Record<string, unknown>).session
+    return payloadSession !== null && typeof payloadSession === 'object' && (payloadSession as Record<string, unknown>).id === sessionID.value
+  }
+  return false
+}
+
+// refreshSessionQuiet 静默重拉选中会话的详情：不清空旧快照（面板不闪
+// loading/错误态），新详情原地替换；还停在本会话才套用（切会话竞态防御，
+// 与 loadSession 的“先回未加载态”不同路）。失败保留旧快照、不进错误态，
+// 但不吞掉——轻提示一次，下一条轮次信号会再试。
+async function refreshSessionQuiet(): Promise<void> {
+  const id = sessionID.value
+  if (id === '') return
+  try {
+    const detail = await getClaudeSession(id)
+    if (sessionID.value === id) session.value = detail
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
+  }
+}
+
+// refreshListQuiet 静默重拉列表：只换数据不动加载态（列表不闪 loading，
+// 行徽标随轮次迁移保真）。失败保留旧行——列表是次级展示，旧行仍可读，
+// 不弹提示抢主区的报错位；下一条轮次信号再试（best-effort，注释即契约）。
+async function refreshListQuiet(): Promise<void> {
+  try {
+    sessions.value = await listClaudeSessions()
+  } catch {
+    // best-effort：静默失败可接受。
+  }
+}
+
 // goList 窄屏对话态返回列表；goSessions 去会话页签（完整代理面板所在）。
 function goList(): void {
   void router.push('/chat')
@@ -143,8 +196,14 @@ function goSessions(): void {
   void router.push('/sessions')
 }
 
+// seenEventSeq 记挂载时刻的事件水位：轮次信号只对挂载之后新到的事件反
+// 应（与对话面板同一初始化次序，历史事件由挂载时的 loadSession/loadList
+// 拉平，不需要再反应一次）。
+let seenEventSeq = 0
+
 onMounted(() => {
   watchMedia()
+  seenEventSeq = realtime.lastSeq
   void loadList()
   void loadSession()
 })
@@ -158,6 +217,21 @@ onBeforeUnmount(() => {
 watch(sessionID, () => {
   void loadSession()
 })
+
+// 轮次信号（ui 评审修复 5①）：本会话的 agent.message / turn_finished
+// 提醒到达时重拉详情与列表——steering 提示、头部与行内徽标因此随真实
+// 状态收敛（服务端不发 session.updated，这是 web 侧唯一的状态通道）。
+watch(
+  () => realtime.lastSeq,
+  () => {
+    const fresh = realtime.events.filter((ev) => typeof ev.seq === 'number' && ev.seq > seenEventSeq)
+    seenEventSeq = realtime.lastSeq
+    if (fresh.some(touchesCurrentSession)) {
+      void refreshSessionQuiet()
+      void refreshListQuiet()
+    }
+  },
+)
 </script>
 
 <template>
@@ -195,9 +269,19 @@ watch(sessionID, () => {
     </aside>
 
     <!-- 主区：对话。桌面常驻（未选会话给选择提示）；窄屏只在选中（对话
-         态）时显示，头部带返回按钮回列表。 -->
+         态）时显示，头部带返回按钮回列表。头部给“标题 · 短标识”与状态
+         徽标（ui 评审修复 4）。 -->
     <section v-if="showMain" class="chat-workspace__main" data-testid="chat-main">
-      <AppHeader v-if="sessionID !== ''" :title="mainTitle" :back="!isWide" @back="goList" />
+      <AppHeader v-if="sessionID !== ''" :title="mainTitle" :back="!isWide" @back="goList">
+        <template #actions>
+          <span
+            v-if="mainStateKey !== null"
+            class="chat-workspace__state"
+            :class="`chat-workspace__state--${session?.state}`"
+            data-testid="chat-main-state"
+          >{{ t(mainStateKey) }}</span>
+        </template>
+      </AppHeader>
       <div class="chat-workspace__body">
         <van-empty v-if="sessionID === ''" :description="t('chatWorkspace.pickHint')" data-testid="chat-pick-empty" />
         <van-empty v-else-if="sessionMissing" :description="t('sessions.sessionMissing')" data-testid="chat-session-missing" />
@@ -331,6 +415,33 @@ watch(sessionID, () => {
   &__chat {
     flex: 1;
     min-height: 0;
+  }
+
+  // 主区头部状态徽标（ui 评审修复 4）：与列表行徽标同一形态，随状态着色。
+  &__state {
+    flex-shrink: 0;
+    font-size: var(--fs-11);
+    font-weight: 600;
+    border-radius: 6px;
+    padding: 1px 7px;
+    background: var(--surface-2);
+    color: var(--ink-3);
+    white-space: nowrap;
+
+    &--running {
+      background: var(--accent-tint);
+      color: var(--accent-strong);
+    }
+
+    &--waiting {
+      background: var(--warning-tint);
+      color: var(--warning);
+    }
+
+    &--ended {
+      background: transparent;
+      color: var(--ink-4);
+    }
   }
 
   // 窄屏单栏两态：列表与对话各占满整幅。

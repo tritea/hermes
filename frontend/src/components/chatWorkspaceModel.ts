@@ -46,3 +46,12 @@ export function relativeLabel(iso: string, now: Date, t: Translate): string {
   if (rel.unit === 'hours') return t('time.hoursAgo', { n: rel.count })
   return rel.text
 }
+
+// sessionActivityISO 列表行活动时间的取值（ui 评审修复 3）：last_event_at
+// 优先，null/缺键回退 created_at——服务端的 agent 链路目前不回填
+// last_event_at（恒为 null），只认它列表行就永远没有时间；两者都缺（更旧
+// 的服务端）返回空串，调用方不渲染时间。输入对象不改动。
+export function sessionActivityISO(session: SessionSummary): string {
+  if (session.last_event_at !== undefined && session.last_event_at !== null) return session.last_event_at
+  return session.created_at ?? ''
+}

@@ -1,14 +1,15 @@
 <script setup lang="ts">
-// 工作台左栏的会话列表（remote-agent 票 08，spec 4.4）：行内给展示名、
-// 短标识、状态徽标、相对时间与“远程”chip，当前会话高亮。本组件只展示
-// 与上报选择，数据与导航都由工作台视图负责；展示名/状态/远程判定复用
+// 工作台左栏的会话列表（remote-agent 票 08，spec 4.4）：标题行给展示名与
+// “远程”chip，副行给状态徽标与“短标识 · 相对时间”（ui 评审修复 3：短
+// 标识挪到副行与时间并列，行内要素一眼可辨）。本组件只展示与上报选择，
+// 数据与导航都由工作台视图负责；展示名/状态/远程/活动时间取值复用
 // chatWorkspaceModel 纯函数，相对时间复用 formatRelative（超过 24 小时
 // 回退绝对时间，悬停标题保留完整时刻）。
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SessionSummary } from '@/api/schema'
 import { formatDate } from '@/utils/format'
-import { isRemoteSession, relativeLabel, sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
+import { isRemoteSession, relativeLabel, sessionActivityISO, sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
 
 const props = defineProps<{ sessions: SessionSummary[]; currentID: string }>()
 
@@ -30,22 +31,21 @@ interface RowView {
 
 // rows 全部新对象：输入数组不被改动（不可变约定）。
 const rows = computed<RowView[]>(() =>
-  props.sessions.map((session) => ({
-    id: session.id,
-    name: sessionDisplayName(session),
-    shortKey: session.short_key,
-    remote: isRemoteSession(session),
-    stateKey: stateLabelKey(session.state),
-    state: session.state ?? 'idle',
-    time:
-      session.last_event_at !== undefined && session.last_event_at !== null
-        ? relativeLabel(session.last_event_at, new Date(), t)
-        : '',
-    timeTitle:
-      session.last_event_at !== undefined && session.last_event_at !== null
-        ? formatDate(session.last_event_at)
-        : '',
-  })),
+  props.sessions.map((session) => {
+    // 活动时间（ui 评审修复 3）：last_event_at 优先、created_at 兜底（远程
+    // 链路的服务端目前不回填 last_event_at）；都缺为空串，不渲染时间。
+    const activityISO = sessionActivityISO(session)
+    return {
+      id: session.id,
+      name: sessionDisplayName(session),
+      shortKey: session.short_key,
+      remote: isRemoteSession(session),
+      stateKey: stateLabelKey(session.state),
+      state: session.state ?? 'idle',
+      time: activityISO === '' ? '' : relativeLabel(activityISO, new Date(), t),
+      timeTitle: activityISO === '' ? '' : formatDate(activityISO),
+    }
+  }),
 )
 </script>
 
@@ -64,7 +64,6 @@ const rows = computed<RowView[]>(() =>
     >
       <span class="chat-session-list__head">
         <span class="chat-session-list__name">{{ row.name }}</span>
-        <span v-if="row.shortKey !== ''" class="chat-session-list__key tabular" data-testid="chat-session-key">{{ row.shortKey }}</span>
         <span v-if="row.remote" class="chat-session-list__remote" data-testid="chat-session-remote">{{ t('sessions.remoteSource') }}</span>
       </span>
       <span class="chat-session-list__meta">
@@ -74,8 +73,19 @@ const rows = computed<RowView[]>(() =>
           :class="`chat-session-list__state--${row.state}`"
           data-testid="chat-session-state"
         >{{ t(row.stateKey) }}</span>
-        <span v-if="row.time !== ''" class="chat-session-list__time tabular" data-testid="chat-session-time" :title="row.timeTitle">
-          {{ row.time }}
+        <!-- 副行时间戳（ui 评审修复 3）：短标识 · 相对时间；只缺短标识只
+             给时间，只缺时间只给短标识，分隔点不落单。悬停给完整时刻。 -->
+        <span
+          v-if="row.shortKey !== '' || row.time !== ''"
+          class="chat-session-list__stamp"
+          data-testid="chat-session-stamp"
+          :title="row.timeTitle"
+        >
+          <span v-if="row.shortKey !== ''" class="chat-session-list__key tabular" data-testid="chat-session-key">{{ row.shortKey }}</span>
+          <span v-if="row.shortKey !== '' && row.time !== ''" class="chat-session-list__dot">·</span>
+          <span v-if="row.time !== ''" class="chat-session-list__time tabular" data-testid="chat-session-time">
+            {{ row.time }}
+          </span>
         </span>
       </span>
     </button>
@@ -128,7 +138,8 @@ const rows = computed<RowView[]>(() =>
     white-space: nowrap;
   }
 
-  // 短标识与“远程”chip：与 /sessions 列表行同一徽标形态。
+  // 短标识（副行时间戳内）与“远程”chip（标题行）：与 /sessions 列表行
+  // 同一徽标形态。
   &__key {
     flex-shrink: 0;
     font-size: var(--fs-11);
@@ -181,6 +192,21 @@ const rows = computed<RowView[]>(() =>
       background: transparent;
       color: var(--ink-4);
     }
+  }
+
+  // 副行时间戳（ui 评审修复 3）：“短标识 · 相对时间”靠右成组，窄行下
+  // 整组截断不散架。
+  &__stamp {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  &__dot {
+    flex-shrink: 0;
+    font-size: var(--fs-12);
+    color: var(--ink-4);
   }
 
   &__time {

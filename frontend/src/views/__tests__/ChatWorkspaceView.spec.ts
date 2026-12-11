@@ -23,6 +23,15 @@ vi.mock('@/api/endpoints', () => ({
   sendSessionMessage: vi.fn(),
 }))
 
+// vant 只替身 showToast（jsdom 里 toast 异步挂载，节点断言不稳）：组件
+// 全量照旧装配，UI 渲染不受影响，报错路径断言落在调用上。
+const showToastMock = vi.hoisted(() => vi.fn())
+
+vi.mock('vant', async () => {
+  const actual = await vi.importActual<typeof import('vant')>('vant')
+  return { ...actual, showToast: showToastMock }
+})
+
 const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)
 const getClaudeSession = vi.mocked(endpoints.getClaudeSession)
 const listSessionMessages = vi.mocked(endpoints.listSessionMessages)
@@ -111,6 +120,18 @@ function deltaEvent(claudeSessionID: string, seq: number): StreamEvent {
   }
 }
 
+// agentMessageEvent 造一条 agent.message 轻量信号（载荷只有会话 ID 与
+// max_seq，正文按 seq 回拉）：轮次进展的服务端信号，工作台据此刷新详情。
+function agentMessageEvent(claudeSessionID: string, seq: number): StreamEvent {
+  return {
+    seq,
+    type: StreamEventType.AgentMessage,
+    ref_id: claudeSessionID,
+    payload: { claude_session_id: claudeSessionID, max_seq: 1 },
+    created_at: '2026-01-02T00:10:00Z',
+  }
+}
+
 function rowOf(wrapper: VueWrapper, sessionID: string): ReturnType<VueWrapper['find']> {
   return wrapper.find(`[data-testid="chat-session-item"][data-session-id="${sessionID}"]`)
 }
@@ -131,6 +152,7 @@ beforeEach(() => {
   listSessionMessages.mockReset()
   sendSessionMessage.mockReset()
   pushMock.mockReset()
+  showToastMock.mockReset()
   listClaudeSessions.mockResolvedValue([sessionRow()])
   getClaudeSession.mockImplementation(async (id: string) => detailRow({ id }))
   listSessionMessages.mockResolvedValue({ messages: [], has_more: false })
@@ -256,6 +278,9 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(wrapper.find('[data-testid="chat-main"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-pick-empty"]').text()).toContain('选择一个会话')
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(false)
+    // ui 评审修复 5②：桌面有全局侧栏（/chat 唯一需要返回箭头的是无
+    // chrome 的窄屏列表态），列表头不放返回箭头。
+    expect(wrapper.find('[data-testid="chat-side-back"]').exists()).toBe(false)
   })
 
   it('非远程会话：主区提示不渲染对话面板，也不拉消息流', async () => {
@@ -303,5 +328,137 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
 
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('会话不存在')
+  })
+
+  // —— ui 评审修复 4【中】：主区头部状态感知 ——
+
+  it('主区头部：“标题 · 短标识” + 运行中徽标', async () => {
+    stubWide(true)
+    const wrapper = mountWorkspace()
+    await flush()
+
+    const headerTitle = wrapper.find('.app-header__title')
+    expect(headerTitle.text()).toBe('hermes · c3d4')
+    const badge = wrapper.find('[data-testid="chat-main-state"]')
+    expect(badge.exists()).toBe(true)
+    expect(badge.text()).toBe('进行中')
+  })
+
+  it('头部徽标随状态取词：空闲与已结束各自成词，未知状态不给徽标', async () => {
+    stubWide(true)
+    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'idle' }))
+    const idle = mountWorkspace()
+    await flush()
+    expect(idle.find('[data-testid="chat-main-state"]').text()).toBe('空闲')
+
+    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'ended' }))
+    const ended = mountWorkspace()
+    await flush()
+    expect(ended.find('[data-testid="chat-main-state"]').text()).toBe('已结束')
+
+    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'weird' }))
+    const unknown = mountWorkspace()
+    await flush()
+    expect(unknown.find('[data-testid="chat-main-state"]').exists()).toBe(false)
+  })
+
+  it('未选会话：主区无头部，不给徽标', async () => {
+    stubWide(true)
+    routeParams.value = {}
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('.app-header__title').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-main-state"]').exists()).toBe(false)
+  })
+
+  it('短标识为空：头部只给标题，不给“ · ”尾巴', async () => {
+    stubWide(true)
+    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, short_key: '' }))
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('.app-header__title').text()).toBe('hermes')
+  })
+
+  // —— ui 评审修复 5①：steering 提示只在 running 为真时显示。传递链本身
+  // 无误（state === 'running'），真因是工作台的详情快照只拉一次：服务端
+  // 不发 session.updated，一轮结束（running→idle）web 无从知晓，steering
+  // 便常驻。修复=agent.message（终稿落库）与 turn_finished 提醒（本会话）
+  // 触发详情静默刷新，列表徽标同拍保真。 ---
+
+  it('轮次信号触发详情静默刷新：空闲后徽标与 steering 收敛，面板不重挂', async () => {
+    stubWide(true)
+    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'running' }))
+    const wrapper = mountWorkspace()
+    await flush()
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('进行中')
+    expect(wrapper.find('[data-testid="chat-steering"]').exists()).toBe(true)
+
+    // 一轮结束：终稿落库（agent.message），此刻详情已是 idle。
+    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'idle' }))
+    dispatchEvent(agentMessageEvent('sess-a', 1))
+    await flush()
+
+    expect(getClaudeSession).toHaveBeenLastCalledWith('sess-a')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('空闲')
+    expect(wrapper.find('[data-testid="chat-steering"]').exists()).toBe(false)
+    // 静默刷新不清快照：面板不闪 loading/错误态（不重挂）。
+    expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
+    expect(wrapper.find('.van-loading').exists()).toBe(false)
+    // 列表徽标同拍保真。
+    expect(listClaudeSessions).toHaveBeenCalledTimes(2)
+  })
+
+  it('其它会话的 agent.message 与无关事件不触发本工作台刷新', async () => {
+    stubWide(true)
+    const wrapper = mountWorkspace()
+    await flush()
+    const detailCalls = getClaudeSession.mock.calls.length
+    const listCalls = listClaudeSessions.mock.calls.length
+
+    dispatchEvent(agentMessageEvent('other-sess', 2))
+    dispatchEvent({ seq: 3, type: StreamEventType.AgentDelta, ref_id: 'sess-a', payload: { claude_session_id: 'sess-a', block_index: 0, text: 'x' }, created_at: '2026-01-02T00:10:00Z' })
+    await flush()
+
+    expect(getClaudeSession.mock.calls.length).toBe(detailCalls)
+    expect(listClaudeSessions.mock.calls.length).toBe(listCalls)
+  })
+
+  it('turn_finished 提醒（本会话）也触发刷新：终稿缺席时仍收敛', async () => {
+    stubWide(true)
+    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'running' }))
+    const wrapper = mountWorkspace()
+    await flush()
+
+    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'idle' }))
+    dispatchEvent({
+      seq: 5,
+      type: StreamEventType.NoticeCreated,
+      ref_id: 'notice-1',
+      payload: { kind: 'turn_finished', session: { id: 'sess-a', display_name: 'hermes', short_key: 'c3d4', sub_agent: false, exists: true } },
+      created_at: '2026-01-02T00:12:00Z',
+    })
+    await flush()
+
+    expect(getClaudeSession).toHaveBeenLastCalledWith('sess-a')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('空闲')
+    expect(wrapper.find('[data-testid="chat-steering"]').exists()).toBe(false)
+  })
+
+  it('静默刷新失败：保留旧详情不闪错误态，轻提示一次', async () => {
+    stubWide(true)
+    const wrapper = mountWorkspace()
+    await flush()
+
+    getClaudeSession.mockRejectedValueOnce(new ApiError(500, 'internal', 'boom'))
+    dispatchEvent(agentMessageEvent('sess-a', 2))
+    await flush()
+
+    // 旧快照仍在：面板还在，且没有把错误态拉进主区；失败经 toast 轻提示
+    // （不静默吞掉）。
+    expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-session-error"]').exists()).toBe(false)
+    expect(showToastMock).toHaveBeenCalledWith('boom')
   })
 })

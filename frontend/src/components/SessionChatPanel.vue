@@ -285,56 +285,67 @@ async function send(): Promise<void> {
 
 <template>
   <div class="session-chat" :class="{ 'session-chat--full': props.fullHeight }" data-testid="session-chat-tab">
-    <!-- 首拉失败：明确错误态 + 重试，替代会一直转圈的 loading -->
-    <EmptyState
-      v-if="loadFailed && !loaded"
-      compact
-      class="session-chat__error"
-      :text="t('sessions.chatLoadFailed')"
-      data-testid="chat-load-error"
-    >
-      <van-button class="session-chat__retry" size="small" round plain type="primary" data-testid="chat-retry" @click="retryLoad">
-        {{ t('common.retry') }}
-      </van-button>
-    </EmptyState>
-
-    <van-loading v-else-if="!loaded" class="session-chat__loading" />
-
-    <EmptyState v-else-if="isEmpty" compact :text="t('sessions.chatEmpty')" data-testid="chat-empty" />
-
-    <div v-else ref="streamRef" class="session-chat__stream" data-testid="chat-stream" @scroll.passive="onStreamScroll">
-      <template v-for="msg in sortedMessages" :key="msg.seq">
-        <!-- 未知内容类型（含预留的 image）：占位卡，不渲染原文 -->
-        <div v-if="msg.content_type !== 'text'" class="session-chat__unsupported" data-testid="chat-unsupported">
-          {{ t('sessions.chatUnsupported') }}
-        </div>
-        <!-- text 正文渲染 markdown（MarkdownBody 内部经 renderMarkdown 消
-             毒）：user 右对齐气泡、assistant 左对齐气泡、system 居中灰字
-             不套气泡；其余未知角色按左对齐兜底。 -->
-        <div
-          v-else
-          class="session-chat__row"
-          :class="`session-chat__row--${msg.role}`"
-          data-testid="chat-message"
-          :data-seq="msg.seq"
-          :data-role="msg.role"
-        >
-          <MarkdownBody v-if="msg.role !== 'system'" class="session-chat__bubble" :text="msg.text" />
-          <MarkdownBody v-else class="session-chat__system" :text="msg.text" />
-        </div>
-      </template>
-
-      <!-- 流式气泡（票 08）：agent.delta 累积的临时 assistant 气泡，半透明
-           + 打字光标；agent.message 回拉完成后整体清空，终稿以持久化消息
-           为准。放在持久化消息之后，符合“回答正在生成”的阅读顺序。 -->
-      <div
-        v-for="bubble in streaming"
-        :key="bubble.key"
-        class="session-chat__row session-chat__row--assistant"
-        data-testid="chat-streaming"
-        :data-stream-key="bubble.key"
+    <!-- 消息区容器恒存在（ui 评审修复 1）：fullHeight 形态 flex:1 撑开剩余
+         高度，loading/错误/空态分支都渲染在这里——输入区因此恒排在文档流
+         底部（钉底），不再悬浮半空。页签形态容器只是普通包裹，视觉不变。 -->
+    <div class="session-chat__body" data-testid="chat-body">
+      <!-- 首拉失败：明确错误态 + 重试，替代会一直转圈的 loading -->
+      <EmptyState
+        v-if="loadFailed && !loaded"
+        compact
+        class="session-chat__error"
+        :text="t('sessions.chatLoadFailed')"
+        data-testid="chat-load-error"
       >
-        <MarkdownBody class="session-chat__bubble session-chat__bubble--streaming" :text="bubble.text" />
+        <van-button class="session-chat__retry" size="small" round plain type="primary" data-testid="chat-retry" @click="retryLoad">
+          {{ t('common.retry') }}
+        </van-button>
+      </EmptyState>
+
+      <van-loading v-else-if="!loaded" class="session-chat__loading" />
+
+      <EmptyState v-else-if="isEmpty" compact :text="t('sessions.chatEmpty')" data-testid="chat-empty" />
+
+      <div v-else ref="streamRef" class="session-chat__stream" data-testid="chat-stream" @scroll.passive="onStreamScroll">
+        <template v-for="msg in sortedMessages" :key="msg.seq">
+          <!-- 未知内容类型（含预留的 image）：占位卡，不渲染原文 -->
+          <div v-if="msg.content_type !== 'text'" class="session-chat__unsupported" data-testid="chat-unsupported">
+            {{ t('sessions.chatUnsupported') }}
+          </div>
+          <!-- text 正文渲染 markdown（MarkdownBody 内部经 renderMarkdown 消
+               毒）：user 右对齐气泡、assistant 左对齐气泡、system 居中灰字
+               不套气泡；其余未知角色按左对齐兜底。assistant 气泡带防塌缩
+               修饰类（ui 评审修复 2：markdown 列表/短行不收成窄列）。 -->
+          <div
+            v-else
+            class="session-chat__row"
+            :class="`session-chat__row--${msg.role}`"
+            data-testid="chat-message"
+            :data-seq="msg.seq"
+            :data-role="msg.role"
+          >
+            <MarkdownBody
+              v-if="msg.role !== 'system'"
+              class="session-chat__bubble"
+              :class="{ 'session-chat__bubble--assistant': msg.role === 'assistant' }"
+              :text="msg.text"
+            />
+            <MarkdownBody v-else class="session-chat__system" :text="msg.text" />
+          </div>
+        </template>
+
+        <!-- 流式气泡（票 08）：agent.delta 累积的临时 assistant 气泡，半透明
+             + 打字光标；agent.message 回拉完成后整体清空，终稿以持久化消息
+             为准。放在持久化消息之后，符合“回答正在生成”的阅读顺序。 -->
+        <div
+          v-for="bubble in streaming"
+          :key="bubble.key"
+          class="session-chat__row session-chat__row--assistant"
+          data-testid="chat-streaming"
+          :data-stream-key="bubble.key"
+        >
+          <MarkdownBody class="session-chat__bubble session-chat__bubble--assistant session-chat__bubble--streaming" :text="bubble.text" />
+        </div>
       </div>
     </div>
 
@@ -380,18 +391,33 @@ async function send(): Promise<void> {
   flex-direction: column;
   gap: var(--sp-3);
 
-  // 工作台全高形态（票 08）：根元素吃掉容器剩余高度，消息区内部滚动，
-  // 输入区贴底（含安全区）。页签里维持 60vh 的内嵌形态，不受影响。
+  // 工作台全高形态（票 08）：根元素吃掉容器剩余高度，消息区容器 flex:1
+  // 撑开（ui 评审修复 1：loading/错误/空态分支也在容器里，输入区恒钉底，
+  // 含安全区），消息流内部滚动。空态/加载/错误在容器内垂直居中。页签里
+  // 维持 60vh 的内嵌形态，不受影响。
   &--full {
     flex: 1;
     min-height: 0;
     height: 100%;
+
+    .session-chat__body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
 
     .session-chat__stream {
       flex: 1;
       min-height: 0;
       max-height: none;
     }
+  }
+
+  // 消息区容器（ui 评审修复 1）：恒存在的包裹层。页签形态不参与伸缩，
+  // 分支元素按文档流排在输入区之前（与旧版一致）。
+  &__body {
+    min-height: 0;
   }
 
   &__loading {
@@ -450,6 +476,18 @@ async function send(): Promise<void> {
     font-size: var(--fs-13);
     overflow-wrap: anywhere;
     word-break: break-word;
+  }
+
+  // assistant 气泡防塌缩（ui 评审修复 2）：markdown 有序列表/短行时
+  // shrink-to-fit 会把气泡收成窄列——给一块地板（面板宽 30% 与 220px
+  // 取小者）。底色用白（--surface）加描边与极软投影（与列表卡片同一
+  // 形态）：旧 --surface-2 与面板底色（--bg）几乎不可辨，气泡边界看
+  // 不出来。user 气泡保持 min-width: 0。
+  &__bubble--assistant {
+    min-width: min(220px, 30%);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-xs);
   }
 
   &__system {
