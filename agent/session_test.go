@@ -337,3 +337,91 @@ func TestSessionStart_SpawnFailureReleasesSlot(t *testing.T) {
 	assert.Equal(t, "spawn_failed", frames[0].Error)
 	assert.Equal(t, 0, m.Count(), "spawn 失败应释放占位")
 }
+
+// —— 票 10 场景 C：发送到已退出会话的自动续开 ——
+
+// 自动续开全链路（票 10 场景 C）：进程退出（stop 收尾）后再发
+// message.send，按帧上的 cwd 原地 --resume 重启进程并投递——整轮
+// spawning→running→回显落库→result→idle 照常走，消息不再凭空消失。
+func TestSessionMessageSend_AutoResumesExitedSession(t *testing.T) {
+	m, up := newTestManager(t, nil)
+	folder := startOf(m)
+	startSession(t, m, folder, "row-1", "sid-1", "第一条")
+	up.awaitFrames(t, 2) // spawning + running
+
+	// 第一轮走完（idle），随后 stop 让进程退出、句柄释放。
+	waitForState(t, up, agentserver.SessionStateIdle, 10*time.Second)
+	m.HandleCommand(agentserver.Frame{Type: agentserver.FrameSessionStop, SessionRowID: "row-1"})
+	waitForState(t, up, agentserver.SessionStateExited, 10*time.Second)
+	require.Equal(t, 0, m.Count(), "退出后本地无存活会话")
+
+	// 服务器对已退出会话转发 message.send（帧带 cwd，票 10 场景 C）。
+	m.HandleCommand(agentserver.Frame{
+		Type:            agentserver.FrameMessageSend,
+		SessionRowID:    "row-1",
+		ClaudeSessionID: "sid-1",
+		Cwd:             folder,
+		Text:            "续聊消息",
+	})
+
+	// 自动续开：新一轮 spawning→running，回显与整轮照常上传，最后 idle。
+	waitForState(t, up, agentserver.SessionStateSpawning, 10*time.Second)
+	waitForState(t, up, agentserver.SessionStateRunning, 10*time.Second)
+	require.Eventually(t, func() bool {
+		for _, f := range up.snapshot() {
+			if f.Type != agentserver.FrameMessagesAppend || f.ClaudeSessionID != "row-1" {
+				continue
+			}
+			for _, msg := range f.Messages {
+				if msg.Role == "user" && msg.Text == "续聊消息" {
+					return true
+				}
+			}
+		}
+		return false
+	}, 10*time.Second, 10*time.Millisecond, "续开后的消息经回放落库")
+	require.Equal(t, 1, m.Count(), "续开占用一个会话名额")
+	waitForState(t, up, "idle", 10*time.Second)
+}
+
+// 自动续开的边界：cwd 缺失（旧服务器帧）回 unknown_session（语义不变）；
+// cwd 在白名单外回 folder_not_allowed（具体代码比 unknown_session 可排障）。
+func TestSessionMessageSend_AutoResumeBoundaries(t *testing.T) {
+	m, up := newTestManager(t, nil)
+
+	// cwd 缺失：维持 unknown_session（向后兼容）。
+	m.HandleCommand(agentserver.Frame{
+		Type:            agentserver.FrameMessageSend,
+		SessionRowID:    "row-x",
+		ClaudeSessionID: "sid-x",
+		Text:            "hi",
+	})
+	frames := up.awaitFrames(t, 1)
+	assert.Equal(t, "unknown_session", frames[0].Error)
+	assert.Equal(t, 0, m.Count())
+
+	// cwd 在白名单外：folder_not_allowed，不 spawn。
+	m.HandleCommand(agentserver.Frame{
+		Type:            agentserver.FrameMessageSend,
+		SessionRowID:    "row-x",
+		ClaudeSessionID: "sid-x",
+		Cwd:             `D:/not-in-whitelist`,
+		Text:            "hi",
+	})
+	frames = up.awaitFrames(t, 2)
+	assert.Equal(t, "folder_not_allowed", frames[1].Error)
+	assert.Equal(t, 0, m.Count())
+}
+
+// waitForState 等上游出现过某个状态帧。
+func waitForState(t *testing.T, up *fakeUpstream, state string, timeout time.Duration) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		for _, f := range up.snapshot() {
+			if f.Type == agentserver.FrameSessionState && f.State == state {
+				return true
+			}
+		}
+		return false
+	}, timeout, 10*time.Millisecond, "应出现 %s 状态帧", state)
+}

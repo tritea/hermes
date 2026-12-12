@@ -1,0 +1,275 @@
+.session-chat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+
+  // 工作台全高形态（票 08）：根元素吃掉容器剩余高度，消息区容器 flex:1
+  // 撑开（ui 评审修复 1：loading/错误/空态分支也在容器里，输入区恒钉底，
+  // 含安全区），消息流内部滚动。空态/加载/错误在容器内垂直居中。页签里
+  // 维持 60vh 的内嵌形态，不受影响。
+  &--full {
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+
+    .session-chat__body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .session-chat__stream {
+      flex: 1;
+      min-height: 0;
+      max-height: none;
+    }
+  }
+
+  // 消息区容器（ui 评审修复 1）：恒存在的包裹层。页签形态不参与伸缩，
+  // 分支元素按文档流排在输入区之前（与旧版一致）。
+  &__body {
+    min-height: 0;
+  }
+
+  &__loading {
+    padding: var(--sp-6);
+    text-align: center;
+  }
+
+  &__retry {
+    margin-top: var(--sp-2);
+  }
+
+  // 消息流：纵向排列，行内按角色对齐；内部滚动承载自动跟随（上翻查看
+  // 历史时不被新消息拉回）。overscroll-behavior 防止滚到边界时带动整页。
+  &__stream {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    max-height: 60vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  &__row {
+    display: flex;
+    min-width: 0;
+
+    &--user {
+      justify-content: flex-end;
+
+      .session-chat__bubble {
+        background: var(--accent);
+        color: #fff;
+      }
+
+      // 发送失败的回显副本（票 10）：换警示底色，状态小字与就地操作转红。
+      &[data-status='failed'] {
+        .session-chat__bubble--echo {
+          background: var(--danger-tint);
+          color: var(--danger);
+        }
+
+        .session-chat__echo-meta,
+        .session-chat__echo-action {
+          color: var(--danger);
+        }
+
+        .session-chat__echo-action {
+          background: transparent;
+          border: 1px solid var(--danger);
+        }
+      }
+    }
+
+    &--assistant {
+      justify-content: flex-start;
+    }
+
+    // system：灰色居中小字，不套气泡。
+    &--system {
+      justify-content: center;
+    }
+  }
+
+  &__bubble {
+    // min-width: 0 + overflow-wrap：长 URL/长单词不把气泡撑破（flex 子项
+    // 默认 min-width:auto 会被内容顶宽）。
+    min-width: 0;
+    max-width: 86%;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--radius-md);
+    background: var(--surface-2);
+    color: var(--ink-1);
+    font-size: var(--fs-13);
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  // assistant 气泡防塌缩（ui 评审修复 2）：markdown 有序列表/短行时
+  // shrink-to-fit 会把气泡收成窄列——给一块地板（面板宽 30% 与 220px
+  // 取小者）。底色用白（--surface）加描边与极软投影（与列表卡片同一
+  // 形态）：旧 --surface-2 与面板底色（--bg）几乎不可辨，气泡边界看
+  // 不出来。user 气泡保持 min-width: 0。
+  &__bubble--assistant {
+    min-width: min(220px, 30%);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-xs);
+  }
+
+  &__system {
+    min-width: 0;
+    max-width: 92%;
+    color: var(--ink-4);
+    font-size: var(--fs-12);
+    text-align: center;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  // 流式中的气泡（票 08）：半透明 + 打字光标；终稿替换后光标消失。
+  &__bubble--streaming {
+    opacity: 0.85;
+
+    &::after {
+      content: '▍';
+      margin-left: 2px;
+      color: var(--ink-3);
+      animation: chat-cursor 1s steps(2, start) infinite;
+    }
+  }
+
+  // 回显副本（票 10）：user 侧气泡（主色底），附状态小字；失败的副本
+  // 换红字并带就地操作。
+  &__bubble--echo {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+  }
+
+  &__echo-text {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  &__echo-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-11);
+    color: rgba(255, 255, 255, 0.82);
+  }
+
+  &__echo-status {
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__echo-action {
+    border: none;
+    background: rgba(255, 255, 255, 0.18);
+    color: #fff;
+    border-radius: 6px;
+    padding: 0 6px;
+    font-size: var(--fs-11);
+    cursor: pointer;
+  }
+
+  // 权限决策痕迹（票 09 场景 A）：system 行同款灰字，带左侧图标点。
+  &__trace {
+    align-self: center;
+    max-width: 92%;
+    font-size: var(--fs-12);
+    color: var(--ink-4);
+    text-align: center;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+
+    &::before {
+      content: '·';
+      margin-right: 4px;
+    }
+  }
+
+  // 占位卡（未知内容类型）：虚线弱提示，与收件箱分区空态同一形态。
+  &__unsupported {
+    align-self: center;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-md);
+    font-size: var(--fs-12);
+    color: var(--ink-4);
+  }
+
+  &__composer {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    // 移动端安全区：输入区不贴着 iPhone 底部横条。
+    padding-bottom: calc(var(--sp-1) + env(safe-area-inset-bottom, 0px));
+  }
+
+  &__steering,
+  &__ended {
+    align-self: flex-end;
+    font-size: var(--fs-12);
+    color: var(--ink-3);
+  }
+
+  // 正在生成指示（票 10）：运行中即出现（不等第一个 delta），呼吸圆点
+  // 表达活动；减弱动效偏好下退化为静态点。
+  &__generating {
+    align-self: flex-end;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--fs-12);
+    color: var(--accent-strong);
+  }
+
+  &__generating-dots {
+    font-size: 8px;
+    color: var(--accent);
+    animation: chat-breathe 1.2s ease-in-out infinite;
+  }
+
+  &__compose-row {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--sp-2);
+  }
+
+  &__input {
+    flex: 1;
+    min-width: 0;
+    border-radius: var(--radius-md);
+    background: var(--surface-2);
+    padding: var(--sp-1) var(--sp-2);
+  }
+}
+
+// 打字光标闪烁；减弱动效偏好下退化为常显光标。
+@keyframes chat-cursor {
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes chat-breathe {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-chat__bubble--streaming::after {
+    animation: none;
+  }
+
+  .session-chat__generating-dots {
+    animation: none;
+  }
+}

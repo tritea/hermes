@@ -1,0 +1,179 @@
+// 对话内权限卡的 IO 编排（remote-agent 票 09）：pending 拉取、事件并卡、
+// 就地决策与痕迹拉取。数组操作在 chatPermissions.ts（纯函数，单测钉住），
+// 这里只做请求与事件载荷到视图状态的编排；SessionChatPanel 挂载时调用
+// 本组合式函数（setup 上下文）。
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { showToast } from 'vant'
+import { ApiError } from '@/api/client'
+import { getRequestDetail, getSettings, listRequestsHistory, submitDecision } from '@/api/endpoints'
+import type { DecisionBody } from '@/api/endpoints'
+import { parseContentView } from '@/api/requestContent'
+import { requestSummarySchema } from '@/api/schema'
+import type { RequestSummary } from '@/api/schema'
+import { StreamEventType } from '@/api/schema'
+import type { StreamEvent } from '@/api/schema'
+import type { ChatPermCard, ChatPermTrace } from '@/components/chatPermissions'
+import {
+  markPermDecided,
+  permDecidedStatusOf,
+  removePermCard,
+  toPermTraces,
+  upsertPermCard,
+} from '@/components/chatPermissions'
+
+// PERM_TRACE_LIMIT 是消息流里历史决策痕迹的上限（2026-12-12 场景 A）：
+// 只回放最近 5 条，更早的过程让位给请求历史页。
+export const PERM_TRACE_LIMIT = 5
+
+// useChatPermCards 的入参：sessionID 取值函数（面板 props 的响应式读取）。
+export interface PermCardsDeps {
+  sessionID: () => string
+}
+
+export function useChatPermCards(deps: PermCardsDeps) {
+  const { t } = useI18n({ useScope: 'global' })
+
+  const permCards = ref<ChatPermCard[]>([])
+  const permTraces = ref<ChatPermTrace[]>([])
+  // denyOnTimeout 是用户设置里的超时兜底开关：卡上的“约 N 秒后自动拒绝”
+  // 提示只在开启时出现（关闭时超时只是放行沉默，不该吓用户）。读设置失败
+  // 按开启收——超时拒绝是多数部署的默认语义。
+  const denyOnTimeout = ref(true)
+
+  // pendingPermCards 是底部卡区的卡（位置固定）：已决策的卡离开这里，
+  // 进入时间线随流上滚。
+  const pendingPermCards = computed(() => permCards.value.filter((card) => card.status === 'pending'))
+
+  // fetchPermContent 拉一次请求详情取工具输入的代码块文本：permission 的
+  // content 是保留原样的 tool_input，Bash 拆 command 单独成块；解析失败退
+  // 回原样 JSON。失败静默（卡上还有摘要行兜底），不打断对话流。
+  async function fetchPermContent(requestID: string): Promise<void> {
+    try {
+      const detail = await getRequestDetail(requestID)
+      const view = parseContentView(detail.kind, detail.content)
+      const text = view.permission?.bash?.command ?? view.rawText
+      permCards.value = permCards.value.map((card) => (card.id === requestID ? { ...card, contentText: text } : card))
+    } catch {
+      // 正文拉不到就停留在摘要：卡片的主职能（批准/拒绝）不受影响。
+    }
+  }
+
+  // addPermCard 从事件载荷收一张卡：载荷先过 requestSummarySchema（服务端
+  // 摘要视图，带 session 块），会话不匹配返回——错误/别人的载荷不触发 UI。
+  // 卡只管权限类（question/plan 走收件箱，票 09 范围）。
+  function addPermCard(payload: unknown): void {
+    const parsed = requestSummarySchema.safeParse(payload)
+    if (!parsed.success) return
+    const item = parsed.data
+    if (item.session.id !== deps.sessionID()) return
+    if (item.kind !== 'permission') return
+    if (permDecidedStatusOf(item.status) !== null) return // 只收 pending
+    permCards.value = upsertPermCard(permCards.value, item)
+    void fetchPermContent(item.id)
+  }
+
+  // onPermUpdated 处理 request.updated：还在 pending 就刷新剩余窗口；离开
+  // pending 就把卡转已决策态（本地决策先行的场合这里是对账，幂等）。
+  function onPermUpdated(payload: unknown): void {
+    const parsed = requestSummarySchema.safeParse(payload)
+    if (!parsed.success) return
+    const item = parsed.data
+    if (item.session.id !== deps.sessionID()) return
+    const decided = permDecidedStatusOf(item.status)
+    if (decided === null) {
+      permCards.value = upsertPermCard(permCards.value, item)
+      return
+    }
+    permCards.value = markPermDecided(permCards.value, item.id, decided)
+  }
+
+  // decidePerm 提交一次就地决策：成功本地先转已决策态（request.updated 随
+  // 后到达时 markPermDecided 幂等收尾）；409 说明请求已被别处处理——重读
+  // 详情按真实终态落卡，读不到就收走卡片；其余失败轻提示并复位在途标记。
+  async function decidePerm(card: ChatPermCard, body: DecisionBody): Promise<void> {
+    permCards.value = permCards.value.map((it) => (it.id === card.id ? { ...it, deciding: true } : it))
+    try {
+      const result = await submitDecision(card.id, body)
+      permCards.value = markPermDecided(permCards.value, card.id, permDecidedStatusOf(result.status) ?? 'handled')
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'request_not_pending') {
+        try {
+          const detail = await getRequestDetail(card.id)
+          permCards.value = markPermDecided(permCards.value, card.id, permDecidedStatusOf(detail.status) ?? 'handled')
+        } catch {
+          permCards.value = removePermCard(permCards.value, card.id)
+        }
+        showToast(t('sessions.chatPermConflict'))
+        return
+      }
+      permCards.value = permCards.value.map((it) => (it.id === card.id ? { ...it, deciding: false } : it))
+      showToast(err instanceof ApiError ? err.message : t('sessions.chatPermDecideFailed'))
+    }
+  }
+
+  // loadPermCards 挂载时拉本会话的 pending 权限（场景 A：离开后回来，卡还
+  // 在）。失败静默：对话流的主职能（消息）不依赖它们，下一条 request 事件
+  // 会再来。
+  async function loadPermCards(): Promise<void> {
+    try {
+      const { items } = await listRequestsHistory({ status: 'pending', session_id: deps.sessionID(), kind: 'permission', limit: 50, page: 1 })
+      for (const item of items as RequestSummary[]) {
+        if (item.kind !== 'permission') continue
+        permCards.value = upsertPermCard(permCards.value, item)
+        void fetchPermContent(item.id)
+      }
+    } catch {
+      // 挂载拉取失败不进错误态。
+    }
+  }
+
+  // loadPermTraces 拉近期已终态的权限做消息流痕迹（上限 5 条，场景 A）。
+  async function loadPermTraces(): Promise<void> {
+    try {
+      const { items } = await listRequestsHistory({
+        status: 'done',
+        session_id: deps.sessionID(),
+        kind: 'permission',
+        limit: PERM_TRACE_LIMIT,
+        page: 1,
+      })
+      permTraces.value = toPermTraces(items.slice(0, PERM_TRACE_LIMIT))
+    } catch {
+      // 痕迹是辅助信息：失败留空，不打断面板。
+    }
+  }
+
+  // loadDenyPolicy 读用户设置的超时兜底开关（失败按开启收，见上）。
+  async function loadDenyPolicy(): Promise<void> {
+    try {
+      const settings = await getSettings()
+      denyOnTimeout.value = settings.deny_on_timeout
+    } catch {
+      denyOnTimeout.value = true
+    }
+  }
+
+  // onStreamEvent 把一条序列事件交给卡状态机（request.created/updated）。
+  function onStreamEvent(ev: StreamEvent): void {
+    if (ev.type === StreamEventType.RequestCreated) addPermCard(ev.payload)
+    if (ev.type === StreamEventType.RequestUpdated) onPermUpdated(ev.payload)
+  }
+
+  return {
+    permCards,
+    permTraces,
+    denyOnTimeout,
+    pendingPermCards,
+    decidePerm,
+    loadPermCards,
+    loadPermTraces,
+    loadDenyPolicy,
+    onStreamEvent,
+    // pendingCount 供父层“等待审批”徽标消费（watch 由面板接 emit）。
+    pendingCount: computed(() => permCards.value.filter((card) => card.status === 'pending').length),
+    watchPendingCount: (onChange: (count: number) => void) => {
+      watch(() => permCards.value.filter((card) => card.status === 'pending').length, onChange)
+    },
+  }
+}

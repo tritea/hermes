@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strconv"
 	"sync"
@@ -191,40 +192,16 @@ func (m *SessionManager) handlePermissionDecision(frame agentserver.Frame) {
 }
 
 // handleStart 处理 session.start：白名单校验（不在 → 回 error，不 spawn）、
-// 并发上限、spawn、首条消息、spawning 状态上报。
+// 并发上限、spawn、首条消息、spawning 状态上报。spawn 的公共路径在
+// spawnAndRun（票 10 起与 resume/自动续开共用）。
 func (m *SessionManager) handleStart(frame agentserver.Frame) {
 	if frame.SessionRowID == "" || frame.ClaudeSessionID == "" {
 		m.sessionError(frame, "invalid_frame")
 		return
 	}
-	if !m.cwdAllowed(frame.Cwd) {
-		// WHY 不 spawn：服务器永远无法命令代理访问白名单外目录（spec 3 决策 6）。
-		m.sessionError(frame, "folder_not_allowed")
-		return
+	if err := m.spawnAndRun(frame, "start", frame.Text); err != nil {
+		m.sessionError(frame, err.Error())
 	}
-	if !m.reserveSlot(frame) {
-		m.sessionError(frame, "session_limit")
-		return
-	}
-	proc, err := spawnClaude(context.Background(), m.cfg.ClaudePath, frame.Cwd,
-		claudeArgs("start", frame.ClaudeSessionID))
-	if err != nil {
-		m.releaseSlot(frame.SessionRowID)
-		m.cfg.Log.Warn("failed to spawn claude", "row_id", frame.SessionRowID, "err", err)
-		m.sessionError(frame, "spawn_failed")
-		return
-	}
-	sess := &managedSession{
-		rowID:     frame.SessionRowID,
-		claudeSID: frame.ClaudeSessionID,
-		state:     stateSpawning,
-		proc:      proc,
-	}
-	m.mu.Lock()
-	m.sessions[frame.SessionRowID] = sess
-	m.mu.Unlock()
-	m.reportState(sess, stateSpawning)
-	go m.runSession(sess, frame.Text)
 }
 
 // handleResume 处理 session.resume：原地续开（同 id）或分叉续开
@@ -235,25 +212,33 @@ func (m *SessionManager) handleResume(frame agentserver.Frame) {
 		m.sessionError(frame, "invalid_frame")
 		return
 	}
-	if !m.cwdAllowed(frame.Cwd) {
-		m.sessionError(frame, "folder_not_allowed")
-		return
-	}
-	if !m.reserveSlot(frame) {
-		m.sessionError(frame, "session_limit")
-		return
-	}
 	kind := "resume"
 	if frame.Fork {
 		kind = "fork"
+	}
+	if err := m.spawnAndRun(frame, kind, frame.Text); err != nil {
+		m.sessionError(frame, err.Error())
+	}
+}
+
+// spawnAndRun 是 start/resume/自动续开共用的注册式 spawn：白名单校验（不
+// 在 → 不 spawn，spec 3 决策 6：服务器永远无法命令代理访问白名单外目录）、
+// 并发上限占位、spawn、登记、spawning 状态上报、起会话循环。返回的错误
+// 串就是回给服务器的错误帧代码（folder_not_allowed/session_limit/
+// spawn_failed），调用方原样回帧。
+func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage string) error {
+	if !m.cwdAllowed(frame.Cwd) {
+		return errors.New("folder_not_allowed")
+	}
+	if !m.reserveSlot(frame) {
+		return errors.New("session_limit")
 	}
 	proc, err := spawnClaude(context.Background(), m.cfg.ClaudePath, frame.Cwd,
 		claudeArgs(kind, frame.ClaudeSessionID))
 	if err != nil {
 		m.releaseSlot(frame.SessionRowID)
-		m.cfg.Log.Warn("failed to spawn claude for resume", "row_id", frame.SessionRowID, "err", err)
-		m.sessionError(frame, "spawn_failed")
-		return
+		m.cfg.Log.Warn("failed to spawn claude", "row_id", frame.SessionRowID, "kind", kind, "err", err)
+		return errors.New("spawn_failed")
 	}
 	sess := &managedSession{
 		rowID:     frame.SessionRowID,
@@ -265,16 +250,41 @@ func (m *SessionManager) handleResume(frame agentserver.Frame) {
 	m.sessions[frame.SessionRowID] = sess
 	m.mu.Unlock()
 	m.reportState(sess, stateSpawning)
-	go m.runSession(sess, frame.Text)
+	go m.runSession(sess, firstMessage)
+	return nil
+}
+
+// tryAutoResume 对“行无存活进程”的 message.send 做原地续开后投递（票 10
+// 场景 C）：帧带 cwd 与会话键（服务器侧会话行的权威数据，commands.go 的
+// SendMessage 恒带）才尝试；白名单与并发上限照旧（同一把尺子）。接管成
+// 功或已回具体错误帧时返回 true（调用方不再回 unknown_session）；帧缺
+// cwd（旧服务器）返回 false——unknown_session 语义保持不变。
+func (m *SessionManager) tryAutoResume(frame agentserver.Frame) bool {
+	if frame.Cwd == "" || frame.ClaudeSessionID == "" || frame.SessionRowID == "" {
+		return false
+	}
+	if err := m.spawnAndRun(frame, "resume", frame.Text); err != nil {
+		// 续开被拒（白名单外/超限/spawn 失败）：回具体错误帧——服务器侧
+		// 只记日志，具体代码比 unknown_session 更可排障。
+		m.sessionError(frame, err.Error())
+		return true
+	}
+	return true
 }
 
 // handleMessageSend 处理 message.send：spawning 排队、running/idle 直写
-// （idle 的直写就是下一轮的开始）、其余回 unknown_session。
+// （idle 的直写就是下一轮的开始）、无存活进程时先试自动续开（票 10 场景
+// C）：帧带 cwd（服务器侧会话行的权威数据）就按原会话 --resume 重启进程
+// 再投递——等效于 claude code 里直接继续打字，ADR-0014 原地续开
+// （fork=false），消息不再凭空消失。cwd 缺失（旧服务器帧）回 unknown_session。
 func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
 	m.mu.Lock()
 	sess, ok := m.sessions[frame.SessionRowID]
 	if !ok {
 		m.mu.Unlock()
+		if m.tryAutoResume(frame) {
+			return
+		}
 		m.sessionError(frame, "unknown_session")
 		return
 	}

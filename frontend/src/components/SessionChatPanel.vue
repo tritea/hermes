@@ -3,24 +3,40 @@
 // 显示（页签显隐由 SessionDetailView 按 session.source 把关）。消息流按
 // seq 升序渲染；REST 按 after=本地最大 seq 增量拉（循环翻到 has_more=
 // false），agent.message 只是一条轻量信号（载荷只有 claude_session_id 与
-// max_seq，不含正文）——正文一律回拉接口，服务端是消息的唯一权威，前端
-// 不做本地插值。发送走 POST /sessions/{id}/messages：回合中发送由服务端
-// 并入当前轮（steering），成功后只清空输入框，新消息等事件回流。
+// max_seq，不含正文）——正文一律回拉接口，服务端是消息的唯一权威。
+// 发送走 POST /sessions/{id}/messages：回合中发送由服务端并入当前轮
+// （steering）。票 10 起发送有本地回显（乐观 UI）：副本标“发送中”，
+// 服务端回放到达后按文本+水位对账转“已送达”，失败标“发送失败”可就地
+// 重发——对账纯逻辑在 chatEchoModel，这里只编排。
 //
 // 实时监听与 SessionDetailView 的时间线同一模式（watch realtime store 的
 // lastSeq，按事件序号去重），不新增 store：消息是会话维度的分页状态，不
 // 是收件箱那样的全局投影。流式增量（remote-agent 票 08，agent.delta）在
 // 同一条监听里累积成临时气泡——不落库，agent.message 回拉完成后清空，
 // 终稿以持久化消息为准。
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+//
+// 权限审批卡（remote-agent 票 09，spec 决策 13）：挂载拉一次本会话的
+// pending 列表 + 近期已决策痕迹（用户离开期间发生的过程，system 行插回
+// 消息流），此后 request.created/updated 事件驱动——事件载荷是请求摘要
+// 视图（带 session 块），本会话才入卡片列表，不需要额外拉详情对会话；
+// 正文（工具输入代码块）另拉一次详情。决策提交既有 REST，成功本地转已
+// 决策态，request.updated 到达后再对账。pending 数量经 pendingChange 上
+// 报父层：会话头部“等待审批”徽标优先于 running（spec 决策 13）。
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { listSessionMessages, sendSessionMessage } from '@/api/endpoints'
 import type { AgentMessage, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
+import ChatPermissionCard from '@/components/ChatPermissionCard.vue'
+import { traceLabelKey } from '@/components/chatPermissions'
+import { makeEcho, reconcileEchoes } from '@/components/chatEchoModel'
+import type { ChatEcho } from '@/components/chatEchoModel'
+import { buildTimelineItems } from '@/components/chatTimeline'
 import EmptyState from '@/components/EmptyState.vue'
 import MarkdownBody from '@/components/MarkdownBody.vue'
+import { useChatPermCards } from '@/components/useChatPermCards'
 import { useRealtimeStore } from '@/stores/realtime'
 
 // ended 由会话详情按 session.state 传入：已结束的会话不再接受输入（服务端
@@ -31,6 +47,10 @@ const props = withDefaults(defineProps<{ sessionID: string; running: boolean; en
   ended: false,
   fullHeight: false,
 })
+
+// pendingChange 向父层上报本会话 pending 权限数量：工作台头部据此显示
+// “等待审批”徽标（优先于 running）。决策后归零时同样上报。
+const emit = defineEmits<{ pendingChange: [count: number] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 const realtime = useRealtimeStore()
@@ -57,6 +77,12 @@ const stickToBottom = ref(true)
 // sortedMessages 渲染顺序：seq 升序。复制后排序，不重排原数组（接口
 // 已按升序回，这里是对乱序回包的防御）。
 const sortedMessages = computed(() => [...messages.value].sort((a, b) => a.seq - b.seq))
+
+// —— 发送回显（remote-agent 票 10，spec 决策 14）——
+// echoes 是待对账的本地副本：发送即上屏（sending），服务端回放到达后
+// 转 sent（已送达）并顶替同 seq 的持久化行（不重复），失败转 failed
+// （可就地重发）。对账纯逻辑在 chatEchoModel（单测钉住），这里只编排。
+const echoes = ref<ChatEcho[]>([])
 
 // —— 流式气泡（remote-agent 票 08，agent.delta 契约）——
 // delta 不落库：text 是增量片段，按 (stream_id||'noid')+':'+block_index
@@ -106,9 +132,14 @@ function clearStreaming(): void {
   streaming.value = []
 }
 
-// isEmpty 只在“拉完且确实没有消息、也没有进行中的流”时为真：首拉未完成
-// 不闪空态；首条回答正在流式到达时空态让位给气泡。
-const isEmpty = computed(() => loaded.value && sortedMessages.value.length === 0 && streaming.value.length === 0)
+// isEmpty 只在“拉完且确实没有内容（消息/回显/痕迹/卡）、也没有进行中的
+// 流”时为真：首拉未完成不闪空态；首条回答正在流式到达时空态让位给气泡。
+const hasTimelineContent = computed(
+  () => sortedMessages.value.length > 0 || permTraces.value.length > 0 || echoes.value.length > 0,
+)
+const isEmpty = computed(
+  () => loaded.value && !hasTimelineContent.value && permCards.value.length === 0 && streaming.value.length === 0,
+)
 
 // streamingVolume 流式内容的总量：delta 高频到达，观察总量一个信号即可，
 // 贴底时跟随到最新片段。
@@ -122,6 +153,24 @@ function appendMessages(incoming: AgentMessage[]): void {
   if (fresh.length === 0) return
   messages.value = [...messages.value, ...fresh]
   lastSeq.value = fresh.reduce((max, m) => Math.max(max, m.seq), lastSeq.value)
+}
+
+// reconcileEchoesNow 把已落库的消息对到回显副本上（票 10）：在每次拉取
+// 成功后调用；副本转“已送达”时顶替同 seq 的持久化行（渲染层处理），发
+// 送到已结束会话的副本走代理自动续开，此刻给一次性提示。
+function reconcileEchoesNow(): void {
+  const before = echoes.value
+  const next = reconcileEchoes(before, messages.value)
+  if (next === before) return
+  echoes.value = next
+  for (let i = 0; i < next.length; i++) {
+    const echo = next[i]
+    if (echo === undefined || echo.status !== 'sent') continue
+    const previous = before[i]
+    if (previous?.status === 'sending' && echo.wasEnded) {
+      showToast(t('sessions.chatAutoResumed'))
+    }
+  }
 }
 
 // distanceToBottom 计算消息流距底距离；非滚动容器（内容不足一屏）时
@@ -164,6 +213,7 @@ async function pullOnce(): Promise<void> {
     appendMessages(page.messages)
     if (!page.has_more || lastSeq.value === before) break
   }
+  reconcileEchoesNow()
   loaded.value = true
 }
 
@@ -205,6 +255,33 @@ function isAgentMessageForSession(ev: StreamEvent): boolean {
   return payload.claude_session_id === props.sessionID
 }
 
+// —— 权限卡的装配（remote-agent 票 09）——
+// IO 编排在 useChatPermCards（拉取/决策/事件并卡），时间线合成在
+// chatTimeline（纯函数）。这里只接线：pending 数量上报父层（工作台头部
+// “等待审批”徽标的数据源）。
+const {
+  permCards,
+  permTraces,
+  denyOnTimeout,
+  pendingPermCards,
+  pendingCount,
+  decidePerm,
+  loadPermCards,
+  loadPermTraces,
+  loadDenyPolicy,
+  onStreamEvent,
+  watchPendingCount,
+} = useChatPermCards({ sessionID: () => props.sessionID })
+
+watchPendingCount((count) => emit('pendingChange', count))
+
+// timelineItems 渲染序列：消息（seq 升序）+ 审批痕迹/已决策卡（按
+// created_at 插回消息流之间，决策后的卡随流上滚）+ 未对账的回显副本
+// （永远在最新处）。合成逻辑在 chatTimeline.buildTimelineItems（纯函数）。
+const timelineItems = computed(() =>
+  buildTimelineItems(sortedMessages.value, echoes.value, permCards.value, permTraces.value),
+)
+
 // 只对挂载之后新到的事件反应：挂载本身会从 after=0 全量拉平，历史事件
 // 不需要再拉一次（SessionDetailView 的时间线同一初始化次序）。delta 走
 // 专列计数，与 seq 主道互不相干。
@@ -215,6 +292,13 @@ onMounted(() => {
   seenEventSeq = realtime.lastSeq
   seenDeltaCount = realtime.deltaCount
   enqueuePull()
+  void loadPermCards()
+  void loadPermTraces()
+  void loadDenyPolicy()
+})
+
+onBeforeUnmount(() => {
+  emit('pendingChange', 0)
 })
 
 // 流式增量（票 08）：delta 专列按计数差取尾部新条目，并进本会话的气泡。
@@ -232,22 +316,24 @@ watch(
   },
 )
 
-// 终稿信号：agent.message 触发增量拉取并在成功后清气泡（终稿以持久化
-// 消息为准）；其余序列事件与本面板无关。
+// 序列事件：agent.message 触发增量拉取并在成功后清气泡；request.created/
+// updated 驱动权限卡（票 09，事件载荷是摘要视图，本会话才入卡）；其余
+// 序列事件与本面板无关。
 watch(
   () => realtime.lastSeq,
   () => {
     const fresh = realtime.events.filter((ev) => typeof ev.seq === 'number' && ev.seq > seenEventSeq)
     seenEventSeq = realtime.lastSeq
     if (fresh.some(isAgentMessageForSession)) enqueuePull({ clearStreamingAfter: true })
+    for (const ev of fresh) onStreamEvent(ev)
   },
 )
 
-// 新消息渲染后（flush: 'post' 保证 DOM 已更新）在贴底时跟随到最底。
-// 首拉完成与增量拉取都会经过这里；上翻历史的用户 stickToBottom=false，
-// 不抢滚动位置。流式片段的高频到达走下面同一个门槛，不逐条观察。
+// 新内容渲染后（flush: 'post' 保证 DOM 已更新）在贴底时跟随到最底。首拉
+// 完成与增量拉取都会经过这里；上翻历史的用户 stickToBottom=false，不抢
+// 滚动位置。流式片段的高频到达走下面同一个门槛，不逐条观察。
 watch(
-  () => sortedMessages.value.length,
+  () => timelineItems.value.length,
   () => {
     if (!stickToBottom.value) return
     scrollStreamToBottom()
@@ -260,26 +346,63 @@ watch(streamingVolume, () => {
   scrollStreamToBottom()
 }, { flush: 'post' })
 
-// send 发送当前输入：空串直接忽略；成功只清空输入框——回应无正文，新
-// 消息经 agent.message 事件回流再增量拉取。
-async function send(): Promise<void> {
-  const text = draft.value.trim()
-  if (text === '' || sending.value) return
+// —— 发送（remote-agent 票 10）：回显先行，POST 失败转“发送失败”可重发——
+
+// resendEcho 重发一条失败的副本：回到 sending 等 POST 结果，再失败继续
+// 标 failed（轻提示）。同一时间只允许一次在途（sending 门）。
+async function resendEcho(echo: ChatEcho): Promise<void> {
+  if (echo.status !== 'failed' || sending.value) return
   sending.value = true
+  echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'sending' as const } : it))
   try {
-    await sendSessionMessage(props.sessionID, text)
-    draft.value = ''
-    // 发送成功后如果仍在底部，保持视野在最新位置（真正的回应消息随后
-    // 经事件回流，仍走上面的增量自动滚动）。
-    if (stickToBottom.value) {
-      await nextTick()
-      scrollStreamToBottom()
-    }
+    await sendSessionMessage(props.sessionID, echo.text)
   } catch (err) {
+    echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'failed' as const } : it))
     showToast(err instanceof ApiError ? err.message : t('sessions.chatSendFailed'))
   } finally {
     sending.value = false
   }
+}
+
+// dismissEcho 撤下一条失败副本（消息没有送达，本地提示行失去意义）。
+function dismissEcho(echo: ChatEcho): void {
+  echoes.value = echoes.value.filter((it) => it.id !== echo.id)
+}
+
+// send 发送当前输入：空串直接忽略；先上屏回显副本（发送中），再等 POST
+// 结果——失败副本标“发送失败”允许就地重发；服务端回放到达后对账转
+// “已送达”（发到已结束会话走代理自动续开，送达时给一次性提示）。
+async function send(): Promise<void> {
+  const text = draft.value.trim()
+  if (text === '' || sending.value) return
+  sending.value = true
+  const echo = makeEcho(nextEchoID(), text, lastSeq.value, props.ended)
+  echoes.value = [...echoes.value, echo]
+  draft.value = ''
+  try {
+    await sendSessionMessage(props.sessionID, text)
+  } catch (err) {
+    echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'failed' as const } : it))
+    showToast(err instanceof ApiError ? err.message : t('sessions.chatSendFailed'))
+  } finally {
+    sending.value = false
+  }
+  // 发送成功后如果仍在底部，保持视野在最新位置（回显副本已在列）。
+  if (stickToBottom.value) {
+    await nextTick()
+    scrollStreamToBottom()
+  }
+}
+
+// nextEchoID 生成本地回显副本的 ID：crypto.randomUUID 不可用时退化为
+// 计数器（jsdom/旧内核），同会话内不重复即可。
+let echoCounter = 0
+function nextEchoID(): string {
+  echoCounter += 1
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `echo-${crypto.randomUUID()}`
+  }
+  return `echo-${echoCounter}-${Date.now()}`
 }
 </script>
 
@@ -307,32 +430,85 @@ async function send(): Promise<void> {
       <EmptyState v-else-if="isEmpty" compact :text="t('sessions.chatEmpty')" data-testid="chat-empty" />
 
       <div v-else ref="streamRef" class="session-chat__stream" data-testid="chat-stream" @scroll.passive="onStreamScroll">
-        <template v-for="msg in sortedMessages" :key="msg.seq">
-          <!-- 未知内容类型（含预留的 image）：占位卡，不渲染原文 -->
-          <div v-if="msg.content_type !== 'text'" class="session-chat__unsupported" data-testid="chat-unsupported">
-            {{ t('sessions.chatUnsupported') }}
+        <template v-for="item in timelineItems" :key="item.key">
+          <!-- 已决策卡随流上滚（票 09）：会话内决策后的卡离开底部卡区，
+               落到请求发生的时刻，后续消息排在它之后。 -->
+          <ChatPermissionCard
+            v-if="item.kind === 'card'"
+            :card="item.card"
+            :deny-on-timeout="denyOnTimeout"
+          />
+
+          <!-- 权限决策痕迹（票 09 场景 A）：用户离开期间已终态的权限请求，
+               以 system 行插回消息流——回来才看得懂 claude 为什么停过。 -->
+          <div v-else-if="item.kind === 'trace'" class="session-chat__trace" data-testid="chat-request-trace">
+            {{ t(traceLabelKey(item.trace.status), { tool: item.trace.toolName }) }}
           </div>
-          <!-- text 正文渲染 markdown（MarkdownBody 内部经 renderMarkdown 消
-               毒）：user 右对齐气泡、assistant 左对齐气泡、system 居中灰字
-               不套气泡；其余未知角色按左对齐兜底。assistant 气泡带防塌缩
-               修饰类（ui 评审修复 2：markdown 列表/短行不收成窄列）。 -->
+
+          <!-- 回显副本（票 10）：matchedSeq 命中的顶替持久化行（带“已送达”
+               徽标），未对账的（发送中/失败）排在最新处。 -->
           <div
-            v-else
-            class="session-chat__row"
-            :class="`session-chat__row--${msg.role}`"
-            data-testid="chat-message"
-            :data-seq="msg.seq"
-            :data-role="msg.role"
+            v-else-if="item.kind === 'echo'"
+            class="session-chat__row session-chat__row--user"
+            data-testid="chat-echo"
+            :data-status="item.echo.status"
           >
-            <MarkdownBody
-              v-if="msg.role !== 'system'"
-              class="session-chat__bubble"
-              :class="{ 'session-chat__bubble--assistant': msg.role === 'assistant' }"
-              :text="msg.text"
-            />
-            <MarkdownBody v-else class="session-chat__system" :text="msg.text" />
+            <div class="session-chat__bubble session-chat__bubble--echo">
+              <span class="session-chat__echo-text">{{ item.echo.text }}</span>
+              <span class="session-chat__echo-meta">
+                <span class="session-chat__echo-status" data-testid="chat-echo-status">{{ t(`sessions.chatEcho_${item.echo.status}`) }}</span>
+                <template v-if="item.echo.status === 'failed'">
+                  <button type="button" class="session-chat__echo-action" data-testid="chat-echo-resend" @click="resendEcho(item.echo)">
+                    {{ t('sessions.chatEchoResend') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="session-chat__echo-action"
+                    :aria-label="t('sessions.chatEchoDismiss')"
+                    data-testid="chat-echo-dismiss"
+                    @click="dismissEcho(item.echo)"
+                  >
+                    ×
+                  </button>
+                </template>
+              </span>
+            </div>
           </div>
+
+          <!-- 持久化消息行：未知内容类型（含预留的 image）占位卡；text 正文
+               渲染 markdown（MarkdownBody 内部经 renderMarkdown 消毒）。 -->
+          <template v-else>
+            <div v-if="item.msg.content_type !== 'text'" class="session-chat__unsupported" data-testid="chat-unsupported">
+              {{ t('sessions.chatUnsupported') }}
+            </div>
+            <div
+              v-else
+              class="session-chat__row"
+              :class="`session-chat__row--${item.msg.role}`"
+              data-testid="chat-message"
+              :data-seq="item.msg.seq"
+              :data-role="item.msg.role"
+            >
+              <MarkdownBody
+                v-if="item.msg.role !== 'system'"
+                class="session-chat__bubble"
+                :class="{ 'session-chat__bubble--assistant': item.msg.role === 'assistant' }"
+                :text="item.msg.text"
+              />
+              <MarkdownBody v-else class="session-chat__system" :text="item.msg.text" />
+            </div>
+          </template>
         </template>
+
+        <!-- 权限审批卡（票 09）：pending 实时出现在消息流底部，位置固定
+             （回显之后、流式气泡之前）；决策后转入时间线随流上滚。 -->
+        <ChatPermissionCard
+          v-for="card in pendingPermCards"
+          :key="card.id"
+          :card="card"
+          :deny-on-timeout="denyOnTimeout"
+          @decide="(body) => decidePerm(card, body)"
+        />
 
         <!-- 流式气泡（票 08）：agent.delta 累积的临时 assistant 气泡，半透明
              + 打字光标；agent.message 回拉完成后整体清空，终稿以持久化消息
@@ -349,15 +525,22 @@ async function send(): Promise<void> {
       </div>
     </div>
 
-    <!-- 输入框随时可发：会话 running 时旁注 steering（并入当前轮）；
-         会话已结束则禁用并提示。 -->
+    <!-- 输入框随时可发：会话 running 时给“正在生成…”指示（不等第一个
+         delta，票 10）与 steering（并入当前轮）标注；会话已结束则禁用并
+         提示。 -->
     <div class="session-chat__composer">
       <span v-if="ended" class="session-chat__ended" data-testid="chat-ended">
         {{ t('sessions.chatEnded') }}
       </span>
-      <span v-else-if="running" class="session-chat__steering" data-testid="chat-steering">
-        {{ t('sessions.chatSteering') }}
-      </span>
+      <template v-else-if="running">
+        <span class="session-chat__generating" data-testid="chat-generating">
+          <span class="session-chat__generating-dots" aria-hidden="true">●</span>
+          {{ t('sessions.chatGenerating') }}
+        </span>
+        <span class="session-chat__steering" data-testid="chat-steering">
+          {{ t('sessions.chatSteering') }}
+        </span>
+      </template>
       <div class="session-chat__compose-row">
         <van-field
           v-model="draft"
@@ -385,183 +568,4 @@ async function send(): Promise<void> {
   </div>
 </template>
 
-<style lang="scss" scoped>
-.session-chat {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-
-  // 工作台全高形态（票 08）：根元素吃掉容器剩余高度，消息区容器 flex:1
-  // 撑开（ui 评审修复 1：loading/错误/空态分支也在容器里，输入区恒钉底，
-  // 含安全区），消息流内部滚动。空态/加载/错误在容器内垂直居中。页签里
-  // 维持 60vh 的内嵌形态，不受影响。
-  &--full {
-    flex: 1;
-    min-height: 0;
-    height: 100%;
-
-    .session-chat__body {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-    }
-
-    .session-chat__stream {
-      flex: 1;
-      min-height: 0;
-      max-height: none;
-    }
-  }
-
-  // 消息区容器（ui 评审修复 1）：恒存在的包裹层。页签形态不参与伸缩，
-  // 分支元素按文档流排在输入区之前（与旧版一致）。
-  &__body {
-    min-height: 0;
-  }
-
-  &__loading {
-    padding: var(--sp-6);
-    text-align: center;
-  }
-
-  &__retry {
-    margin-top: var(--sp-2);
-  }
-
-  // 消息流：纵向排列，行内按角色对齐；内部滚动承载自动跟随（上翻查看
-  // 历史时不被新消息拉回）。overscroll-behavior 防止滚到边界时带动整页。
-  &__stream {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    max-height: 60vh;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  &__row {
-    display: flex;
-    min-width: 0;
-
-    &--user {
-      justify-content: flex-end;
-
-      .session-chat__bubble {
-        background: var(--accent);
-        color: #fff;
-      }
-    }
-
-    &--assistant {
-      justify-content: flex-start;
-    }
-
-    // system：灰色居中小字，不套气泡。
-    &--system {
-      justify-content: center;
-    }
-  }
-
-  &__bubble {
-    // min-width: 0 + overflow-wrap：长 URL/长单词不把气泡撑破（flex 子项
-    // 默认 min-width:auto 会被内容顶宽）。
-    min-width: 0;
-    max-width: 86%;
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--radius-md);
-    background: var(--surface-2);
-    color: var(--ink-1);
-    font-size: var(--fs-13);
-    overflow-wrap: anywhere;
-    word-break: break-word;
-  }
-
-  // assistant 气泡防塌缩（ui 评审修复 2）：markdown 有序列表/短行时
-  // shrink-to-fit 会把气泡收成窄列——给一块地板（面板宽 30% 与 220px
-  // 取小者）。底色用白（--surface）加描边与极软投影（与列表卡片同一
-  // 形态）：旧 --surface-2 与面板底色（--bg）几乎不可辨，气泡边界看
-  // 不出来。user 气泡保持 min-width: 0。
-  &__bubble--assistant {
-    min-width: min(220px, 30%);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    box-shadow: var(--shadow-xs);
-  }
-
-  &__system {
-    min-width: 0;
-    max-width: 92%;
-    color: var(--ink-4);
-    font-size: var(--fs-12);
-    text-align: center;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-  }
-
-  // 流式中的气泡（票 08）：半透明 + 打字光标；终稿替换后光标消失。
-  &__bubble--streaming {
-    opacity: 0.85;
-
-    &::after {
-      content: '▍';
-      margin-left: 2px;
-      color: var(--ink-3);
-      animation: chat-cursor 1s steps(2, start) infinite;
-    }
-  }
-
-  // 占位卡（未知内容类型）：虚线弱提示，与收件箱分区空态同一形态。
-  &__unsupported {
-    align-self: center;
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px dashed var(--border);
-    border-radius: var(--radius-md);
-    font-size: var(--fs-12);
-    color: var(--ink-4);
-  }
-
-  &__composer {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-    // 移动端安全区：输入区不贴着 iPhone 底部横条。
-    padding-bottom: calc(var(--sp-1) + env(safe-area-inset-bottom, 0px));
-  }
-
-  &__steering,
-  &__ended {
-    align-self: flex-end;
-    font-size: var(--fs-12);
-    color: var(--ink-3);
-  }
-
-  &__compose-row {
-    display: flex;
-    align-items: flex-end;
-    gap: var(--sp-2);
-  }
-
-  &__input {
-    flex: 1;
-    min-width: 0;
-    border-radius: var(--radius-md);
-    background: var(--surface-2);
-    padding: var(--sp-1) var(--sp-2);
-  }
-}
-
-// 打字光标闪烁；减弱动效偏好下退化为常显光标。
-@keyframes chat-cursor {
-  50% {
-    opacity: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .session-chat__bubble--streaming::after {
-    animation: none;
-  }
-}
-</style>
+<style lang="scss" scoped src="./SessionChatPanel.scss"></style>

@@ -217,6 +217,11 @@ func buildPatch(in UpdateInput) (model.SettingsPatch, []model.FieldIssue) {
 	if in.NotifyPush != nil {
 		patch.NotifyPush = in.NotifyPush
 	}
+	// 超时兜底开关（票 09）：此前 buildPatch 漏拷贝这一项，接口 200 但
+	// 字段静默不落库（审批卡的“约 N 秒后自动拒绝”提示读不到真实开关）。
+	if in.DenyOnTimeout != nil {
+		patch.DenyOnTimeout = in.DenyOnTimeout
+	}
 	// 静默时段（P2-03）：空串表示关闭；非空必须是严格的 HH:MM。
 	if in.QuietStart != nil {
 		if *in.QuietStart != "" && !validClock(*in.QuietStart) {

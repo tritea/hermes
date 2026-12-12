@@ -305,6 +305,36 @@ export default {
     chatUnsupported: '暂不支持的内容类型',
     chatLoadFailed: '消息加载失败',
     chatEnded: '会话已结束',
+    // 发送回显与生成指示（remote-agent 票 10，spec 决策 14）：四态反馈
+    // 发送中→已送达→生成中→本轮结束（system 行由服务端落库）。
+    chatEcho_sending: '发送中',
+    chatEcho_sent: '已送达',
+    chatEcho_failed: '发送失败',
+    chatEchoResend: '重发',
+    chatEchoDismiss: '撤下',
+    chatGenerating: '正在生成…',
+    chatAutoResumed: '会话已续开，消息已送达',
+    // 对话内权限审批卡（remote-agent 票 09，spec 决策 13）。状态词汇只增
+    // 不改：pending 在模板里不渲染已决策标签；closed vocabulary 见
+    // chatPermissions.ts 的 permDecidedStatusOf。
+    chatAwaitingApproval: '等待审批',
+    chatPermTitle: '权限请求',
+    chatPermAllow: '批准',
+    chatPermDeny: '拒绝',
+    chatPermDenyWithMessage: '附言拒绝',
+    chatPermInterrupt: '同时打断当前轮',
+    chatPermTimeoutHint: '约 {n} 秒后未处理将自动拒绝',
+    chatPermDecideFailed: '决策提交失败',
+    chatPermConflict: '该请求已被处理',
+    chatPermDecided_approved: '已批准',
+    chatPermDecided_denied: '已拒绝',
+    chatPermDecided_timeout: '已自动拒绝（超时）',
+    chatPermDecided_handled: '已处理',
+    // 决策痕迹行（票 09 场景 A）：用户离开期间已终态的权限请求插回消息流。
+    chatTraceApproved: '权限 {tool} 已批准',
+    chatTraceDenied: '权限 {tool} 已拒绝',
+    chatTraceTimeout: '权限 {tool} 已自动拒绝（超时）',
+    chatTraceHandled: '权限 {tool} 已处理',
     instructions: '指令队列',
     instructionsEmpty: '没有指令',
     instructionPlaceholder: '写给这个会话的指令，在下一个可送达的时机交给 Claude',

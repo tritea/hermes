@@ -16,6 +16,7 @@ import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { getClaudeSession, listClaudeSessions } from '@/api/endpoints'
+import { requestSummarySchema } from '@/api/schema'
 import type { SessionDetail, SessionSummary, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import AppHeader from '@/components/AppHeader.vue'
@@ -95,6 +96,32 @@ const showMain = computed(() => isWide.value || sessionID.value !== '')
 // chatReady 远程会话才渲染对话面板（与会话详情页的页签显隐同一把关）。
 const chatReady = computed(() => session.value !== null && session.value.source === 'agent' && !sessionMissing.value)
 
+// pendingPerms 是对话面板上报的本会话 pending 权限数（remote-agent 票 09，
+// spec 决策 13）：> 0 时头部徽标显示“等待审批”——等待审批是用户必须
+// 行动的状态，优先级高于“进行中”。面板卸载/切换会话时面板自己会上报 0。
+const pendingPerms = ref(0)
+
+function onPendingChange(count: number): void {
+  pendingPerms.value = count
+}
+
+// mainStateKey 主区头部徽标的文案键（ui 评审修复 4 + 票 09）：pending
+// 权限优先于会话状态（等待审批 > 进行中 > 其余）；封闭词汇内才给
+// （running/waiting/idle/ended），未知或未选会话不给徽标。
+const mainStateKey = computed(() => {
+  if (session.value === null) return null
+  if (pendingPerms.value > 0) return 'sessions.chatAwaitingApproval'
+  return stateLabelKey(session.value.state)
+})
+
+// mainStateClass 徽标着色键：等待审批走 warning 色（与 waiting 同款），
+// 其余跟会话状态。
+const mainStateClass = computed(() => {
+  if (session.value === null) return ''
+  if (pendingPerms.value > 0) return 'waiting'
+  return session.value.state
+})
+
 // mainTitle 主区标题（ui 评审修复 4）：“展示名 · 短标识”（展示名 title
 // 优先）；未选会话时用列表页标题，短标识缺省不挂尾巴。
 const mainTitle = computed(() => {
@@ -103,10 +130,6 @@ const mainTitle = computed(() => {
   const name = sessionDisplayName(detail)
   return detail.short_key !== '' ? `${name} · ${detail.short_key}` : name
 })
-
-// mainStateKey 主区头部徽标的文案键（ui 评审修复 4）：封闭词汇内才给
-// （running/waiting/idle/ended），未知或未选会话不给徽标。
-const mainStateKey = computed(() => (session.value === null ? null : stateLabelKey(session.value.state)))
 
 // loadList 拉会话列表：失败给可重试错误态（列表是工作台的另一半，不能
 // 静默空着）。
@@ -122,10 +145,12 @@ async function loadList(): Promise<void> {
 }
 
 // loadSession 拉选中会话的详情：切会话先回未加载态（旧详情不能串给新会话）。
+// pending 徽标一并归零：新面板挂载后会按自己的拉取结果重新上报。
 async function loadSession(): Promise<void> {
   session.value = null
   sessionMissing.value = false
   sessionLoadFailed.value = false
+  pendingPerms.value = 0
   if (sessionID.value === '') return
   try {
     session.value = await getClaudeSession(sessionID.value)
@@ -145,11 +170,14 @@ function select(id: string): void {
   void router.push(`/chat/${id}`)
 }
 
-// touchesCurrentSession 选出“本会话有轮次进展”的事件（ui 评审修复 5①）：
-// 本会话的 agent.message（终稿/续传消息落库），或会话块指向本会话的
-// notice.created（一轮结束提醒，running→idle 时服务端必发——终稿缺席时
-// 唯一的收敛信号）。其余事件与本工作台无关。载荷按普通对象收，键缺/型
-// 不对返回 false（与对话面板同一防御风格）。
+// touchesCurrentSession 选出“本会话有轮次进展”的事件（ui 评审修复 5①，
+// 票 09/决策 15 扩展）：本会话的 agent.message（终稿/续传消息落库）、
+// 会话块指向本会话的 notice.created（一轮结束提醒，running→idle 时服务
+// 端必发）、以及指向本会话的 request.created/request.updated（权限请求
+// 的生灭——claude 等审批期间行状态就是 running，决策与超时拒绝都是状态
+// 迁移点，快照必须随之刷新，否则“进行中/等待审批”不收敛）。其余事件与
+// 本工作台无关。载荷按普通对象收，键缺/型不对返回 false（与对话面板同
+// 一防御风格）。
 function touchesCurrentSession(ev: StreamEvent): boolean {
   if (sessionID.value === '') return false
   if (ev.type === StreamEventType.AgentMessage) return ev.ref_id === sessionID.value
@@ -157,6 +185,10 @@ function touchesCurrentSession(ev: StreamEvent): boolean {
     if (ev.payload === null || typeof ev.payload !== 'object') return false
     const payloadSession = (ev.payload as Record<string, unknown>).session
     return payloadSession !== null && typeof payloadSession === 'object' && (payloadSession as Record<string, unknown>).id === sessionID.value
+  }
+  if (ev.type === StreamEventType.RequestCreated || ev.type === StreamEventType.RequestUpdated) {
+    const parsed = requestSummarySchema.safeParse(ev.payload)
+    return parsed.success && parsed.data.session.id === sessionID.value
   }
   return false
 }
@@ -277,7 +309,7 @@ watch(
           <span
             v-if="mainStateKey !== null"
             class="chat-workspace__state"
-            :class="`chat-workspace__state--${session?.state}`"
+            :class="`chat-workspace__state--${mainStateClass}`"
             data-testid="chat-main-state"
           >{{ t(mainStateKey) }}</span>
         </template>
@@ -305,6 +337,7 @@ watch(
           :sessionID="sessionID"
           :running="session?.state === 'running'"
           :ended="session?.state === 'ended'"
+          @pending-change="onPendingChange"
         />
         <!-- 非远程会话没有对话（spec 3.11：页签/工作台仅 source=agent）。 -->
         <EmptyState v-else compact :text="t('chatWorkspace.nonRemote')" data-testid="chat-non-remote" />

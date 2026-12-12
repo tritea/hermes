@@ -172,6 +172,9 @@ func (s *Service) StopSession(ctx context.Context, userID, rowID string) error {
 // SendMessage 校验并转发 message.send（票 04 发送端点的后端）：属主、
 // source=agent、代理在线，任一不满足按契约回 404/409。204 由传输层在
 // 无错误时返回；下发走注册表队列，代理不在线本来就是 409 前置拦截。
+// 票 10 场景 C：帧恒带 cwd（会话行的权威工作目录）——代理对无存活进程
+// 的行据此原地 --resume 再投递（自动续开），消息不再凭空消失；白名单由
+// 代理按本地权威二次校验（spec 3 决策 6）。
 func (s *Service) SendMessage(ctx context.Context, userID, rowID, text string) error {
 	trimmed := strings.TrimSpace(text)
 	if len([]rune(trimmed)) == 0 {
@@ -191,6 +194,7 @@ func (s *Service) SendMessage(ctx context.Context, userID, rowID, text string) e
 		Type:            FrameMessageSend,
 		ClaudeSessionID: row.SessionKey,
 		SessionRowID:    row.ID,
+		Cwd:             row.CWD,
 		Text:            trimmed,
 	})
 	return nil

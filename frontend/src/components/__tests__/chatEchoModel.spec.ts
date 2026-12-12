@@ -1,0 +1,63 @@
+// 回显对账纯逻辑（remote-agent 票 10，spec 决策 14）：发送即本地回显，
+// 服务端回放到达后按 role=user + 文本相同 + seq > 发送时刻水位 对账。
+// 全部用例直接钉纯函数行为，不挂组件（组件层集成在 SessionChatPanel.spec）。
+import { describe, expect, it } from 'vitest'
+import { makeEcho, reconcileEchoes } from '@/components/chatEchoModel'
+import type { AgentMessage } from '@/api/schema'
+
+function row(seq: number, text: string, role = 'user'): AgentMessage {
+  return { seq, role, content_type: 'text', text, created_at: '2026-01-02T00:00:00Z' }
+}
+
+describe('makeEcho', () => {
+  it('记录发送时刻的 seq 水位与会话结束标记，初始状态 sending', () => {
+    const echo = makeEcho('e-1', '跑测试', 7, true)
+    expect(echo).toEqual({ id: 'e-1', text: '跑测试', status: 'sending', sentAfterSeq: 7, matchedSeq: null, wasEnded: true })
+  })
+})
+
+describe('reconcileEchoes', () => {
+  it('回放行（role=user、文本相同、seq 更大）到达：副本转 sent 并记 matchedSeq', () => {
+    const echo = makeEcho('e-1', '跑测试', 7, false)
+    const next = reconcileEchoes([echo], [row(5, '旧消息'), row(8, '跑测试')])
+    expect(next[0]).toMatchObject({ id: 'e-1', status: 'sent', matchedSeq: 8 })
+  })
+
+  it('seq 不大于发送时刻水位的同文本行是历史旧消息：不对账（副本保持 sending）', () => {
+    const echo = makeEcho('e-1', '跑测试', 7, false)
+    const next = reconcileEchoes([echo], [row(7, '跑测试')])
+    expect(next[0]).toMatchObject({ status: 'sending', matchedSeq: null })
+  })
+
+  it('assistant 行与文本不同的行不参与对账', () => {
+    const echo = makeEcho('e-1', '跑测试', 7, false)
+    const next = reconcileEchoes([echo], [row(8, '跑测试', 'assistant'), row(9, '别的消息')])
+    expect(next[0]).toMatchObject({ status: 'sending', matchedSeq: null })
+  })
+
+  it('同文本连发两条：按 seq 升序一一配对，不重复消费同一行', () => {
+    const a = makeEcho('e-1', '跑测试', 7, false)
+    const b = makeEcho('e-2', '跑测试', 7, false)
+    const next = reconcileEchoes([a, b], [row(8, '跑测试'), row(9, '跑测试')])
+    expect(next[0]).toMatchObject({ id: 'e-1', matchedSeq: 8 })
+    expect(next[1]).toMatchObject({ id: 'e-2', matchedSeq: 9 })
+  })
+
+  it('已对账（sent/failed）的副本不再参与：幂等，翻页与事件交叠不重复', () => {
+    const sent = { ...makeEcho('e-1', '跑测试', 7, false), status: 'sent' as const, matchedSeq: 8 }
+    const next = reconcileEchoes([sent], [row(8, '跑测试'), row(9, '跑测试')])
+    expect(next[0]).toMatchObject({ id: 'e-1', matchedSeq: 8 })
+  })
+
+  it('不对账时元素保持原引用且不被改动；对账产出新对象，输入消息数组不被改动', () => {
+    const echo = makeEcho('e-1', '跑测试', 7, false)
+    const messages = [row(8, '不相关')]
+    const untouched = reconcileEchoes([echo], messages)
+    expect(untouched[0]).toBe(echo)
+    const hit = [echo]
+    const matched = reconcileEchoes(hit, [row(8, '跑测试')])
+    expect(matched[0]).not.toBe(echo)
+    expect(echo.status).toBe('sending')
+    expect(messages).toHaveLength(1)
+  })
+})

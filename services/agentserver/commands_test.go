@@ -174,6 +174,9 @@ func TestSendMessage_ForwardsToOnlineAgent(t *testing.T) {
 	assert.Equal(t, "sess-key-1", last.ClaudeSessionID, "代理按 claude 会话键定位本地会话")
 	assert.Equal(t, "row-1", last.SessionRowID, "行 ID 让代理把上传帧挂回同一行")
 	assert.Equal(t, "帮我看看日志", last.Text)
+	// 票 10 场景 C：帧恒带会话行的工作目录——代理对无存活进程的行据此
+	// 原地 --resume（自动续开），白名单由代理按本地权威二次校验。
+	assert.Equal(t, `C:/work/demo`, last.Cwd, "自动续开需要行上的权威 cwd")
 }
 
 // 空文本与超长文本：校验失败，不下发。

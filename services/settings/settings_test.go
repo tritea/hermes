@@ -115,6 +115,23 @@ func TestUpdate_PartialPatchAndAudit(t *testing.T) {
 	}
 }
 
+// deny_on_timeout 必须能经 PATCH /settings 更新（票 09 的审批卡提示依赖
+// 该开关）：此前 buildPatch 漏拷贝这一项，接口 200 但字段静默不落库——
+// 单字段更新还会误触发“没有任何字段”的 400。
+func TestUpdate_DenyOnTimeoutLands(t *testing.T) {
+	svc, users, _ := newService()
+	row, err := svc.Update(context.Background(), "u-1", UpdateInput{
+		DenyOnTimeout: boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("deny_on_timeout 更新不应被拒: %v", err)
+	}
+	if users.patch == nil || users.patch.DenyOnTimeout == nil || *users.patch.DenyOnTimeout != true {
+		t.Fatalf("deny_on_timeout 应出现在 patch: %+v", users.patch)
+	}
+	_ = row
+}
+
 func TestUpdate_EmptyPatchRejected(t *testing.T) {
 	svc, _, _ := newService()
 	_, err := svc.Update(context.Background(), "u-1", UpdateInput{})
