@@ -141,6 +141,60 @@ func TestUpdate_EmptyPatchRejected(t *testing.T) {
 	}
 }
 
+// 一轮结束提醒的在场阈值（票 14）：PATCH 支持该字段（0 合法 = 全部提醒，
+// 上界 1440），越界 400 报 turn_notice_idle_minutes；单字段更新能落库。
+func TestUpdate_TurnNoticeIdleMinutes(t *testing.T) {
+	svc, users, _ := newService()
+	row, err := svc.Update(context.Background(), "u-1", UpdateInput{
+		TurnNoticeIdleMinutes: intPtr(0),
+	})
+	if err != nil {
+		t.Fatalf("0（全部提醒）应合法: %v", err)
+	}
+	if users.patch == nil || users.patch.TurnNoticeIdleMinutes == nil || *users.patch.TurnNoticeIdleMinutes != 0 {
+		t.Fatalf("turn_notice_idle_minutes 应落 patch: %+v", users.patch)
+	}
+	_ = row
+
+	if _, err := svc.Update(context.Background(), "u-1", UpdateInput{
+		TurnNoticeIdleMinutes: intPtr(model.TurnNoticeIdleMinutesMax),
+	}); err != nil {
+		t.Fatalf("上界 %d 应合法: %v", model.TurnNoticeIdleMinutesMax, err)
+	}
+
+	_, err = svc.Update(context.Background(), "u-1", UpdateInput{
+		TurnNoticeIdleMinutes: intPtr(model.TurnNoticeIdleMinutesMax + 1),
+	})
+	svcErr, ok := err.(*services.Error)
+	if !ok || svcErr.Status != 400 || svcErr.Code != model.CodeValidationFailed {
+		t.Fatalf("超上界应 400 validation_failed，得到 %v", err)
+	}
+	if len(svcErr.Details) != 1 || svcErr.Details[0].Field != "turn_notice_idle_minutes" {
+		t.Fatalf("字段明细应为 turn_notice_idle_minutes: %+v", svcErr.Details)
+	}
+	if users.patch == nil || users.patch.TurnNoticeIdleMinutes == nil ||
+		*users.patch.TurnNoticeIdleMinutes != model.TurnNoticeIdleMinutesMax {
+		t.Fatalf("被拒的更新不应落库，patch 停留在上次成功的 %d: %+v", model.TurnNoticeIdleMinutesMax, users.patch)
+	}
+}
+
+// TurnNoticeIdleMinutes 读取阈值（票 14）：行里是什么读什么；行缺失按
+// 默认值处理（注册即建行，缺失属于异常兜底，不该把判定挂死）。
+func TestTurnNoticeIdleMinutesReader(t *testing.T) {
+	svc, users, _ := newService()
+	users.stored.TurnNoticeIdleMinutes = 25
+	got, err := svc.TurnNoticeIdleMinutes(context.Background(), "u-1")
+	if err != nil || got != 25 {
+		t.Fatalf("应读到行里的 25，得到 %d, %v", got, err)
+	}
+
+	users.stored = nil // 行缺失：默认值兜底
+	got, err = svc.TurnNoticeIdleMinutes(context.Background(), "u-x")
+	if err != nil || got != model.TurnNoticeIdleMinutesDefault {
+		t.Fatalf("行缺失应回默认 %d，得到 %d, %v", model.TurnNoticeIdleMinutesDefault, got, err)
+	}
+}
+
 func TestGet_UnknownUserNotFound(t *testing.T) {
 	svc, users, _ := newService()
 	users.stored = nil

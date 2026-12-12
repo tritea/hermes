@@ -4,6 +4,7 @@ package agentserver
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 
@@ -30,6 +31,37 @@ func TestShouldNotifyTurnFinished(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, shouldNotifyTurnFinished(tc.prior, tc.next))
+		})
+	}
+}
+
+// TestShouldNotifyTurnFinish 一轮结束提醒的在场判定（票 14，TDD）：间隔
+// （本轮结束 − 最后一条 user 消息）大于阈值才提醒；等于阈值按“在场”抑制
+// （票面：> 提醒、≤ 抑制）；阈值 0（或负值的防御）全部提醒；间隔为负
+// （user 消息时间戳来自代理时钟、晚于服务端时钟）按“刚刚发言”抑制。
+// 纯函数，表驱动覆盖。用时长而不是整型分钟数：整型截断会把 10 分 01 秒
+// 错判成 10 分，恰好压线时语义就反了。
+func TestShouldNotifyTurnFinish(t *testing.T) {
+	minute := time.Minute
+	cases := []struct {
+		name            string
+		idle            time.Duration
+		thresholdMinute int
+		want            bool
+	}{
+		{"阈值 0：全部提醒（间隔 0）", 0, 0, true},
+		{"阈值 0：全部提醒（间隔再长也提醒）", 30 * minute, 0, true},
+		{"负值阈值防御：全部提醒", 0, -1, true},
+		{"间隔小于阈值：在场抑制", 9 * minute, 10, false},
+		{"间隔压线差一秒：在场抑制", 10*minute - time.Second, 10, false},
+		{"间隔等于阈值：抑制（票面 ≤ 抑制）", 10 * minute, 10, false},
+		{"间隔刚过阈值：提醒", 10*minute + time.Second, 10, true},
+		{"间隔远超阈值：提醒", 2 * time.Hour, 10, true},
+		{"间隔为负（代理时钟略超前）：按刚发言抑制", -30 * time.Second, 10, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, shouldNotifyTurnFinish(tc.idle, tc.thresholdMinute))
 		})
 	}
 }

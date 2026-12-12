@@ -54,6 +54,9 @@ type SettingsPayload struct {
 	NearTimeoutReminder  bool     `json:"near_timeout_reminder"`
 	RejectTemplates      []string `json:"reject_templates"`
 	InstructionTemplates []string `json:"instruction_templates"`
+	// 一轮结束提醒的在场阈值（票 14）：轮结束距最后一条 user 消息超过该
+	// 分钟数才提醒；0 = 每轮都提醒。
+	TurnNoticeIdleMinutes int `json:"turn_notice_idle_minutes" example:"10"`
 }
 
 // SessionItem 是登录列表里的一条（api.md 第 5 节）。
@@ -314,18 +317,19 @@ type NoticeSummaryDoc struct {
 // PatchSettingsRequest 是部分更新设置的请求体（api.md 第 10 节）：
 // 指针字段区分“没给”与“零值”，至少给出一个字段。
 type PatchSettingsRequest struct {
-	NotifyEmail          *bool     `json:"notify_email"`
-	NotifyPush           *bool     `json:"notify_push"`
-	NotifyHourlyCap      *int      `json:"notify_hourly_cap" example:"30"`
-	GraceSeconds         *int      `json:"grace_seconds" example:"15"`
-	WaitSeconds          *int      `json:"wait_seconds" example:"300"`
-	FollowupSeconds      *int      `json:"followup_seconds" example:"60"`
-	DenyOnTimeout        *bool     `json:"deny_on_timeout"`
-	DenyMessage          *string   `json:"deny_message"`
-	InstructionTTLHours  *int      `json:"instruction_ttl_hours" example:"72"`
-	Locale               *string   `json:"locale" example:"zh-CN"`
-	RejectTemplates      *[]string `json:"reject_templates"`
-	InstructionTemplates *[]string `json:"instruction_templates"`
+	NotifyEmail           *bool     `json:"notify_email"`
+	NotifyPush            *bool     `json:"notify_push"`
+	NotifyHourlyCap       *int      `json:"notify_hourly_cap" example:"30"`
+	GraceSeconds          *int      `json:"grace_seconds" example:"15"`
+	WaitSeconds           *int      `json:"wait_seconds" example:"300"`
+	FollowupSeconds       *int      `json:"followup_seconds" example:"60"`
+	DenyOnTimeout         *bool     `json:"deny_on_timeout"`
+	DenyMessage           *string   `json:"deny_message"`
+	InstructionTTLHours   *int      `json:"instruction_ttl_hours" example:"72"`
+	Locale                *string   `json:"locale" example:"zh-CN"`
+	RejectTemplates       *[]string `json:"reject_templates"`
+	InstructionTemplates  *[]string `json:"instruction_templates"`
+	TurnNoticeIdleMinutes *int      `json:"turn_notice_idle_minutes" example:"10"`
 }
 
 // VapidKeyDoc 是 GET /push/vapid-key 的回应：VAPID 公钥（base64url），

@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -125,6 +126,38 @@ func (s *Store) LatestAssistantText(ctx context.Context, userID, claudeSessionID
 		return "", fmt.Errorf("failed to open agent message text: %w", err)
 	}
 	return string(text), nil
+}
+
+// LastUserMessageAt 取属主会话最后一条 user 消息的时间（票 14：一轮结束
+// 提醒的在场判定——“本轮开始”时间）。属主条件与 AppendMessages/
+// LatestAssistantText/ListMessagesBySession 相同：先校验 claude_sessions
+// 归属，不存在或非属主按 model.ErrNotFound。没有 user 消息返回 (nil, nil)：
+// 调用方按“宁多勿漏”创建提醒（后台触发的会话没有 user 消息也该提醒）。
+// 取 seq 最大的一条而不是 created_at 最大：seq 是服务端分配的会话内顺序，
+// 比 agent 上报的时间戳更可靠。
+func (s *Store) LastUserMessageAt(ctx context.Context, userID, claudeSessionID string) (*time.Time, error) {
+	var exists int64
+	if err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("id = ? AND user_id = ?", claudeSessionID, userID).
+		Count(&exists).Error; err != nil {
+		return nil, fmt.Errorf("failed to check agent session owner: %w", err)
+	}
+	if exists == 0 {
+		return nil, fmt.Errorf("agent session %s 不存在或不属于该用户: %w", claudeSessionID, model.ErrNotFound)
+	}
+	var row model.AgentMessage
+	err := dbtx.From(ctx, s.db).
+		Where("claude_session_id = ? AND role = ?", claudeSessionID, model.AgentMessageRoleUser).
+		Order("seq DESC").
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read last user message: %w", err)
+	}
+	at := row.CreatedAt
+	return &at, nil
 }
 
 // ListMessagesBySession 分页取属主会话的消息：按 seq 升序，after 是调用方

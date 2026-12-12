@@ -31,10 +31,13 @@ type UserSettings struct {
 	// RejectTemplates / InstructionTemplates 是快捷文案模板（票 P2-04）：
 	// 落库是 JSON 数组的密文，仓储读出后解成明文 JSON，服务层再解码成
 	// []string。空值按“没有模板”处理。
-	RejectTemplates      []byte    `gorm:"column:reject_templates"`
-	InstructionTemplates []byte    `gorm:"column:instruction_templates"`
-	UpdatedAt            time.Time `gorm:"column:updated_at;not null"`
-	CreatedAt            time.Time `gorm:"column:created_at;not null"`
+	RejectTemplates      []byte `gorm:"column:reject_templates"`
+	InstructionTemplates []byte `gorm:"column:instruction_templates"`
+	// 一轮结束提醒的在场阈值（票 14）：轮结束距该会话最后一条 user 消息
+	// 超过该分钟数才建提醒（用户可能已离开）；0 = 每轮都提醒。
+	TurnNoticeIdleMinutes int       `gorm:"column:turn_notice_idle_minutes;not null;default:10"`
+	UpdatedAt             time.Time `gorm:"column:updated_at;not null"`
+	CreatedAt             time.Time `gorm:"column:created_at;not null"`
 }
 
 // MutedTokenIDList 解析静音来源的 JSON 文本；坏数据按空列表处理
@@ -74,6 +77,13 @@ const (
 	NotifyHourlyCapDefault = NotificationThrottlePerHour
 )
 
+// 一轮结束提醒在场阈值的默认值与上界（票 14）：默认 10 分钟，0 = 每轮都
+// 提醒，上界 1440（一天）。
+const (
+	TurnNoticeIdleMinutesDefault = 10
+	TurnNoticeIdleMinutesMax     = 1440
+)
+
 // SettingsPatch 是一次部分设置更新：非 nil 的字段会被写库（api.md 第 10
 // 节 PATCH /settings 的“部分字段”）。取值范围的校验在 services 层做；
 // 仓储只把合法的变更落到列上。
@@ -97,6 +107,8 @@ type SettingsPatch struct {
 	// 快捷文案模板（票 P2-04）：服务层校验后编码成 JSON，仓储负责加密。
 	RejectTemplates      *[]byte
 	InstructionTemplates *[]byte
+	// 一轮结束提醒的在场阈值（票 14）。
+	TurnNoticeIdleMinutes *int
 }
 
 // IsEmpty 报告 patch 是否没有任何变更：空 patch 的更新被拒绝，
@@ -108,13 +120,14 @@ func (p SettingsPatch) IsEmpty() bool {
 		p.InstructionTTLHours == nil && p.Locale == nil &&
 		p.QuietStart == nil && p.QuietEnd == nil && p.QuietTZ == nil &&
 		p.MutedTokenIDs == nil && p.NearTimeoutReminder == nil &&
-		p.RejectTemplates == nil && p.InstructionTemplates == nil
+		p.RejectTemplates == nil && p.InstructionTemplates == nil &&
+		p.TurnNoticeIdleMinutes == nil
 }
 
 // ChangedFields 返回本次更新的字段名列表（审计 meta 用）：
 // 名字与 API 视图里的 JSON 键一致。
 func (p SettingsPatch) ChangedFields() []string {
-	names := make([]string, 0, 15)
+	names := make([]string, 0, 18)
 	pair := func(set bool, name string) {
 		if set {
 			names = append(names, name)
@@ -137,5 +150,6 @@ func (p SettingsPatch) ChangedFields() []string {
 	pair(p.NearTimeoutReminder != nil, "near_timeout_reminder")
 	pair(p.RejectTemplates != nil, "reject_templates")
 	pair(p.InstructionTemplates != nil, "instruction_templates")
+	pair(p.TurnNoticeIdleMinutes != nil, "turn_notice_idle_minutes")
 	return names
 }

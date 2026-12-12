@@ -80,6 +80,8 @@ export const userSettingsSchema = z.object({
   // 快捷文案模板（票 P2-04）：旧服务端缺键时按空列表收。
   reject_templates: z.array(z.string()).default([]),
   instruction_templates: z.array(z.string()).default([]),
+  // 一轮结束提醒的在场阈值（票 14）：旧服务端缺键时按默认 10 分钟收。
+  turn_notice_idle_minutes: z.number().default(10),
 })
 
 export const userSchema = z.object({

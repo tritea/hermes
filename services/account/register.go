@@ -127,8 +127,10 @@ func defaultSettings(userID string, now time.Time) *model.UserSettings {
 		DenyMessage:         "",
 		InstructionTTLHours: 72,
 		Locale:              "zh-CN",
-		UpdatedAt:           now,
-		CreatedAt:           now,
+		// 一轮结束提醒的在场阈值（票 14）：默认 10 分钟（0 = 每轮都提醒）。
+		TurnNoticeIdleMinutes: model.TurnNoticeIdleMinutesDefault,
+		UpdatedAt:             now,
+		CreatedAt:             now,
 	}
 }
 

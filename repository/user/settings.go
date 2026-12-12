@@ -157,6 +157,12 @@ func (s *Store) UpdateSettings(ctx context.Context, userID string, patch model.S
 		}
 		fields["instruction_templates"] = blob
 	}
+	// 一轮结束提醒的在场阈值（票 14）：漏拷贝的教训见 deny_on_timeout
+	//（票 09）——新增设置字段必须同时落在 patch 结构、这里的拷贝与
+	// 服务层校验三处，缺一处就是“200 但静默不落库”。
+	if patch.TurnNoticeIdleMinutes != nil {
+		fields["turn_notice_idle_minutes"] = *patch.TurnNoticeIdleMinutes
+	}
 	fields["updated_at"] = now
 	result := dbtx.From(ctx, s.db).
 		Model(&model.UserSettings{}).

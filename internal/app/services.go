@@ -329,11 +329,14 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Permissions: requestsSvc,
 		// 票 06：一轮结束（running/waiting→idle）创建 turn_finished 提醒，
 		// 正文取会话最后一条 assistant 文本；两者与状态更新解耦，失败只记日志。
-		Notices:        noticesSvc,
-		Messages:       agentMessageStore,
-		Log:            deps.Log,
-		AuthTimeout:    cfg.Agent.AuthTimeout,
-		MaxUnauthPerIP: cfg.Agent.MaxUnauthPerIP,
+		// 票 14：抑制判定读 turn_notice_idle_minutes——由 settings 服务实现
+		//（TurnIdleSettingsReader 接口定义在 agentserver），不跨域直连仓储。
+		Notices:          noticesSvc,
+		Messages:         agentMessageStore,
+		TurnIdleSettings: settingsSvc,
+		Log:              deps.Log,
+		AuthTimeout:      cfg.Agent.AuthTimeout,
+		MaxUnauthPerIP:   cfg.Agent.MaxUnauthPerIP,
 		// 票 05b：代理面板/新建/续开的 Token 行与远程会话行依赖；可续开
 		// 查询的等待上限来自配置（默认 10 秒）。
 		AgentTokens:      tokens,

@@ -118,6 +118,7 @@ function settingsRow(overrides: Partial<UserSettings> = {}): UserSettings {
     near_timeout_reminder: true,
     reject_templates: [],
     instruction_templates: [],
+    turn_notice_idle_minutes: 10,
     ...overrides,
   }
 }

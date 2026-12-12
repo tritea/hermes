@@ -302,6 +302,8 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 
 `notify_hourly_cap` 是每渠道每小时的通知上限，范围 10 到 200，默认 30，由通知分发器读取。`presence_seconds` 已随 ADR-0007 移除：`GET` 不再返回，`PATCH` 传入即 400 `validation_failed`。
 
+`turn_notice_idle_minutes`（票 14）是一轮结束提醒的在场阈值：远程会话每轮结束（running/waiting→idle）时，服务端取该会话最后一条 `role=user` 的消息时间作“本轮开始”，距现在超过该分钟数（用户可能已离开）才创建收件箱提醒+通知；不超过则抑制（不建行、不发通知；对话内“本轮结束”system 行不受影响）。范围 0 到 1440，默认 10，`0 = 每轮都提醒`。判定失败路径（无 user 消息、查询失败）一律照常提醒（宁多勿漏）。hook 会话的 Stop 提醒链路不受该设置影响。
+
 ## 11. 管理员
 
 以下接口只有管理员可用，普通用户得到 403。

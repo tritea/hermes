@@ -70,12 +70,14 @@ type patchSettingsReq struct {
 	// 快捷文案模板（票 P2-04）：整组替换，空数组表示清空。
 	RejectTemplates      *[]string `json:"reject_templates"`
 	InstructionTemplates *[]string `json:"instruction_templates"`
+	// 一轮结束提醒的在场阈值（票 14）：0 = 每轮都提醒。
+	TurnNoticeIdleMinutes *int `json:"turn_notice_idle_minutes"`
 }
 
 // patch 处理 PATCH /settings：返回更新后的设置。
 //
 // @Summary     更新用户设置
-// @Description 部分更新当前用户的设置，返回更新后的完整设置。逐项校验取值范围：notify_hourly_cap 10-200、grace_seconds 0-120、wait_seconds 10-540、followup_seconds 0-300、instruction_ttl_hours 1-720、deny_message 最多 500 字符、locale zh-CN 或 en-US（system-design 第 6 节）。presence_seconds 已随 ADR-0007 移除，传入即返回 400 validation_failed。非法值 400 validation_failed，details 列出字段。
+// @Description 部分更新当前用户的设置，返回更新后的完整设置。逐项校验取值范围：notify_hourly_cap 10-200、grace_seconds 0-120、wait_seconds 10-540、followup_seconds 0-300、instruction_ttl_hours 1-720、deny_message 最多 500 字符、locale zh-CN 或 en-US、turn_notice_idle_minutes 0-1440（票 14：一轮结束提醒的在场阈值，0 = 每轮都提醒）。presence_seconds 已随 ADR-0007 移除，传入即返回 400 validation_failed。非法值 400 validation_failed，details 列出字段。
 // @Tags        设置
 // @Accept      json
 // @Produce     json
@@ -92,24 +94,25 @@ func (h *settingsHandlers) patch(c *gin.Context) {
 		return
 	}
 	row, err := h.settings.Update(c.Request.Context(), userIDOf(c), servicessettings.UpdateInput{
-		NotifyEmail:          req.NotifyEmail,
-		NotifyPush:           req.NotifyPush,
-		NotifyHourlyCap:      req.NotifyHourlyCap,
-		GraceSeconds:         req.GraceSeconds,
-		WaitSeconds:          req.WaitSeconds,
-		PresenceSeconds:      req.PresenceSeconds,
-		FollowupSeconds:      req.FollowupSeconds,
-		DenyOnTimeout:        req.DenyOnTimeout,
-		DenyMessage:          req.DenyMessage,
-		InstructionTTLHours:  req.InstructionTTLHours,
-		Locale:               req.Locale,
-		QuietStart:           req.QuietStart,
-		QuietEnd:             req.QuietEnd,
-		QuietTZ:              req.QuietTZ,
-		MutedTokenIDs:        req.MutedTokenIDs,
-		NearTimeoutReminder:  req.NearTimeoutReminder,
-		RejectTemplates:      req.RejectTemplates,
-		InstructionTemplates: req.InstructionTemplates,
+		NotifyEmail:           req.NotifyEmail,
+		NotifyPush:            req.NotifyPush,
+		NotifyHourlyCap:       req.NotifyHourlyCap,
+		GraceSeconds:          req.GraceSeconds,
+		WaitSeconds:           req.WaitSeconds,
+		PresenceSeconds:       req.PresenceSeconds,
+		FollowupSeconds:       req.FollowupSeconds,
+		DenyOnTimeout:         req.DenyOnTimeout,
+		DenyMessage:           req.DenyMessage,
+		InstructionTTLHours:   req.InstructionTTLHours,
+		Locale:                req.Locale,
+		QuietStart:            req.QuietStart,
+		QuietEnd:              req.QuietEnd,
+		QuietTZ:               req.QuietTZ,
+		MutedTokenIDs:         req.MutedTokenIDs,
+		NearTimeoutReminder:   req.NearTimeoutReminder,
+		RejectTemplates:       req.RejectTemplates,
+		InstructionTemplates:  req.InstructionTemplates,
+		TurnNoticeIdleMinutes: req.TurnNoticeIdleMinutes,
 	})
 	if err != nil {
 		writeServiceError(c, h.log, err)

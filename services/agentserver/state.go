@@ -97,6 +97,10 @@ func shouldNotifyTurnFinished(prior, next string) bool {
 // 尽力而为：依赖缺省（最小装配）直接跳过；读行/读消息/创建提醒的任何
 // 失败都只记日志，绝不让已经成功的 session.state 更新失败。
 //
+// 票 14 起：创建前先做在场判定（userPresentForTurnFinished）——用户盯着
+// 对话时每轮提醒是纯噪音，只有“可能已离开”（轮结束距最后一条 user 消息
+// 超过 turn_notice_idle_minutes）才提醒。
+//
 // 时序假设：代理在轮边界（result）先把本批 assistant 文本经 messages.append
 // 发出，再上报 session.state idle（agent/session.go 的 result 分支），两者
 // 走同一条顺序出站队列；因此这里读到的“最后一条 assistant 文本”就是本轮
@@ -104,6 +108,9 @@ func shouldNotifyTurnFinished(prior, next string) bool {
 func (s *Service) notifyTurnFinished(ctx context.Context, tok model.APIToken, frame Frame, prior, next string) {
 	if s.notices == nil || s.sessions == nil || !shouldNotifyTurnFinished(prior, next) {
 		return
+	}
+	if !s.userPresentForTurnFinished(ctx, tok, frame) {
+		return // 用户在场活跃对话：不建行、不发通知、不发事件
 	}
 	var last string
 	if s.messages != nil {
@@ -137,6 +144,55 @@ func (s *Service) notifyTurnFinished(ctx context.Context, tok model.APIToken, fr
 		s.log.Warn("failed to create turn-finished notice",
 			"token_id", tok.ID, "row_id", frame.SessionRowID, "err", err)
 	}
+}
+
+// userPresentForTurnFinished 判定这一轮结束要不要按“用户在场”抑制提醒
+// （票 14，方案 2）：本轮开始 = 该会话最后一条 role=user 消息的时间，
+// 本轮结束 = 现在；间隔 ≤ turn_notice_idle_minutes（用户设置，默认 10，
+// 0 = 全部提醒）说明用户正盯着对话，抑制（返回 false——不建行、不发
+// 通知、不发事件）；间隔 > 阈值说明用户可能已离开，返回 true 创建提醒。
+//
+// WHY 基准取 user 消息而不是最后一条消息：终稿 append 与轮结束同瞬
+// （agent/session.go 的 result 分支先 append 后 state），按最后一条消息
+// 判定间隔恒 ≈ 0，抑制会把所有提醒全部吞掉。
+//
+// 宁多勿漏（票面已定）：没有 user 消息（后台触发的会话）、消息查询失败、
+// 阈值依赖缺省（最小装配）或阈值读取失败，一律返回 true 创建提醒——
+// 提醒多一条是噪音，漏一条是事故。
+func (s *Service) userPresentForTurnFinished(ctx context.Context, tok model.APIToken, frame Frame) bool {
+	if s.messages == nil {
+		return true
+	}
+	lastUserAt, err := s.messages.LastUserMessageAt(ctx, tok.UserID, frame.SessionRowID)
+	if err != nil {
+		s.log.Warn("failed to read last user message for turn-finished suppression",
+			"token_id", tok.ID, "row_id", frame.SessionRowID, "err", err)
+		return true
+	}
+	if lastUserAt == nil {
+		return true // 后台触发的会话没有 user 消息：按离开处理
+	}
+	threshold := 0 // 阈值缺省/读取失败都按 0：全部提醒（宁多勿漏）
+	if s.turnIdleSettings != nil {
+		v, err := s.turnIdleSettings.TurnNoticeIdleMinutes(ctx, tok.UserID)
+		if err != nil {
+			s.log.Warn("failed to read turn notice idle minutes for turn-finished suppression",
+				"token_id", tok.ID, "row_id", frame.SessionRowID, "err", err)
+			return true
+		}
+		threshold = v
+	}
+	return shouldNotifyTurnFinish(s.clock.Now().Sub(*lastUserAt), threshold)
+}
+
+// shouldNotifyTurnFinish 报告“离开间隔”是否超过在场阈值（票 14）。纯函数
+// 表驱动覆盖（state_internal_test.go）。用时长而不是整型分钟数：整型截断
+// 会把 10 分 01 秒错算成 10 分，恰好压线时判定语义就反了。
+func shouldNotifyTurnFinish(idle time.Duration, thresholdMinutes int) bool {
+	if thresholdMinutes <= 0 {
+		return true // 0 = 每轮都提醒；负值按同一口径防御
+	}
+	return idle > time.Duration(thresholdMinutes)*time.Minute
 }
 
 // mapAgentSessionState 把代理侧状态词汇映射到会话行封闭词汇。

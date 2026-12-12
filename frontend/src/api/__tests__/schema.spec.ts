@@ -120,6 +120,7 @@ describe('issuedLoginSchema', () => {
     locale: 'zh-CN',
     reject_templates: [],
     instruction_templates: [],
+    turn_notice_idle_minutes: 10,
   }
   const user = { id: 'u', email: 'a@b.c', role: 'user', status: 'active', email_verified: true, created_at: '2026-01-01T00:00:00Z', settings }
 

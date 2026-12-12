@@ -188,3 +188,38 @@ func TestUp00009_AddsSettingsTemplates(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT reject_templates FROM user_settings WHERE user_id = 'u1'`).Scan(&blob))
 	assert.Empty(t, blob, "旧设置行没有模板")
 }
+
+// TestUp00012_AddsTurnNoticeIdleMinutes 迁移往返：版本 1 之后执行版本 12，
+// user_settings 补上 turn_notice_idle_minutes（一轮结束提醒的在场阈值，
+// 票 14），旧行取默认 10。
+func TestUp00012_AddsTurnNoticeIdleMinutes(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "mig12.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	require.NoError(t, SetDialect(goose.DialectSQLite3))
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00001(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	now := "2026-01-01T00:00:00Z"
+	_, err = db.Exec(`INSERT INTO user_settings (user_id, updated_at, created_at)
+		VALUES ('u1', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00012(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	var name string
+	require.NoError(t, db.QueryRow(
+		`SELECT name FROM pragma_table_info('user_settings') WHERE name = 'turn_notice_idle_minutes'`).Scan(&name))
+	assert.Equal(t, "turn_notice_idle_minutes", name)
+
+	var threshold int
+	require.NoError(t, db.QueryRow(`SELECT turn_notice_idle_minutes FROM user_settings WHERE user_id = 'u1'`).Scan(&threshold))
+	assert.Equal(t, 10, threshold, "旧设置行的在场阈值默认 10")
+}

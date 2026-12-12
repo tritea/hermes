@@ -44,6 +44,11 @@ type Config struct {
 	// session.state 的状态更新。
 	Notices  TurnNoticeWriter
 	Messages AgentMessageReader
+	// 票 14 的一轮结束提醒抑制：TurnIdleSettings 读属主的在场阈值
+	// （turn_notice_idle_minutes），由 services/settings.Service 实现——
+	// 接口定义在使用方，不让 agentserver 直连设置域的仓储。缺省（nil，
+	// 最小装配）按 0（全部提醒）处理：宁多勿漏。
+	TurnIdleSettings TurnIdleSettingsReader
 	// Bus 是进程内事件总线（票 07，pkg/realtime）：messages.delta 校验通过
 	// 后经它发布 agent.delta（bus-only，不落 user_events）。缺省（nil，
 	// 最小装配）时不发布——实时增量是易失信号，丢弃无害。
@@ -57,10 +62,19 @@ type TurnNoticeWriter interface {
 }
 
 // AgentMessageReader 是代理消息的读取能力，由 repository/agentmessage.Store
-// 实现（接口定义在使用方）。LatestAssistantText 的会话参数是会话行 ID
-// （agent_messages.claude_session_id 的语义，与 messages.append 一致）。
+// 实现（接口定义在使用方）。会话参数是会话行 ID（agent_messages.
+// claude_session_id 的语义，与 messages.append 一致）。LatestAssistantText
+// 供票 06 的提醒正文；LastUserMessageAt 供票 14 的在场判定。
 type AgentMessageReader interface {
 	LatestAssistantText(ctx context.Context, userID, claudeSessionID string) (string, error)
+	LastUserMessageAt(ctx context.Context, userID, claudeSessionID string) (*time.Time, error)
+}
+
+// TurnIdleSettingsReader 是一轮结束提醒在场阈值的读取能力（票 14），由
+// services/settings.Service 实现（接口定义在使用方，不跨域直连仓储）。
+// 缺省（nil，最小装配）时按 0（全部提醒）处理——宁多勿漏。
+type TurnIdleSettingsReader interface {
+	TurnNoticeIdleMinutes(ctx context.Context, userID string) (int, error)
 }
 
 // Service 是代理通道域服务：连接注册表、同 IP 未认证会计与连接处理。
@@ -83,6 +97,8 @@ type Service struct {
 	// 票 06：一轮结束提醒的创建与正文读取（缺省时只跳过提醒）。
 	notices  TurnNoticeWriter
 	messages AgentMessageReader
+	// 票 14：在场阈值的读取（缺省时按 0 = 全部提醒处理：宁多勿漏）。
+	turnIdleSettings TurnIdleSettingsReader
 	// bus 是进程内事件总线（票 07）：messages.delta 发布 agent.delta 用；
 	// nil（最小装配）时不发布——增量是易失信号，丢弃无害。
 	bus *realtime.Bus
@@ -145,6 +161,7 @@ func New(cfg Config) *Service {
 		permissions:      cfg.Permissions,
 		notices:          cfg.Notices,
 		messages:         cfg.Messages,
+		turnIdleSettings: cfg.TurnIdleSettings,
 		bus:              cfg.Bus,
 		agentTokens:      cfg.AgentTokens,
 		sessionAdmin:     cfg.SessionAdmin,

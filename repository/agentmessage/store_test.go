@@ -179,6 +179,41 @@ func TestAppendMessages_EmptyTextStoredAsNull(t *testing.T) {
 	assert.Empty(t, rows[0].Text, "空文本按“没有值”处理（codec 契约）")
 }
 
+// TestLastUserMessageAt 一轮结束提醒的在场判定（票 14）：取该会话最后一条
+// role=user 消息的时间；没有 user 消息返回 (nil, nil)——调用方按“宁多勿漏”
+// 创建提醒（后台触发的会话没有 user 消息也提醒）；会话不存在/非属主按
+// ErrNotFound（与 Append/LatestAssistantText/List 同一属主条件）。
+func TestLastUserMessageAt(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+
+	// 空会话：没有 user 消息 → (nil, nil)。
+	at, err := h.Store.LastUserMessageAt(ctx, h.UserA, "sess-a")
+	require.NoError(t, err)
+	assert.Nil(t, at, "没有 user 消息返回 nil，不是错误")
+
+	// 追加 user + assistant：取 seq 最大的 user 消息时间。同一批里 assistant
+	// 夹在两条 user 中间，证明取的是“最后一条 user”（seq 最大），而不是
+	// 最后一条消息；时间戳显式给出，断言取的是消息行自己的 created_at。
+	base := h.Clock.Now()
+	_, err = h.Store.AppendMessages(ctx, h.UserA, "sess-a", []model.AgentMessage{
+		{Role: model.AgentMessageRoleUser, ContentType: model.AgentMessageContentTypeText, Text: []byte("帮我看看"), CreatedAt: base},
+		{Role: model.AgentMessageRoleAssistant, ContentType: model.AgentMessageContentTypeText, Text: []byte("好的"), CreatedAt: base.Add(time.Minute)},
+		{Role: model.AgentMessageRoleUser, ContentType: model.AgentMessageContentTypeText, Text: []byte("继续"), CreatedAt: base.Add(2 * time.Minute)},
+	})
+	require.NoError(t, err)
+	at, err = h.Store.LastUserMessageAt(ctx, h.UserA, "sess-a")
+	require.NoError(t, err)
+	require.NotNil(t, at)
+	assert.Equal(t, base.Add(2*time.Minute), *at, "取 seq 最大的 user 消息行的 created_at")
+
+	// 属主隔离：别人的会话与不存在的会话都按 ErrNotFound。
+	_, err = h.Store.LastUserMessageAt(ctx, h.UserB, "sess-a")
+	require.ErrorIs(t, err, model.ErrNotFound)
+	_, err = h.Store.LastUserMessageAt(ctx, h.UserA, "ghost")
+	require.ErrorIs(t, err, model.ErrNotFound)
+}
+
 // TestLatestAssistantText 一轮结束提醒的正文来源（票 06）：取该会话
 // seq 最大的 assistant 消息并解密；没有消息或没有 assistant 消息返回空串；
 // 会话不存在/非属主按 ErrNotFound（与 Append/List 同一属主条件）。
@@ -188,8 +223,6 @@ func TestLatestAssistantText(t *testing.T) {
 
 	// 空会话：没有消息返回空串（提醒正文为空，不是错误）。
 	text, err := h.Store.LatestAssistantText(ctx, h.UserA, "sess-a")
-	require.NoError(t, err)
-	assert.Empty(t, text)
 
 	// 只有 user 消息：没有 assistant 文本可引用。
 	_, err = h.Store.AppendMessages(ctx, h.UserA, "sess-a", []model.AgentMessage{

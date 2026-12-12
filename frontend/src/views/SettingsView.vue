@@ -125,6 +125,8 @@ const numberFields = [
   { key: 'followup_seconds', min: 0, max: 300, labelKey: 'settings.followupSeconds', unitKey: 'settings.unitSeconds' },
   { key: 'notify_hourly_cap', min: 10, max: 200, labelKey: 'settings.notifyHourlyCap', unitKey: 'settings.unitPerHour' },
   { key: 'instruction_ttl_hours', min: 1, max: 720, labelKey: 'settings.instructionTtl', unitKey: 'settings.unitHours' },
+  // 一轮结束提醒的在场阈值（票 14）：0 = 每轮都提醒。
+  { key: 'turn_notice_idle_minutes', min: 0, max: 1440, labelKey: 'settings.turnNoticeIdle', unitKey: 'settings.unitMinutes' },
 ] as const
 
 const numberValues = ref<Record<string, string>>({})

@@ -443,7 +443,9 @@ export default {
     unitSeconds: '秒',
     unitPerHour: '条/小时',
     unitHours: '小时',
+    unitMinutes: '分钟',
     instructionTtl: '指令有效期',
+    turnNoticeIdle: '轮末提醒免打扰',
     policy: '通知策略',
     quietHours: '静默时段',
     quietHint: '时段内邮件与浏览器推送不发出（高风险请求例外）；收件箱照常实时',
@@ -465,7 +467,7 @@ export default {
     rangeInvalid: '请输入 {min} 到 {max} 之间的整数',
     saved: '已保存',
     timingHint:
-      '通知延迟：宽限多久后发出通知。最长等待：权限请求等远程答复的上限，超时回本机界面。追问窗口：结束后多久内发指令能让 Claude 直接继续。通知节流上限：每个通知渠道每小时最多发出多少条通知。',
+      '通知延迟：宽限多久后发出通知。最长等待：权限请求等远程答复的上限，超时回本机界面。追问窗口：结束后多久内发指令能让 Claude 直接继续。通知节流上限：每个通知渠道每小时最多发出多少条通知。轮末提醒免打扰：一轮结束时若距你最后发言不超过该分钟数就不进收件箱（人盯着屏幕时每轮提醒是噪音），0 表示每轮都提醒。',
     logout: '退出登录',
     logoutConfirm: '确定退出登录？',
     templates: '快捷文案',

@@ -440,7 +440,9 @@ export default {
     unitSeconds: 's',
     unitPerHour: '/hour',
     unitHours: 'hours',
+    unitMinutes: 'min',
     instructionTtl: 'Instruction lifetime',
+    turnNoticeIdle: 'Turn notice quiet window',
     policy: 'Notification policy',
     quietHours: 'Quiet hours',
     quietHint: 'No email or browser push during this window (high-risk requests excepted); the inbox still updates live',
@@ -462,7 +464,7 @@ export default {
     rangeInvalid: 'Enter an integer between {min} and {max}',
     saved: 'Saved',
     timingHint:
-      'Notification delay: how long to wait before sending a notice. Max wait: how long a permission request waits for a remote decision before falling back to the local prompt. Follow-up window: how long after a finished turn an instruction makes Claude continue directly. Notification cap: the maximum number of notices per channel per hour.',
+      'Notification delay: how long to wait before sending a notice. Max wait: how long a permission request waits for a remote decision before falling back to the local prompt. Follow-up window: how long after a finished turn an instruction makes Claude continue directly. Notification cap: the maximum number of notices per channel per hour. Turn notice quiet window: if a turn finishes within this many minutes of your last message it stays out of the inbox (a notice per turn is noise while you watch); 0 notifies on every turn.',
     logout: 'Sign out',
     logoutConfirm: 'Sign out?',
     templates: 'Quick replies',

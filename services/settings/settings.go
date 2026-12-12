@@ -9,6 +9,8 @@ package settings
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"time"
@@ -73,6 +75,22 @@ func (s *Service) Get(ctx context.Context, userID string) (*model.UserSettings, 
 	return row, nil
 }
 
+// TurnNoticeIdleMinutes 读一轮结束提醒的在场阈值（票 14）：agentserver 的
+// notifyTurnFinished 判定要读设置，但那是另一个域——按“接口定义在使用方”
+// 的仓库惯例，由 agentserver 定义小接口、本服务实现，不让它直连仓储。
+// 设置行缺失（注册即建行，缺失属异常兜底）按默认值返回；查询失败返回
+// 错误，由调用方按“宁多勿漏”自行兜底。
+func (s *Service) TurnNoticeIdleMinutes(ctx context.Context, userID string) (int, error) {
+	row, err := s.users.GetSettingsByUserID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return model.TurnNoticeIdleMinutesDefault, nil
+		}
+		return 0, fmt.Errorf("failed to read turn notice idle minutes: %w", err)
+	}
+	return row.TurnNoticeIdleMinutes, nil
+}
+
 // UpdateInput 是部分更新：非 nil 字段生效（api.md 第 10 节 PATCH /settings）。
 type UpdateInput struct {
 	NotifyEmail     *bool
@@ -98,6 +116,8 @@ type UpdateInput struct {
 	// 快捷文案模板（票 P2-04）：每个列表最多 10 条，每条 1 到 200 字。
 	RejectTemplates      *[]string
 	InstructionTemplates *[]string
+	// 一轮结束提醒的在场阈值（票 14）：0 = 每轮都提醒，上界 1440。
+	TurnNoticeIdleMinutes *int
 }
 
 // 取值范围（system-design 第 6 节“前五项用户可以在设置里调整”）。
@@ -106,6 +126,8 @@ const (
 	waitMin, waitMax                     = 10, 540
 	followupMin, followupMax             = 0, 300
 	instructionTTLMin, instructionTTLMax = 1, 720
+	// 一轮结束提醒的在场阈值（票 14）：0 合法（全部提醒），上界取模型常量。
+	turnNoticeIdleMin, turnNoticeIdleMax = 0, model.TurnNoticeIdleMinutesMax
 	denyMessageMaxChars                  = 500
 	templateMaxEntries                   = 10
 	templateMaxChars                     = 200
@@ -192,6 +214,9 @@ func buildPatch(in UpdateInput) (model.SettingsPatch, []model.FieldIssue) {
 	rangeCheck(in.WaitSeconds, waitMin, waitMax, "wait_seconds", &patch.WaitSeconds)
 	rangeCheck(in.FollowupSeconds, followupMin, followupMax, "followup_seconds", &patch.FollowupSeconds)
 	rangeCheck(in.InstructionTTLHours, instructionTTLMin, instructionTTLMax, "instruction_ttl_hours", &patch.InstructionTTLHours)
+	// 一轮结束提醒的在场阈值（票 14）：0 合法 = 全部提醒。票 09 的教训：
+	// 拷贝（repository/user）与校验（这里）必须同步补，漏一处就是静默丢字段。
+	rangeCheck(in.TurnNoticeIdleMinutes, turnNoticeIdleMin, turnNoticeIdleMax, "turn_notice_idle_minutes", &patch.TurnNoticeIdleMinutes)
 	// ADR-0007：presence_seconds 已移除，传入即报字段错误。
 	if in.PresenceSeconds != nil {
 		issues = append(issues, model.FieldIssue{Field: "presence_seconds", Rule: "removed"})
