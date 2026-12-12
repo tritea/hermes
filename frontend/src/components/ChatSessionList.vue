@@ -1,15 +1,25 @@
 <script setup lang="ts">
-// 工作台左栏的会话列表（remote-agent 票 08，spec 4.4）：标题行给展示名与
-// “远程”chip，副行给状态徽标与“短标识 · 相对时间”（ui 评审修复 3：短
-// 标识挪到副行与时间并列，行内要素一眼可辨）。本组件只展示与上报选择，
-// 数据与导航都由工作台视图负责；展示名/状态/远程/活动时间取值复用
+// 工作台左栏的会话列表（remote-agent 票 08 + 票 13）：按文件夹（cwd）分组
+// 渲染——组头给“路径末段 + 会话数”，可折叠（折叠状态存组件内存，不持久
+// 化），含活动会话（running/waiting）的组默认展开、其余组默认折叠（spec
+// 决策 19）。会话行保留既有要素：展示名、“远程”chip、代理名（token_name，
+// 仅远程会话）、状态徽标与“短标识 · 相对时间”。本组件只展示与上报选择，
+// 数据与导航都由工作台视图负责；分组/展示名/状态/远程/活动时间取值复用
 // chatWorkspaceModel 纯函数，相对时间复用 formatRelative（超过 24 小时
 // 回退绝对时间，悬停标题保留完整时刻）。
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SessionSummary } from '@/api/schema'
 import { formatDate } from '@/utils/format'
-import { isRemoteSession, relativeLabel, sessionActivityISO, sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
+import {
+  groupSessions,
+  isRemoteSession,
+  relativeLabel,
+  sessionActivityISO,
+  sessionDisplayName,
+  stateLabelKey,
+  type SessionGroup,
+} from '@/components/chatWorkspaceModel'
 
 const props = defineProps<{ sessions: SessionSummary[]; currentID: string }>()
 
@@ -23,72 +33,161 @@ interface RowView {
   name: string
   shortKey: string
   remote: boolean
+  // agent 是代理归属名（token_name）：仅远程会话渲染（hook 会话没有代理，
+  // 上报 Token 名对用户没有意义）。
+  agent: string
   stateKey: string | null
   state: string
   time: string
   timeTitle: string
 }
 
-// rows 全部新对象：输入数组不被改动（不可变约定）。
-const rows = computed<RowView[]>(() =>
-  props.sessions.map((session) => {
-    // 活动时间（ui 评审修复 3）：last_event_at 优先、created_at 兜底（远程
-    // 链路的服务端目前不回填 last_event_at）；都缺为空串，不渲染时间。
-    const activityISO = sessionActivityISO(session)
-    return {
-      id: session.id,
-      name: sessionDisplayName(session),
-      shortKey: session.short_key,
-      remote: isRemoteSession(session),
-      stateKey: stateLabelKey(session.state),
-      state: session.state ?? 'idle',
-      time: activityISO === '' ? '' : relativeLabel(activityISO, new Date(), t),
-      timeTitle: activityISO === '' ? '' : formatDate(activityISO),
-    }
-  }),
+// toRow 行的展示视图全部新对象：输入数组与对象不被改动（不可变约定）。
+function toRow(session: SessionSummary): RowView {
+  // 活动时间（ui 评审修复 3）：last_event_at 优先、created_at 兜底（远程
+  // 链路的服务端目前不回填 last_event_at）；都缺为空串，不渲染时间。
+  const activityISO = sessionActivityISO(session)
+  return {
+    id: session.id,
+    name: sessionDisplayName(session),
+    shortKey: session.short_key,
+    remote: isRemoteSession(session),
+    agent: isRemoteSession(session) ? (session.token_name ?? '') : '',
+    stateKey: stateLabelKey(session.state),
+    state: session.state ?? 'idle',
+    time: activityISO === '' ? '' : relativeLabel(activityISO, new Date(), t),
+    timeTitle: activityISO === '' ? '' : formatDate(activityISO),
+  }
+}
+
+// GroupView 是组的展示视图：分桶排序后的组加行视图，模板不再做判定。
+interface GroupView {
+  key: string
+  label: string
+  hasActive: boolean
+  rows: RowView[]
+}
+
+// groupHasActive 组里有没有活动会话（running/waiting）：等待审批与进行中
+// 都是需要用户行动/关注的状态，这类组默认展开。
+function groupHasActive(group: SessionGroup): boolean {
+  return group.rows.some((session) => session.state === 'running' || session.state === 'waiting')
+}
+
+// groups 分组视图（票 13）：groupSessions 纯函数负责分桶与排序（组内/组间
+// 都按最近活动倒序），行视图在这里一次拼好，模板只渲染。
+const groups = computed<GroupView[]>(() =>
+  groupSessions(props.sessions).map((group) => ({
+    key: group.key,
+    label: group.label,
+    hasActive: groupHasActive(group),
+    rows: group.rows.map(toRow),
+  })),
 )
+
+// collapsed 折叠记忆（组件内存，不持久化）：记录被手动收起或默认收起的组
+// 键。只增改整个 Set（不可变更新），不原地改。
+const collapsed = ref<ReadonlySet<string>>(new Set())
+
+// seeded 首次分组时按“含活动会话展开、其余折叠”初始化折叠记忆；之后 props
+// 刷新不再重置用户手动展开/收起的状态。
+let seeded = false
+
+watch(
+  groups,
+  (next) => {
+    if (seeded || next.length === 0) return
+    seeded = true
+    // hasActive 已在组视图里算好：有活动组（running/waiting）时活动组展开、
+    // 其余折叠——把注意力让给需要行动的组；一个活动组都没有时不收任何组
+    // （全收起会让列表看起来像空的，与“默认展开”的初衷相悖）。
+    if (next.some((group) => group.hasActive)) {
+      collapsed.value = new Set(next.filter((group) => !group.hasActive).map((group) => group.key))
+    }
+  },
+  { immediate: true },
+)
+
+// isExpanded 组的展开态：不在折叠记忆里即展开（只看组键，组视图形状无关）。
+function isExpanded(group: { key: string }): boolean {
+  return !collapsed.value.has(group.key)
+}
+
+// toggle 点组头切换折叠：换新 Set（不可变），不原地增删。
+function toggle(key: string): void {
+  const next = new Set(collapsed.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  collapsed.value = next
+}
 </script>
 
 <template>
   <div class="chat-session-list" data-testid="chat-session-list">
-    <button
-      v-for="row in rows"
-      :key="row.id"
-      type="button"
-      class="chat-session-list__row"
-      :class="{ 'chat-session-list__row--active': row.id === currentID }"
-      :data-active="row.id === currentID ? 'true' : 'false'"
-      data-testid="chat-session-item"
-      :data-session-id="row.id"
-      @click="emit('select', row.id)"
+    <section
+      v-for="group in groups"
+      :key="group.key"
+      class="chat-session-list__group"
+      :data-folder="group.key"
+      :data-expanded="isExpanded(group) ? 'true' : 'false'"
+      data-testid="chat-session-group"
     >
-      <span class="chat-session-list__head">
-        <span class="chat-session-list__name">{{ row.name }}</span>
-        <span v-if="row.remote" class="chat-session-list__remote" data-testid="chat-session-remote">{{ t('sessions.remoteSource') }}</span>
-      </span>
-      <span class="chat-session-list__meta">
-        <span
-          v-if="row.stateKey !== null"
-          class="chat-session-list__state"
-          :class="`chat-session-list__state--${row.state}`"
-          data-testid="chat-session-state"
-        >{{ t(row.stateKey) }}</span>
-        <!-- 副行时间戳（ui 评审修复 3）：短标识 · 相对时间；只缺短标识只
-             给时间，只缺时间只给短标识，分隔点不落单。悬停给完整时刻。 -->
-        <span
-          v-if="row.shortKey !== '' || row.time !== ''"
-          class="chat-session-list__stamp"
-          data-testid="chat-session-stamp"
-          :title="row.timeTitle"
-        >
-          <span v-if="row.shortKey !== ''" class="chat-session-list__key tabular" data-testid="chat-session-key">{{ row.shortKey }}</span>
-          <span v-if="row.shortKey !== '' && row.time !== ''" class="chat-session-list__dot">·</span>
-          <span v-if="row.time !== ''" class="chat-session-list__time tabular" data-testid="chat-session-time">
-            {{ row.time }}
+      <!-- 组头：路径末段（完整路径在 title 提示）+ 会话数；缺 cwd 与项目
+           名（旧服务端）的会话归兜底组，组头用 i18n 文案。 -->
+      <button
+        type="button"
+        class="chat-session-list__ghead"
+        :title="group.key !== '' ? group.key : undefined"
+        :aria-expanded="isExpanded(group) ? 'true' : 'false'"
+        data-testid="chat-session-group-head"
+        @click="toggle(group.key)"
+      >
+        <van-icon :name="isExpanded(group) ? 'arrow-down' : 'arrow'" class="chat-session-list__garrow" />
+        <span class="chat-session-list__glabel" data-testid="chat-session-group-label">
+          {{ group.label !== '' ? group.label : t('sessions.groupUnknown') }}
+        </span>
+        <span class="chat-session-list__gcount tabular" data-testid="chat-session-group-count">{{ group.rows.length }}</span>
+      </button>
+      <button
+        v-for="row in (isExpanded(group) ? group.rows : [])"
+        :key="row.id"
+        type="button"
+        class="chat-session-list__row"
+        :class="{ 'chat-session-list__row--active': row.id === currentID }"
+        :data-active="row.id === currentID ? 'true' : 'false'"
+        data-testid="chat-session-item"
+        :data-session-id="row.id"
+        @click="emit('select', row.id)"
+      >
+        <span class="chat-session-list__head">
+          <span class="chat-session-list__name">{{ row.name }}</span>
+          <span v-if="row.agent !== ''" class="chat-session-list__agent" data-testid="chat-session-agent">{{ row.agent }}</span>
+          <span v-if="row.remote" class="chat-session-list__remote" data-testid="chat-session-remote">{{ t('sessions.remoteSource') }}</span>
+        </span>
+        <span class="chat-session-list__meta">
+          <span
+            v-if="row.stateKey !== null"
+            class="chat-session-list__state"
+            :class="`chat-session-list__state--${row.state}`"
+            data-testid="chat-session-state"
+          >{{ t(row.stateKey) }}</span>
+          <!-- 副行时间戳（ui 评审修复 3）：短标识 · 相对时间；只缺短标识只
+               给时间，只缺时间只给短标识，分隔点不落单。悬停给完整时刻。 -->
+          <span
+            v-if="row.shortKey !== '' || row.time !== ''"
+            class="chat-session-list__stamp"
+            data-testid="chat-session-stamp"
+            :title="row.timeTitle"
+          >
+            <span v-if="row.shortKey !== ''" class="chat-session-list__key tabular" data-testid="chat-session-key">{{ row.shortKey }}</span>
+            <span v-if="row.shortKey !== '' && row.time !== ''" class="chat-session-list__dot">·</span>
+            <span v-if="row.time !== ''" class="chat-session-list__time tabular" data-testid="chat-session-time">
+              {{ row.time }}
+            </span>
           </span>
         </span>
-      </span>
-    </button>
+      </button>
+    </section>
   </div>
 </template>
 
@@ -98,6 +197,59 @@ const rows = computed<RowView[]>(() =>
   flex-direction: column;
   gap: var(--sp-2);
   min-height: 0;
+
+  // 分组（票 13）：组与组之间留缝，组头与行在同一 section 里。
+  &__group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+
+  // 组头：弱化的目录行——小号、淡色，与会话行明显区分；左侧箭头示意可
+  // 折叠，右侧会话数一眼可辨规模。
+  &__ghead {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    width: 100%;
+    padding: var(--sp-1) var(--sp-1);
+    border: none;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    transition: color var(--dur) var(--ease);
+
+    &:hover {
+      color: var(--ink-2);
+    }
+  }
+
+  &__garrow {
+    flex-shrink: 0;
+    font-size: var(--fs-12);
+    color: var(--ink-4);
+  }
+
+  &__glabel {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-12);
+    font-weight: 600;
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__gcount {
+    flex-shrink: 0;
+    font-size: var(--fs-11);
+    color: var(--ink-4);
+    background: var(--surface-2);
+    border-radius: 4px;
+    padding: 0 5px;
+    line-height: 18px;
+  }
 
   &__row {
     display: flex;
@@ -139,7 +291,7 @@ const rows = computed<RowView[]>(() =>
   }
 
   // 短标识（副行时间戳内）与“远程”chip（标题行）：与 /sessions 列表行
-  // 同一徽标形态。
+  // 同一徽标形态。代理名（票 13）是弱化文本：只标归属，不与 chip 抢视觉。
   &__key {
     flex-shrink: 0;
     font-size: var(--fs-11);
@@ -149,6 +301,16 @@ const rows = computed<RowView[]>(() =>
     border-radius: 4px;
     padding: 0 5px;
     line-height: 18px;
+  }
+
+  &__agent {
+    flex-shrink: 0;
+    max-width: 40%;
+    font-size: var(--fs-11);
+    color: var(--ink-4);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   &__remote {

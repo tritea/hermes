@@ -620,11 +620,13 @@ type AgentDirDoc struct {
 	Path string `json:"path" example:"C:/work/demo/subproj"`
 }
 
-// ResumableSessionDoc 是可续开列表的一行（票 05b、ADR-0014）。
+// ResumableSessionDoc 是可续开列表的一行（票 05b、ADR-0014）：Folder 是
+// 归属子目录（票 13）——子树扫描后每条 transcript 有自己的归属目录。
 type ResumableSessionDoc struct {
 	SessionID   string `json:"session_id" example:"0f8fad5b-d9cb-469f-a165-70867728950e"`
 	DisplayName string `json:"display_name"`
 	Summary     string `json:"summary"`
 	CreatedAt   string `json:"created_at"`
 	Interactive bool   `json:"interactive"`
+	Folder      string `json:"folder" example:"C:/work/demo/subproj"`
 }

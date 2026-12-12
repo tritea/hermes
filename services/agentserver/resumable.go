@@ -16,13 +16,16 @@ import (
 )
 
 // ResumableResult 是可续开列表的一行（HTTP 回应）：interactive=true 表示
-// 终端交互会话，续开必须 --fork-session（ADR-0014）。
+// 终端交互会话，续开必须 --fork-session（ADR-0014）。Folder 是该 transcript
+// 所在编码目录对应的本地子目录（票 13）：子树扫描后每条有自己的归属目录，
+// 前端按它分组。
 type ResumableResult struct {
 	SessionID   string
 	DisplayName string
 	Summary     string
 	CreatedAt   string
 	Interactive bool
+	Folder      string
 }
 
 // ResumableSessions 向在线代理查询某白名单目录下的本地 transcripts（票 05b）：
@@ -145,6 +148,7 @@ func annotateInteractive(list []ResumableSession, owned map[string]bool) []Resum
 			Summary:     item.Summary,
 			CreatedAt:   item.CreatedAt,
 			Interactive: !owned[item.SessionID],
+			Folder:      item.Folder,
 		})
 	}
 	return out

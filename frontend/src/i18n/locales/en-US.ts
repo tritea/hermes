@@ -371,6 +371,9 @@ export default {
     outcomeReceived: 'In progress',
     // Remote source mark (remote-agent ticket 05, spec 3.11): rows with source=agent.
     remoteSource: 'Remote',
+    // Session list grouping (ticket 13, spec decision 19): sessions without
+    // cwd and project name (old server) fall into a fallback group.
+    groupUnknown: 'Unknown folder',
   },
   // Chat workspace (remote-agent ticket 08): the standalone chat view at /chat/:id with
   // the session list on the side. The "new remote session" entry reuses agentPanel.newSession.

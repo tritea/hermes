@@ -417,13 +417,16 @@ export const agentProxySchema = z.object({
 
 // 可续开条目（GET /agent/resumable）：代理对白名单目录下本地 transcripts
 // 的扫描结果（ADR-0014）。interactive=true 表示本地交互会话——续开将
-// --fork-session 分叉出新会话 ID，列表里与原会话并存。
+// --fork-session 分叉出新会话 ID，列表里与原会话并存。folder 是归属子目录
+// （票 13，spec 决策 18）：子树扫描后每条 transcript 有自己的归属目录，
+// 前端按它标归属；旧服务端缺键按空串收。
 export const resumableSessionSchema = z.object({
   session_id: z.string(),
   display_name: z.string().default('').optional(),
   summary: z.string().default('').optional(),
   created_at: z.string().default('').optional(),
   interactive: z.boolean().default(false).optional(),
+  folder: z.string().default('').optional(),
 })
 
 // 新建/续开的回应（POST /agent/sessions、POST /agent/sessions/resume）：

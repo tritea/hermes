@@ -5,6 +5,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,6 +125,160 @@ func TestScanResumables(t *testing.T) {
 	assert.Equal(t, "索引展示名", got[1].DisplayName, "sessions-index.json 的低成本展示名")
 	assert.Equal(t, folder, got[0].Folder)
 	assert.Equal(t, "2026-12-03T10:00:00Z", got[0].CreatedAt)
+}
+
+// 子树枚举的纯函数用例（票 13，spec 增补 IV 决策 18）：folder 本身 + 深度
+// 上限内的全部子目录，隐藏目录跳过、文件不算、到量即停；顺序确定（字典序
+// 深度优先）。全程只在 t.TempDir 里读写。
+func TestSubtreeDirs(t *testing.T) {
+	t.Run("folder 本身恒在枚举里，深度 ≤4 的子目录全收", func(t *testing.T) {
+		root := t.TempDir()
+		l4 := filepath.Join(root, "l1", "l2", "l3", "l4")
+		l5 := filepath.Join(l4, "l5")
+		require.NoError(t, os.MkdirAll(l5, 0o755))
+		got := subtreeDirs(root, 4, 200)
+		assert.Equal(t, root, got[0], "folder 本身是子树根，排最前")
+		assert.Contains(t, got, filepath.Join(root, "l1"))
+		assert.Contains(t, got, filepath.Join(root, "l1", "l2", "l3", "l4"), "深度恰为上限的层级收进来")
+		assert.NotContains(t, got, l5, "深度超上限的层级不再枚举")
+	})
+
+	t.Run("顺序确定：字典序深度优先", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "b-dir"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "a-dir", "inner"), 0o755))
+		got := subtreeDirs(root, 4, 200)
+		assert.Equal(t, []string{
+			root,
+			filepath.Join(root, "a-dir"),
+			filepath.Join(root, "a-dir", "inner"),
+			filepath.Join(root, "b-dir"),
+		}, got)
+	})
+
+	t.Run("隐藏目录跳过；普通文件不算目录", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(root, ".git", "objects"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "proj"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "notes.txt"), []byte("x"), 0o644))
+		got := subtreeDirs(root, 4, 200)
+		assert.Equal(t, []string{root, filepath.Join(root, "proj")}, got, ".git 整棵剪掉，文件不算")
+	})
+
+	t.Run("目录数上限：到量即停，不多不少", func(t *testing.T) {
+		root := t.TempDir()
+		for _, name := range []string{"a", "b", "c", "d"} {
+			require.NoError(t, os.MkdirAll(filepath.Join(root, name), 0o755))
+		}
+		got := subtreeDirs(root, 4, 3)
+		require.Len(t, got, 3, "上限 3 = folder 本身 + 前两个子目录（字典序）")
+		assert.Equal(t, []string{root, filepath.Join(root, "a"), filepath.Join(root, "b")}, got)
+	})
+
+	t.Run("folder 不存在：只返回 folder 本身，不报错", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "nope")
+		assert.Equal(t, []string{missing}, subtreeDirs(missing, 4, 200),
+			"folder 编码目录在 projectsRoot 下查不到自然空手而归，根扫描不受影响")
+	})
+
+	t.Run("符号链接目录不跟进（Windows 建链需要特权，建不了就跳过）", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "real"), 0o755))
+		link := filepath.Join(root, "link")
+		if err := os.Symlink(filepath.Join(root, "real"), link); err != nil {
+			t.Skipf("跳过：本机建目录符号链接需要特权（%v）", err)
+		}
+		got := subtreeDirs(root, 4, 200)
+		assert.Equal(t, []string{root, filepath.Join(root, "real")}, got, "符号链接目录整棵剪掉")
+	})
+}
+
+// 子树扫描（票 13）：folder 子树内每个子目录的编码目录存在才扫，每条带
+// 归属子目录（folder=该 transcript 的 cwd 所在目录）；时间倒序。
+func TestScanResumables_CoversSubtree(t *testing.T) {
+	projectsRoot := t.TempDir()
+	folder := filepath.Join(t.TempDir(), "ws")
+	sub := filepath.Join(folder, "subproj")
+	deep := filepath.Join(sub, "deep")
+	require.NoError(t, os.MkdirAll(deep, 0o755))
+
+	writeTranscript := func(cwd, name, ts, text string) {
+		t.Helper()
+		dir := filepath.Join(projectsRoot, encodeProjectDir(cwd))
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		content := `{"type":"user","timestamp":"` + ts + `","message":{"role":"user","content":"` + text + `"}}` + "\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name+".jsonl"), []byte(content), 0o644))
+	}
+	writeTranscript(folder, "sid-root", "2026-12-01T10:00:00Z", "根目录会话")
+	writeTranscript(sub, "sid-sub", "2026-12-02T10:00:00Z", "子目录会话")
+	writeTranscript(deep, "sid-deep", "2026-12-03T10:00:00Z", "深层会话")
+
+	got := scanResumables(projectsRoot, folder, testLogger(t))
+	require.Len(t, got, 3, "子树三个层级的本地会话都在列表里")
+	byID := map[string]agentserver.ResumableSession{}
+	for _, item := range got {
+		byID[item.SessionID] = item
+	}
+	assert.Equal(t, folder, byID["sid-root"].Folder)
+	assert.Equal(t, sub, byID["sid-sub"].Folder, "folder 是 transcript 所在编码目录对应的子目录")
+	assert.Equal(t, deep, byID["sid-deep"].Folder)
+	assert.Equal(t, "深层会话", byID["sid-deep"].Summary)
+	// 时间倒序：最新的在前。
+	assert.Equal(t, "sid-deep", got[0].SessionID)
+	assert.Equal(t, "sid-sub", got[1].SessionID)
+	assert.Equal(t, "sid-root", got[2].SessionID)
+}
+
+// 同一 session_id 在父子两级编码目录都出现（防御：嵌套场景理论上不会重）
+// 只报一条，保留最新的那条，folder 取其所在目录。
+func TestScanResumables_DedupesSessionIDs(t *testing.T) {
+	projectsRoot := t.TempDir()
+	folder := filepath.Join(t.TempDir(), "ws")
+	sub := filepath.Join(folder, "sub")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	writeTranscript := func(cwd, ts string) {
+		t.Helper()
+		dir := filepath.Join(projectsRoot, encodeProjectDir(cwd))
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+		content := `{"type":"user","timestamp":"` + ts + `","message":{"role":"user","content":"重复会话"}}` + "\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "sid-dup.jsonl"), []byte(content), 0o644))
+	}
+	writeTranscript(folder, "2026-12-01T10:00:00Z")
+	writeTranscript(sub, "2026-12-02T10:00:00Z")
+
+	got := scanResumables(projectsRoot, folder, testLogger(t))
+	require.Len(t, got, 1, "同一会话键只报一条")
+	assert.Equal(t, "sid-dup", got[0].SessionID)
+	assert.Equal(t, sub, got[0].Folder, "保留最新的那条，归属取其所在子目录")
+}
+
+// 总量上限（票 13：50 → 100）：超过上限按时间倒序截断到 100。
+func TestScanResumables_CapsAtLimit(t *testing.T) {
+	projectsRoot := t.TempDir()
+	folder := t.TempDir()
+	dir := filepath.Join(projectsRoot, encodeProjectDir(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	for i := 0; i < maxResumableSessions+1; i++ {
+		ts := fmt.Sprintf("2026-12-01T%02d:%02d:00Z", i/60, i%60)
+		content := `{"type":"user","timestamp":"` + ts + `","message":{"role":"user","content":"会话"}}` + "\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("sid-%03d.jsonl", i)), []byte(content), 0o644))
+	}
+
+	got := scanResumables(projectsRoot, folder, testLogger(t))
+	require.Len(t, got, maxResumableSessions, "总量截断到上限 100")
+	// 截断保最新的：最旧的 sid-000 不在列表里。
+	assert.Equal(t, fmt.Sprintf("sid-%03d", maxResumableSessions), got[0].SessionID)
+	assert.NotContains(t, sessionIDsOfScanned(got), "sid-000", "最旧的被截掉")
+}
+
+// sessionIDsOfScanned 取扫描结果的会话键（测试断言用）。
+func sessionIDsOfScanned(list []agentserver.ResumableSession) []string {
+	ids := make([]string, 0, len(list))
+	for _, item := range list {
+		ids = append(ids, item.SessionID)
+	}
+	return ids
 }
 
 // 指令通道：resumable.query 经会话管理器扫描后回报 resumable.report

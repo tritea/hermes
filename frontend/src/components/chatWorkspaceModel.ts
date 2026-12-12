@@ -55,3 +55,69 @@ export function sessionActivityISO(session: SessionSummary): string {
   if (session.last_event_at !== undefined && session.last_event_at !== null) return session.last_event_at
   return session.created_at ?? ''
 }
+
+// —— 会话列表层级化（票 13，spec 决策 19）：按文件夹（cwd）分组 ——
+// 分组是纯前端投影：不新增请求、不改 REST 契约（列表视图的 cwd/token_name
+// 已在字段里，读码确认过），组件只渲染这里的结果。
+
+// SessionGroup 是会话列表的一个分组：key 是目录路径（分组与折叠的记忆键），
+// label 是组头文案（路径末段/项目名），rows 是组内按最近活动倒序的会话。
+export interface SessionGroup {
+  key: string
+  label: string
+  rows: SessionSummary[]
+}
+
+// sessionGroupKey 分组键：cwd 优先（目录路径语义）；旧服务端缺 cwd 回退
+// 项目名；都缺给空串（调用方用兜底文案渲染组头）。输入对象不改动。
+export function sessionGroupKey(session: SessionSummary): string {
+  if (session.cwd !== undefined && session.cwd !== '') return session.cwd
+  if (session.project_name !== undefined && session.project_name !== '') return session.project_name
+  return ''
+}
+
+// groupLabel 组头文案：目录路径取末段（Windows/Unix 分隔符都认；纯文件名
+// 段之外的部分交给 title 提示完整路径——组件负责），项目名兜底时键本身就是
+// 展示文案，空串返回空串（组头走 i18n 兜底）。
+export function groupLabel(key: string): string {
+  if (key === '') return ''
+  const segments = key.split(/[\\/]/).filter((segment) => segment !== '')
+  const last = segments.at(-1)
+  return last === undefined ? key : last
+}
+
+// activityValue 活动时刻的毫秒值：sessionActivityISO 解析不出（或都缺）
+// 返回 0——排序沉底，不参与“最新活动”竞争。
+function activityValue(session: SessionSummary): number {
+  const iso = sessionActivityISO(session)
+  if (iso === '') return 0
+  const parsed = Date.parse(iso)
+  return Number.isNaN(parsed) ? 0 : parsed
+}
+
+// byActivityDesc 组内/组间共用的排序：最近活动倒序；并列按 id 字典序，
+// 保证输出确定（输入顺序不参与，刷新不抖动）。
+const byActivityDesc = (a: SessionSummary, b: SessionSummary): number =>
+  activityValue(b) - activityValue(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+
+// groupSessions 按文件夹分组（票 13）：单次遍历装桶（桶序先按首次出现，
+// 之后重排），组内与组间都按最近活动倒序（byActivityDesc）。全部新对象、
+// 新数组：输入数组与对象不被改动（不可变约定）。
+export function groupSessions(sessions: SessionSummary[]): SessionGroup[] {
+  const buckets = new Map<string, SessionSummary[]>()
+  for (const session of sessions) {
+    const key = sessionGroupKey(session)
+    const bucket = buckets.get(key)
+    if (bucket === undefined) buckets.set(key, [session])
+    else bucket.push(session)
+  }
+  const groups = [...buckets.entries()].map(([key, rows]) => ({
+    key,
+    label: groupLabel(key),
+    rows: [...rows].sort(byActivityDesc),
+  }))
+  // 组间按组内最新活动倒序；并列按组键字典序，输出确定。
+  const newestOf = (group: (typeof groups)[number]): number =>
+    group.rows.length > 0 ? activityValue(group.rows[0]!) : 0
+  return groups.sort((a, b) => newestOf(b) - newestOf(a) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+}

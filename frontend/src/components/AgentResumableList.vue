@@ -40,6 +40,15 @@ function rowName(item: ResumableSession): string {
           </span>
         </div>
         <p v-if="item.summary !== ''" class="agent-resumable__summary">{{ item.summary }}</p>
+        <!-- 归属子目录（票 13，spec 决策 18）：子树扫描后每条有自己的归属
+             目录，行上直接标出来（完整路径在 title 提示）；缺键（旧服务端）
+             不渲染。 -->
+        <p
+          v-if="item.folder !== undefined && item.folder !== ''"
+          class="agent-resumable__folder"
+          data-testid="agent-resume-folder"
+          :title="item.folder"
+        >{{ item.folder }}</p>
       </div>
       <van-button
         size="small"
@@ -115,6 +124,17 @@ function rowName(item: ResumableSession): string {
   &__summary {
     font-size: var(--fs-12);
     color: var(--ink-3);
+    margin: 2px 0 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // 归属子目录（票 13）：比摘要更弱一档的路径行，窄行整行截断不换行。
+  &__folder {
+    font-size: var(--fs-11);
+    color: var(--ink-4);
+    font-family: var(--font-mono);
     margin: 2px 0 0;
     overflow: hidden;
     text-overflow: ellipsis;

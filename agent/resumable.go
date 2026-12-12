@@ -21,11 +21,17 @@ import (
 	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
 )
 
-// 可续开扫描的上限（票 05b）：一次最多回报 50 条，按创建时间倒序；摘要
-// 截断到约 120 字——只够人对照，不构成正文外泄。
+// 可续开扫描的上限（票 05b、票 13）：一次最多回报 100 条（子树全覆盖后
+// 条目变多，上限同步放宽），按创建时间倒序；摘要截断到约 120 字——只够
+// 人对照，不构成正文外泄。子树枚举本身另有防炸上限（maxResumableDepth/
+// maxResumableDirs），防止把超大目录树整个走进扫描里。
 const (
-	maxResumableSessions  = 50
+	maxResumableSessions  = 100
 	resumableSummaryLimit = 120
+	// maxResumableDepth/maxResumableDirs 是子树枚举的防炸上限（票 13）：
+	// 深度 ≤4、目录总数 ≤200——node_modules 这类又深又广的树到量即停。
+	maxResumableDepth = 4
+	maxResumableDirs  = 200
 )
 
 // encodeProjectDir 把 cwd 编码成 ~/.claude/projects 下的目录名：字母数字
@@ -138,28 +144,136 @@ func firstUserText(line string) string {
 	return ""
 }
 
-// scanResumables 扫描 <projectsRoot>/<编码目录> 下的 *.jsonl：只读元数据，
-// 单个文件读不了就跳过（记日志），最后按创建时间倒序取前 50 条。
-// projectsRoot 可注入（测试用 t.TempDir，绝不读写真实 HOME）。
+// subtreeDirs 枚举 folder 的子树（folder 本身 + 深度 ≤maxDepth 的全部子
+// 目录，票 13）：隐藏目录（. 开头）整棵剪掉、符号链接目录不跟进（指向的
+// 目录不在白名单语义里）、普通文件不算目录；目录数到 maxDirs 即停（防炸
+// 上限，到量后的余树直接放弃）。返回顺序确定（字典序深度优先，folder 排
+// 最前）。folder 读不了（不存在/无权限）时只返回 folder 本身——编码目录
+// 在 projectsRoot 下查不到自然空手而归，根目录的扫描不受影响。
+func subtreeDirs(folder string, maxDepth, maxDirs int) []string {
+	out := []string{folder}
+	var stop error = nil
+	// WHY 包一层闭包记深度与计数：WalkDir 的回调只靠返回值控制剪枝，深度
+	// 与到量即停都需要外部状态；stop 哨兵错误让 WalkDir 整体终止。
+	err := filepath.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
+		if stop != nil {
+			return stop
+		}
+		if err != nil {
+			// 单个条目读不了（权限/竞态删除）：跳过该子树，不整体失败。
+			return fs.SkipDir
+		}
+		if path == folder {
+			return nil // 子树根本身不计深度，已在结果里。
+		}
+		// 隐藏目录（. 开头）：.git、.claude、node_modules 之外的本地噪声
+		// 一类，对会话目录没有意义（与 dirlist.go 的 listSubdirs 同一取舍）。
+		name := d.Name()
+		if strings.HasPrefix(name, ".") {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		// 符号链接不跟进（WalkDir 的 IsDir 对目录符号链接为 false，这里
+		// 再显式剪一次，防未来 WalkDir 语义变化）。
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fs.SkipDir
+		}
+		if !d.IsDir() {
+			return nil // 普通文件不进结果，不剪枝（文件所在目录照常下探）。
+		}
+		// 深度按相对 folder 的层级算：相对路径里的分隔符数 + 1（l1 是 1 层，
+		// l1\l2 是 2 层）。超过上限剪掉整个子树。
+		rel, relErr := filepath.Rel(folder, path)
+		if relErr != nil || strings.Count(rel, string(os.PathSeparator)) >= maxDepth {
+			return fs.SkipDir
+		}
+		if len(out) >= maxDirs {
+			stop = fs.SkipAll
+			return stop
+		}
+		out = append(out, path)
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.SkipAll) && !errors.Is(err, fs.SkipDir) {
+		// folder 本身读不了（不存在/无权限）：只记日志，返回已收集的
+		// （即 folder 本身）—— WalkDir 对不存在的根会返回错误。
+		return out
+	}
+	return out
+}
+
+// scanResumables 扫描 folder 子树内全部子目录的本地 transcripts（票 13，
+// spec 增补 IV 决策 18）：枚举子树 → 各自编码目录 → 到 projectsRoot 下
+// 存在才扫。只读元数据（票 05b 契约不变），单个文件读不了就跳过（记日
+// 志）；同一 session_id 去重（保留最新的那条）；按创建时间倒序取前 100
+// 条。每条的 Folder 是该 transcript 所在编码目录对应的子目录路径（枚举
+// 时已知，反推不需要解析 transcript 内容）。projectsRoot 可注入（测试用
+// t.TempDir，绝不读写真实 HOME）。
 func scanResumables(projectsRoot, folder string, log *slog.Logger) []agentserver.ResumableSession {
 	if log == nil {
 		log = slog.Default()
 	}
-	dir := filepath.Join(projectsRoot, encodeProjectDir(folder))
+	var items []scannedTranscript
+	for _, dir := range subtreeDirs(folder, maxResumableDepth, maxResumableDirs) {
+		// 编码目录存在才扫：绝大多数子目录根本没有本地 claude 会话，
+		// 一次 Stat 就跳过，不把 os.ReadDir 的错误当噪声。
+		transcripts := filepath.Join(projectsRoot, encodeProjectDir(dir))
+		if info, err := os.Stat(transcripts); err != nil || !info.IsDir() {
+			continue
+		}
+		items = append(items, scanTranscriptDir(dir, transcripts, log)...)
+	}
+
+	// 时间倒序；同一时刻按会话键倒序，保证输出稳定。去重放在排序之后：
+	// 同一 session_id 只保留第一条（最新的），folder 取其所在目录。
+	sort.SliceStable(items, func(i, j int) bool {
+		if !items[i].at.Equal(items[j].at) {
+			return items[i].at.After(items[j].at)
+		}
+		return items[i].item.SessionID > items[j].item.SessionID
+	})
+	seen := make(map[string]bool, len(items))
+	deduped := make([]scannedTranscript, 0, len(items))
+	for _, item := range items {
+		if seen[item.item.SessionID] {
+			continue
+		}
+		seen[item.item.SessionID] = true
+		deduped = append(deduped, item)
+	}
+	if len(deduped) > maxResumableSessions {
+		deduped = deduped[:maxResumableSessions]
+	}
+	out := make([]agentserver.ResumableSession, 0, len(deduped))
+	for _, item := range deduped {
+		out = append(out, item.item)
+	}
+	return out
+}
+
+// scannedTranscript 是扫描编码目录得到的一条中间结果：元数据加排序用的
+// 创建时刻（package 级类型，scanResumables 与 scanTranscriptDir 共用）。
+type scannedTranscript struct {
+	item agentserver.ResumableSession
+	at   time.Time
+}
+
+// scanTranscriptDir 扫一个编码目录下的 *.jsonl（folder 是编码目录对应的
+// 本地子目录，进每条结果的 Folder 字段）：只读元数据，坏文件保留已解析
+// 元数据不整体失败；sessions-index.json 的低成本展示名照旧认。
+func scanTranscriptDir(folder, dir string, log *slog.Logger) []scannedTranscript {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
 			log.Warn("failed to read claude projects dir", "dir", dir, "err", err)
 		}
-		return []agentserver.ResumableSession{}
+		return nil
 	}
 	displayNames := loadDisplayNames(dir, log)
 
-	type scanned struct {
-		item agentserver.ResumableSession
-		at   time.Time
-	}
-	items := make([]scanned, 0, len(entries))
+	items := make([]scannedTranscript, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".jsonl") {
 			continue
@@ -188,7 +302,7 @@ func scanResumables(projectsRoot, folder string, log *slog.Logger) []agentserver
 		if !meta.CreatedAt.IsZero() {
 			createdAt = meta.CreatedAt.UTC().Format(time.RFC3339)
 		}
-		items = append(items, scanned{
+		items = append(items, scannedTranscript{
 			item: agentserver.ResumableSession{
 				SessionID:   sessionID,
 				Folder:      folder,
@@ -199,21 +313,7 @@ func scanResumables(projectsRoot, folder string, log *slog.Logger) []agentserver
 			at: meta.CreatedAt,
 		})
 	}
-	// 时间倒序；同一时刻按会话键倒序，保证输出稳定。
-	sort.SliceStable(items, func(i, j int) bool {
-		if !items[i].at.Equal(items[j].at) {
-			return items[i].at.After(items[j].at)
-		}
-		return items[i].item.SessionID > items[j].item.SessionID
-	})
-	if len(items) > maxResumableSessions {
-		items = items[:maxResumableSessions]
-	}
-	out := make([]agentserver.ResumableSession, 0, len(items))
-	for _, item := range items {
-		out = append(out, item.item)
-	}
-	return out
+	return items
 }
 
 // sessions-index.json 的最小视图：低成本的展示名来源（summary 优先生成，

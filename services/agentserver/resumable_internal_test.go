@@ -34,3 +34,16 @@ func TestAnnotateInteractive_EmptyOwned(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.True(t, got[0].Interactive)
 }
+
+// 归属子目录（票 13）：报告里的 folder 原样透传给回应——子树扫描后每条
+// 可续开条目有自己的归属目录，前端按它分组；folder 可以不是查询目录本身。
+func TestAnnotateInteractiveCarriesFolder(t *testing.T) {
+	list := []ResumableSession{
+		{SessionID: "root-sid", Folder: "C:/work/demo", DisplayName: "根", Summary: "一", CreatedAt: "2026-12-09T10:00:00Z"},
+		{SessionID: "sub-sid", Folder: "C:/work/demo/sub", DisplayName: "子", Summary: "二", CreatedAt: "2026-12-08T10:00:00Z"},
+	}
+	got := annotateInteractive(list, nil)
+	require.Len(t, got, 2)
+	assert.Equal(t, "C:/work/demo", got[0].Folder)
+	assert.Equal(t, "C:/work/demo/sub", got[1].Folder, "folder 按条目各自的归属目录透传")
+}

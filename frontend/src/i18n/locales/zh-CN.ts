@@ -375,6 +375,9 @@ export default {
     outcomeReceived: '处理中',
     // “远程”来源标记（remote-agent 票 05，spec 3.11）：source=agent 的行。
     remoteSource: '远程',
+    // 会话列表分组（票 13，spec 决策 19）：缺 cwd 与项目名（旧服务端）的
+    // 会话归兜底组，组头用这里的中性文案。
+    groupUnknown: '未知目录',
   },
   // 对话工作台（remote-agent 票 08）：/chat/:id 的独立对话视图 + 左侧列表。
   // “新建远程会话”入口复用 agentPanel.newSession，不另设键。

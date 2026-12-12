@@ -1,7 +1,16 @@
-// 对话工作台列表行的纯逻辑用例（remote-agent 票 08）：展示名兜底优先级、
-// 状态徽标文案键与远程来源判定。输入不被改动的约定顺带钉住。
+// 对话工作台列表行的纯逻辑用例（remote-agent 票 08 + 票 13）：展示名兜底
+// 优先级、状态徽标文案键、远程来源判定，以及票 13 的按文件夹分组（组键、
+// 组头文案、组内排序与组间排序）。输入不被改动的约定顺带钉住。
 import { describe, expect, it } from 'vitest'
-import { isRemoteSession, sessionActivityISO, sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
+import {
+  groupLabel,
+  groupSessions,
+  isRemoteSession,
+  sessionActivityISO,
+  sessionDisplayName,
+  sessionGroupKey,
+  stateLabelKey,
+} from '@/components/chatWorkspaceModel'
 import type { SessionSummary } from '@/api/schema'
 
 function row(overrides: Partial<SessionSummary> = {}): SessionSummary {
@@ -60,5 +69,69 @@ describe('chatWorkspaceModel（票 08）', () => {
     stateLabelKey(original.state)
     isRemoteSession(original)
     expect(original).toEqual(snapshot)
+  })
+})
+
+// 票 13（spec 决策 19）：会话列表按文件夹分组——组键是目录路径，组头显示
+// 路径末段/项目名，组内按最近活动倒序，组间按组内最新活动倒序。
+describe('会话分组（票 13，spec 决策 19）', () => {
+  it('sessionGroupKey：cwd 优先，旧服务端缺 cwd 回退项目名，都缺空串', () => {
+    expect(sessionGroupKey(row({ cwd: 'C:/work/demo', project_name: 'demo' }))).toBe('C:/work/demo')
+    expect(sessionGroupKey(row({ cwd: undefined, project_name: 'demo' }))).toBe('demo')
+    expect(sessionGroupKey(row({ cwd: undefined, project_name: undefined }))).toBe('')
+    expect(sessionGroupKey(row({ cwd: '', project_name: undefined }))).toBe('')
+  })
+
+  it('groupLabel：取路径末段（Windows/Unix 分隔符都认），项目名兜底时原样返回', () => {
+    expect(groupLabel('C:/work/demo/subproj')).toBe('subproj')
+    expect(groupLabel('E:\\Workspace\\golang\\hermes')).toBe('hermes')
+    expect(groupLabel('demo')).toBe('demo')
+    expect(groupLabel('')).toBe('')
+  })
+
+  it('groupSessions：按组键分桶，组内按最近活动倒序（last_event_at 优先）', () => {
+    const sessions = [
+      row({ id: 'old', cwd: 'C:/w', last_event_at: '2026-01-01T00:00:00Z', created_at: '2026-01-01T00:00:00Z' }),
+      row({ id: 'new', cwd: 'C:/w', last_event_at: '2026-01-03T00:00:00Z', created_at: '2026-01-01T00:00:00Z' }),
+      row({ id: 'mid', cwd: 'C:/w', last_event_at: null, created_at: '2026-01-02T00:00:00Z' }),
+    ]
+    const groups = groupSessions(sessions)
+    expect(groups).toHaveLength(1)
+    // 组内最新活动在前。
+    expect(groups[0]!.rows.map((s) => s.id)).toEqual(['new', 'mid', 'old'])
+  })
+
+  it('groupSessions：无 last_event_at 回退 created_at；都缺沉底（排在有时间的后面）', () => {
+    const sessions = [
+      row({ id: 'no-time', cwd: 'C:/w', last_event_at: null, created_at: undefined }),
+      row({ id: 'with-time', cwd: 'C:/w', created_at: '2026-01-01T00:00:00Z' }),
+    ]
+    const groups = groupSessions(sessions)
+    expect(groups[0]!.rows.map((s) => s.id)).toEqual(['with-time', 'no-time'])
+  })
+
+  it('groupSessions：组间按组内最新活动倒序；并列时按组键字典序', () => {
+    const sessions = [
+      row({ id: 'a2', cwd: 'C:/older', last_event_at: '2026-01-01T00:00:00Z' }),
+      row({ id: 'b1', cwd: 'C:/newer', last_event_at: '2026-01-05T00:00:00Z' }),
+      row({ id: 'a1', cwd: 'C:/older', last_event_at: '2026-01-02T00:00:00Z' }),
+    ]
+    const groups = groupSessions(sessions)
+    expect(groups.map((g) => g.key)).toEqual(['C:/newer', 'C:/older'])
+    // 组内也倒序。
+    expect(groups[1]!.rows.map((s) => s.id)).toEqual(['a1', 'a2'])
+  })
+
+  it('groupSessions：组键带 count/label；输入数组不被改动（不可变约定）', () => {
+    const sessions = [
+      row({ id: 'x', cwd: 'C:/w', last_event_at: '2026-01-01T00:00:00Z' }),
+      row({ id: 'y', cwd: 'C:/w', last_event_at: '2026-01-02T00:00:00Z' }),
+    ]
+    const snapshot = sessions.map((s) => ({ ...s }))
+    const groups = groupSessions(sessions)
+    expect(groups[0]!.key).toBe('C:/w')
+    expect(groups[0]!.label).toBe('w')
+    expect(groups[0]!.rows).toHaveLength(2)
+    expect(sessions).toEqual(snapshot)
   })
 })

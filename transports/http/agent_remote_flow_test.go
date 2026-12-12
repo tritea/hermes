@@ -350,6 +350,7 @@ func TestAgentResumable_QueryReportAndInteractive(t *testing.T) {
 		Summary     string `json:"summary"`
 		CreatedAt   string `json:"created_at"`
 		Interactive bool   `json:"interactive"`
+		Folder      string `json:"folder"`
 	}
 	require.NoError(t, json.Unmarshal(env.Data, &items))
 	require.Len(t, items, 3)
@@ -357,6 +358,7 @@ func TestAgentResumable_QueryReportAndInteractive(t *testing.T) {
 	assert.False(t, items[0].Interactive, "代理托管的会话原地续开")
 	assert.Equal(t, "代理会话", items[0].DisplayName)
 	assert.Equal(t, "2026-12-09T10:00:00Z", items[0].CreatedAt)
+	assert.Equal(t, remoteFolder, items[0].Folder, "folder 按报告逐条透传（票 13）")
 	assert.True(t, items[1].Interactive, "hook 记录的终端会话必须分叉")
 	assert.True(t, items[2].Interactive, "未记录的会话按终端交互会话处理")
 }

@@ -1,7 +1,8 @@
-// 工作台左栏会话列表的组件级用例（remote-agent 票 08 + ui 评审修复 3）：
-// 行内要素（标题、远程 chip、状态徽标）、副行“短标识 · 相对时间”及其取值
-// 链（last_event_at 优先、created_at 兜底、都缺不渲染）、点行上报选择。
-// 纯展示组件：数据与导航都由工作台视图负责，端点无涉。
+// 工作台左栏会话列表的组件级用例（remote-agent 票 08 + ui 评审修复 3 +
+// 票 13 分组）：行内要素（标题、远程 chip、代理名、状态徽标）、副行“短
+// 标识 · 相对时间”及其取值链（last_event_at 优先、created_at 兜底、都缺
+// 不渲染）、点行上报选择，以及票 13 的按文件夹分组（组头、折叠、默认展开
+// 活动组）。纯展示组件：数据与导航都由工作台视图负责，端点无涉。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import ChatSessionList from '@/components/ChatSessionList.vue'
@@ -101,5 +102,92 @@ describe('ChatSessionList 行内要素（票 08 / ui 评审修复 3）', () => {
     const snapshot = sessions.map((s) => ({ ...s }))
     mountList(sessions)
     expect(sessions).toEqual(snapshot)
+  })
+})
+
+// 票 13（spec 决策 19）：会话列表按文件夹分组——组头（路径末段 + 会话数）
+// 可折叠，含活动会话（running/waiting）的组默认展开，其余组默认折叠。
+describe('ChatSessionList 分组（票 13，spec 决策 19）', () => {
+  it('组头：路径末段作组名，会话数并列；会话行归在组内', () => {
+    const wrapper = mountList([
+      row({ id: 'a', cwd: 'C:/work/demo' }),
+      row({ id: 'b', cwd: 'C:/work/demo', short_key: 'e5f6' }),
+    ])
+    const groups = wrapper.findAll('[data-testid="chat-session-group"]')
+    // 同目录的会话归同一组。
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.find('[data-testid="chat-session-group-label"]').text()).toBe('demo')
+    expect(groups[0]!.find('[data-testid="chat-session-group-count"]').text()).toBe('2')
+    expect(groups[0]!.findAll('[data-testid="chat-session-item"]')).toHaveLength(2)
+    expect(groups[0]!.attributes('data-folder')).toBe('C:/work/demo')
+  })
+
+  it('不同目录各自成组，组间按最新活动倒序', () => {
+    const wrapper = mountList([
+      row({ id: 'old', cwd: 'C:/w/old-proj', last_event_at: '2026-01-01T00:00:00Z' }),
+      row({ id: 'new', cwd: 'C:/w/new-proj', last_event_at: '2026-01-05T00:00:00Z' }),
+    ])
+    const labels = wrapper.findAll('[data-testid="chat-session-group-label"]').map((n) => n.text())
+    // 组间按最新活动倒序。
+    expect(labels).toEqual(['new-proj', 'old-proj'])
+  })
+
+  it('含活动会话（running/waiting）的组默认展开；只有静默会话的组默认折叠', () => {
+    const wrapper = mountList([
+      row({ id: 'active', cwd: 'C:/w/live', state: 'running', last_event_at: '2026-01-02T00:10:00Z' }),
+      row({ id: 'quiet', cwd: 'C:/w/done', state: 'ended', last_event_at: '2026-01-01T00:10:00Z' }),
+    ])
+    const groups = wrapper.findAll('[data-testid="chat-session-group"]')
+    expect(groups).toHaveLength(2)
+    expect(groups[0]!.attributes('data-expanded')).toBe('true')
+    expect(groups[0]!.findAll('[data-testid="chat-session-item"]')).toHaveLength(1)
+    expect(groups[1]!.attributes('data-expanded')).toBe('false')
+    // 折叠组不渲染行。
+    expect(groups[1]!.findAll('[data-testid="chat-session-item"]')).toHaveLength(0)
+  })
+
+  it('没有任何活动会话时全部组默认展开（全收起等于空列表，不收）', () => {
+    const wrapper = mountList([
+      row({ id: 'done-a', cwd: 'C:/w/done', state: 'ended', last_event_at: '2026-01-01T00:10:00Z' }),
+      row({ id: 'done-b', cwd: 'C:/w/archived', state: 'idle', last_event_at: '2026-01-02T00:10:00Z' }),
+    ])
+    for (const group of wrapper.findAll('[data-testid="chat-session-group"]')) {
+      expect(group.attributes('data-expanded')).toBe('true')
+      expect(group.findAll('[data-testid="chat-session-item"]')).toHaveLength(1)
+    }
+  })
+
+  it('点组头切换折叠；折叠状态在组件内存（不持久化）', async () => {
+    // 没有活动会话：默认全展开，点组头收起、再点展开。
+    const wrapper = mountList([row({ id: 'quiet', cwd: 'C:/w/done', state: 'ended' })])
+    const head = wrapper.find('[data-testid="chat-session-group-head"]')
+    expect(head.attributes('aria-expanded')).toBe('true')
+    await head.trigger('click')
+    expect(wrapper.find('[data-testid="chat-session-group-head"]').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.findAll('[data-testid="chat-session-item"]')).toHaveLength(0)
+    await head.trigger('click')
+    expect(wrapper.find('[data-testid="chat-session-group-head"]').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.findAll('[data-testid="chat-session-item"]')).toHaveLength(1)
+  })
+
+  it('组头 title 提示完整目录路径', () => {
+    const wrapper = mountList([row({ id: 'a', cwd: 'C:/work/demo/sub' })])
+    const head = wrapper.find('[data-testid="chat-session-group-head"]')
+    expect(head.attributes('title')).toBe('C:/work/demo/sub')
+  })
+
+  it('缺 cwd 与项目名（旧服务端）归兜底组，组头用 i18n 文案', () => {
+    const wrapper = mountList([row({ id: 'a', project_name: undefined, cwd: undefined })])
+    expect(wrapper.find('[data-testid="chat-session-group-label"]').text()).toBe('未知目录')
+  })
+
+  it('远程会话行标注代理名（token_name），缺名不渲染标记', () => {
+    const wrapper = mountList([
+      row({ id: 'named', cwd: 'C:/w/a', token_name: '工作机' }),
+      row({ id: 'unnamed', cwd: 'C:/w/b', token_name: undefined }),
+    ])
+    const items = wrapper.findAll('[data-testid="chat-session-item"]')
+    expect(items[0]!.find('[data-testid="chat-session-agent"]').text()).toBe('工作机')
+    expect(items[1]!.find('[data-testid="chat-session-agent"]').exists()).toBe(false)
   })
 })

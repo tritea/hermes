@@ -93,7 +93,7 @@ func (h *agentHandlers) createSession(c *gin.Context) {
 // 经代理 WS 查询白名单目录下的本地 transcripts，interactive 由服务端计算。
 //
 // @Summary     可续开列表
-// @Description 查询某在线代理某个白名单目录下的本地 Claude 会话（ADR-0014）：服务端经代理通道下发 resumable.query 并等待 resumable.report（超时 10 秒）。返回 [{session_id, display_name, summary, created_at, interactive}]；created_at 可能为空串。interactive=true 表示终端交互会话，续开必须分叉；false 表示代理托管会话，可原地续开。代理只上报只读元数据，不上传 transcript 正文。
+// @Description 查询某在线代理某个白名单目录下的本地 Claude 会话（ADR-0014，扫描范围为该目录子树，票 13）：服务端经代理通道下发 resumable.query 并等待 resumable.report（超时 10 秒）。返回 [{session_id, display_name, summary, created_at, interactive, folder}]；created_at/folder 可能为空串。interactive=true 表示终端交互会话，续开必须分叉；false 表示代理托管会话，可原地续开。folder 是该会话所在编码目录对应的本地子目录（供前端分组）。代理只上报只读元数据，不上传 transcript 正文。
 // @Tags        代理
 // @Produce     json
 // @Security    BearerAuth
@@ -124,6 +124,9 @@ func (h *agentHandlers) listResumable(c *gin.Context) {
 			"summary":      row.Summary,
 			"created_at":   row.CreatedAt,
 			"interactive":  row.Interactive,
+			// 归属子目录（票 13）：子树扫描后每条有自己的归属目录（可以是
+			// 查询目录的子目录），前端按它分组。
+			"folder": row.Folder,
 		})
 	}
 	httpx.OK(c, http.StatusOK, items)

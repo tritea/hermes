@@ -380,6 +380,20 @@ describe('可续开列表（票 05，ADR-0014）', () => {
     expect(wrapper.findAll('[data-testid="agent-resume"]')).toHaveLength(2)
   })
 
+  it('归属子目录标注在行上（票 13，子树扫描）；缺键（旧服务端）不渲染', async () => {
+    listResumableSessions.mockResolvedValue([
+      resumableRow({ display_name: '深层会话', folder: '/x/hermes/subtree/deep' }),
+      resumableRow({ session_id: 'sess-r2', display_name: '旧会话', folder: '' }),
+    ])
+    const wrapper = mountPage()
+    await flush()
+
+    const deep = resumableItemOf(wrapper, '深层会话')
+    expect(deep.find('[data-testid="agent-resume-folder"]').text()).toBe('/x/hermes/subtree/deep')
+    expect(deep.find('[data-testid="agent-resume-folder"]').attributes('title')).toBe('/x/hermes/subtree/deep')
+    expect(resumableItemOf(wrapper, '旧会话').find('[data-testid="agent-resume-folder"]').exists()).toBe(false)
+  })
+
   it('继续按钮按 interactive 传 fork，跳返回会话的对话页签', async () => {
     listResumableSessions.mockResolvedValue([
       resumableRow({ interactive: true }),
