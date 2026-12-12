@@ -34,6 +34,9 @@ import { traceLabelKey } from '@/components/chatPermissions'
 import { makeEcho, reconcileEchoes } from '@/components/chatEchoModel'
 import type { ChatEcho } from '@/components/chatEchoModel'
 import { buildTimelineItems } from '@/components/chatTimeline'
+import type { TimelineItem } from '@/components/chatTimeline'
+import { toolStepOfMessage } from '@/components/chatToolSteps'
+import type { ToolStep } from '@/components/chatToolSteps'
 import EmptyState from '@/components/EmptyState.vue'
 import MarkdownBody from '@/components/MarkdownBody.vue'
 import { useChatPermCards } from '@/components/useChatPermCards'
@@ -282,6 +285,46 @@ const timelineItems = computed(() =>
   buildTimelineItems(sortedMessages.value, echoes.value, permCards.value, permTraces.value),
 )
 
+// —— 工具步骤行（remote-agent 票 11，spec 决策 16）——
+// 工具调用/结果是“过程”不是正文：识别（前缀契约）在 chatToolSteps 纯函数
+// （单测钉住），这里只查表与维护折叠态。
+
+// stepOf 取某条时间线消息的步骤视图（非步骤消息返回 null）。
+function stepOf(item: TimelineItem): ToolStep | null {
+  return item.kind === 'message' ? toolStepOfMessage(item.msg) : null
+}
+
+// stepCallOf / stepResultOf 是模板友好的收窄视图：判别联合在模板表达式里
+// 无法跨插值收窄，这里按 kind 拆开，字段访问不再报“属性不存在”。
+function stepCallOf(item: TimelineItem): { toolName: string; rest: string } | null {
+  const step = stepOf(item)
+  return step?.kind === 'call' ? { toolName: step.toolName, rest: step.rest } : null
+}
+
+function stepResultOf(item: TimelineItem): { isError: boolean; rest: string } | null {
+  const step = stepOf(item)
+  return step?.kind === 'result' ? { isError: step.isError, rest: step.rest } : null
+}
+
+// expandedResults 记录已展开的工具结果行（按 seq）：默认折叠——完整结果
+// 不该把对话刷满，点击行展开后才经 MarkdownBody 渲染（消毒面不变）。全程
+// 新 Set，不改原引用（不可变约定）。
+const expandedResults = ref<Set<number>>(new Set())
+
+function toggleResult(seq: number): void {
+  const next = new Set(expandedResults.value)
+  if (next.has(seq)) {
+    next.delete(seq)
+  } else {
+    next.add(seq)
+  }
+  expandedResults.value = next
+}
+
+function isResultExpanded(seq: number): boolean {
+  return expandedResults.value.has(seq)
+}
+
 // 只对挂载之后新到的事件反应：挂载本身会从 after=0 全量拉平，历史事件
 // 不需要再拉一次（SessionDetailView 的时间线同一初始化次序）。delta 走
 // 专列计数，与 seq 主道互不相干。
@@ -475,11 +518,48 @@ function nextEchoID(): string {
             </div>
           </div>
 
-          <!-- 持久化消息行：未知内容类型（含预留的 image）占位卡；text 正文
-               渲染 markdown（MarkdownBody 内部经 renderMarkdown 消毒）。 -->
+          <!-- 持久化消息行：未知内容类型（含预留的 image）占位卡；工具调用/
+               结果（票 11 前缀契约）渲染为弱化步骤行——结果默认折叠、点击
+               展开才经 MarkdownBody（renderMarkdown 消毒）渲染原文；其余
+               text 正文照旧渲染 markdown 气泡。 -->
           <template v-else>
             <div v-if="item.msg.content_type !== 'text'" class="session-chat__unsupported" data-testid="chat-unsupported">
               {{ t('sessions.chatUnsupported') }}
+            </div>
+            <div
+              v-else-if="stepOf(item) !== null"
+              class="session-chat__step"
+              :class="{ 'session-chat__step--error': stepResultOf(item)?.isError === true }"
+              :data-step-kind="stepOf(item)?.kind"
+              data-testid="chat-tool-step"
+            >
+              <!-- 调用行：步骤点 + 短工具名 + 参数摘要（一行，超长省略）。 -->
+              <div v-if="stepCallOf(item) !== null" class="session-chat__step-line">
+                <span class="session-chat__step-mark" aria-hidden="true">·</span>
+                <span class="session-chat__step-tool">{{ stepCallOf(item)?.toolName }}</span>
+                <span class="session-chat__step-args">{{ stepCallOf(item)?.rest }}</span>
+              </div>
+              <!-- 结果行：✓/✗ 标记 + 一行摘要；整行可点，展开/收起。 -->
+              <button
+                v-else
+                type="button"
+                class="session-chat__step-line session-chat__step-toggle"
+                :aria-expanded="isResultExpanded(item.msg.seq) ? 'true' : 'false'"
+                :title="isResultExpanded(item.msg.seq) ? t('sessions.chatStepCollapse') : t('sessions.chatStepExpand')"
+                data-testid="chat-tool-result-toggle"
+                @click="toggleResult(item.msg.seq)"
+              >
+                <span class="session-chat__step-mark" aria-hidden="true">{{ stepResultOf(item)?.isError ? '✗' : '✓' }}</span>
+                <span class="session-chat__step-text">{{ stepResultOf(item)?.rest }}</span>
+                <span class="session-chat__step-hint">{{ isResultExpanded(item.msg.seq) ? t('sessions.chatStepCollapse') : t('sessions.chatStepExpand') }}</span>
+              </button>
+              <!-- 展开的原文：完整消息文本经 MarkdownBody（renderMarkdown
+                   消毒通道），折叠态完全不渲染——XSS 面不变。 -->
+              <MarkdownBody
+                v-if="stepResultOf(item) !== null && isResultExpanded(item.msg.seq)"
+                class="session-chat__step-body"
+                :text="item.msg.text"
+              />
             </div>
             <div
               v-else

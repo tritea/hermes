@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -17,9 +18,13 @@ type uploadMessage struct {
 	Text        string
 }
 
-// summaryLimit 是工具摘要与工具结果摘要的长度上限（runes）：一行足够
-// 对照，完整内容留在本机不出代理。
+// summaryLimit 是工具摘要的长度上限（runes）：一行足够对照，完整内容留在
+// 本机不出代理。
 const summaryLimit = 200
+
+// resultSummaryLimit 是工具结果摘要的长度上限（票 11）：一行 ~80 字，完整
+// 结果留在本机，web 端只看过程不看全文。
+const resultSummaryLimit = 80
 
 // normalizeEvent 把一条 CLI 事件折算成 0..n 条上传消息。返回：
 //   - msgs：要上传的消息（可空——init/stream_event 等不上传）
@@ -52,10 +57,13 @@ func assistantMessages(ev claudeEvent) []uploadMessage {
 				texts = append(texts, b.Text)
 			}
 		case "tool_use":
+			// 票 11（spec 决策 16）：MCP 工具剥 `mcp__server__` 前缀只留工具
+			// 名，前端按“调用工具 ”前缀识别步骤行——文本契约只收紧参数部分，
+			// 前缀不变。
 			msgs = append(msgs, uploadMessage{
 				Role:        "assistant",
 				ContentType: "text",
-				Text:        fmt.Sprintf("调用工具 %s：%s", b.ToolName, summarizeToolInput(b.ToolInput)),
+				Text:        fmt.Sprintf("调用工具 %s：%s", mcpToolShortName(b.ToolName), summarizeToolInput(b.ToolName, b.ToolInput)),
 			})
 		}
 	}
@@ -98,21 +106,96 @@ func resultMessages(ev claudeEvent) []uploadMessage {
 	return []uploadMessage{{Role: "system", ContentType: "text", Text: b.String()}}
 }
 
-// toolResultSummary 把 tool_result 折成一行：错误标出，长文本截断。
+// toolResultSummary 把 tool_result 折成一行（票 11）：错误标出，JSON 数组
+// 折成条数式描述（前端折叠展示，完整结果不出代理），其余文本一行化截断
+// 到 ~80 字。
 func toolResultSummary(b claudeBlock) string {
-	text := oneLine(b.Text)
 	prefix := "工具结果"
 	if b.IsError {
 		prefix = "工具出错"
 	}
-	return truncate(fmt.Sprintf("%s：%s", prefix, text), summaryLimit)
+	return truncate(fmt.Sprintf("%s：%s", prefix, compactResultText(b.Text)), resultSummaryLimit)
 }
 
-// summarizeToolInput 把工具 input 折成一行摘要：按字段名排序取标量值，
-// 嵌套结构只标类型占位——完整 input 永远不出代理（spec 安全边界）。
-func summarizeToolInput(input map[string]any) string {
+// compactResultText 把结果正文折成短摘要：能 parse 成 JSON 数组时改条数式
+// 描述（带首条短摘要，一眼可辨），parse 失败回退原文一行化——多数工具
+// 结果不是 JSON，不能因为降噪丢掉可读性（spec 决策 16）。
+func compactResultText(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "[") {
+		return oneLine(text)
+	}
+	var arr []any
+	if err := json.Unmarshal([]byte(trimmed), &arr); err != nil {
+		return oneLine(text)
+	}
+	if len(arr) == 0 {
+		return "空结果（0 条）"
+	}
+	summary := fmt.Sprintf("%d 条结果", len(arr))
+	if gist := resultItemGist(arr[0]); gist != "" {
+		summary += "，首条：" + gist
+	}
+	return summary
+}
+
+// mcpParamPriority 是 MCP 工具参数的关注优先级（票 11）：只上传最有信息量
+// 的一个参数，其余丢弃（完整 input 留在本机，安全边界不变）。匹配“键名
+// 包含候选词”，覆盖 search_query 这类带业务前缀的键。
+var mcpParamPriority = []string{"query", "prompt", "url", "command", "path", "file"}
+
+// resultGistPriority 是 JSON 数组首条摘要的键优先级（票 11）：标题类在前、
+// 长正文类垫底——首条摘要只求一眼可辨，不求完整。
+var resultGistPriority = []string{"title", "name", "query", "command", "path", "url", "id", "content", "text"}
+
+// focusKey 按候选优先级从对象里挑一个键：先精确同名（大小写不敏感），再
+// 键名包含；同一档多个命中按字典序取最前，保持确定性。
+func focusKey(input map[string]any, candidates []string) (string, bool) {
+	for _, candidate := range candidates {
+		var contains []string
+		for k := range input {
+			lower := strings.ToLower(k)
+			if lower == candidate {
+				return k, true
+			}
+			if strings.Contains(lower, candidate) {
+				contains = append(contains, k)
+			}
+		}
+		if len(contains) > 0 {
+			sort.Strings(contains)
+			return contains[0], true
+		}
+	}
+	return "", false
+}
+
+// mcpToolShortName 剥掉 MCP 工具名的 `mcp__server__` 前缀只留工具名：步骤
+// 行要的是短名（`web_search_prime`），服务器段是管道细节。
+func mcpToolShortName(name string) string {
+	if !strings.HasPrefix(name, "mcp__") {
+		return name
+	}
+	trimmed := strings.TrimPrefix(name, "mcp__")
+	if at := strings.LastIndex(trimmed, "__"); at >= 0 {
+		return trimmed[at+2:]
+	}
+	return trimmed
+}
+
+// summarizeToolInput 把工具 input 折成一行摘要（票 11）：MCP 工具按优先级
+// 挑最有信息量的一个参数，其余不上传；非 MCP 工具维持现状——按字段名排序
+// 取标量值，嵌套结构只标类型占位。完整 input 永远不出代理（spec 安全边界）。
+func summarizeToolInput(toolName string, input map[string]any) string {
 	if len(input) == 0 {
 		return "（无参数）"
+	}
+	if strings.HasPrefix(toolName, "mcp__") {
+		if k, ok := focusKey(input, mcpParamPriority); ok {
+			return truncate(fmt.Sprintf("%s=%s", k, scalarSummary(input[k])), summaryLimit)
+		}
+		// 优先级外的参数整体跳过：降噪的目的是少传，不是换个方式全传。
+		return "（无关键参数）"
 	}
 	keys := make([]string, 0, len(input))
 	for k := range input {
@@ -124,6 +207,22 @@ func summarizeToolInput(input map[string]any) string {
 		parts = append(parts, fmt.Sprintf("%s=%s", k, scalarSummary(input[k])))
 	}
 	return truncate(strings.Join(parts, " "), summaryLimit)
+}
+
+// resultItemGist 取 JSON 数组首条的短摘要：对象挑标题类键，标量直取——
+// 条数之外的唯一信息点，超长截断。
+func resultItemGist(item any) string {
+	switch t := item.(type) {
+	case string:
+		return truncate(oneLine(t), 60)
+	case map[string]any:
+		if k, ok := focusKey(t, resultGistPriority); ok {
+			return scalarSummary(t[k])
+		}
+		return ""
+	default:
+		return scalarSummary(item)
+	}
 }
 
 // scalarSummary 把一个参数值折成短摘要。

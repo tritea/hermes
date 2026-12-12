@@ -24,6 +24,23 @@
       min-height: 0;
       max-height: none;
     }
+
+    // 输入区独立表面（ui 反馈，票 11 顺手项）：主区底色是 --bg，composer
+    // 做成白底卡片（描边 + 极软投影 + 内嵌圆角输入卡），发送前后都能一眼
+    // 分出“上面是消息流、下面是输入区”。页签形态维持原样不受影响。
+    .session-chat__composer {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-xs);
+      padding: var(--sp-2) var(--sp-3);
+      padding-bottom: calc(var(--sp-2) + env(safe-area-inset-bottom, 0px));
+
+      .session-chat__input {
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+      }
+    }
   }
 
   // 消息区容器（ui 评审修复 1）：恒存在的包裹层。页签形态不参与伸缩，
@@ -51,6 +68,29 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
+
+    // 细滚动条（ui 反馈，票 11 顺手项）：webkit 双写 + Firefox 的
+    // scrollbar-width/color；轨道透明，拇指淡灰、hover 加深。
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+
+    &::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    &::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      border-radius: 999px;
+      background: var(--border-strong);
+
+      &:hover {
+        background: var(--ink-3);
+      }
+    }
   }
 
   &__row {
@@ -202,6 +242,100 @@
     border-radius: var(--radius-md);
     font-size: var(--fs-12);
     color: var(--ink-4);
+  }
+
+  // 工具步骤行（票 11，spec 决策 16）：工具调用/结果是“过程”不是正文——
+  // 小一号、等宽、淡色，无气泡底色，与正文气泡明显区分。列布局承载折叠
+  // 态一行 + 展开态的原文块。
+  &__step {
+    align-self: flex-start;
+    min-width: 0;
+    max-width: 86%;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  &__step-line {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    font-family: var(--font-mono);
+    font-size: var(--fs-12);
+    color: var(--ink-3);
+    text-align: left;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  &__step-mark {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  // 短工具名稍强一档：步骤行里唯一的“是什么”信息。
+  &__step-tool {
+    flex: none;
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+
+  // 参数摘要/结果摘要：折叠态恒一行（省略号截断），展开有原文块兜底。
+  &__step-args,
+  &__step-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // 结果行整行可点（展开/收起）：复位按钮默认样式后与调用行同观感。
+  &__step-toggle {
+    border: none;
+    background: none;
+    padding: 0;
+    margin: 0;
+    cursor: pointer;
+    transition: color var(--dur) var(--ease);
+
+    &:hover {
+      color: var(--ink-2);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--accent-ring);
+      outline-offset: 2px;
+      border-radius: var(--radius-sm);
+    }
+  }
+
+  // 展开/收起提示小字：按钮 title 之外的可见锚点。
+  &__step-hint {
+    flex: none;
+    font-size: var(--fs-11);
+    color: var(--ink-4);
+  }
+
+  // 出错结果：✗ 与摘要转警示红。
+  &__step--error {
+    .session-chat__step-mark,
+    .session-chat__step-text {
+      color: var(--danger);
+    }
+  }
+
+  // 展开的原文块：无气泡底色的引用形态（左侧竖线 + 极浅底），正文走
+  // MarkdownBody（renderMarkdown 消毒）。
+  &__step-body {
+    max-width: 100%;
+    padding: var(--sp-2) var(--sp-3);
+    border-left: 2px solid var(--border-strong);
+    border-radius: 0 var(--radius-md) var(--radius-md) 0;
+    background: var(--surface-2);
+    color: var(--ink-2);
+    font-size: var(--fs-12);
   }
 
   &__composer {
