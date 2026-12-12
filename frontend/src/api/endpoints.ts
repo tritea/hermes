@@ -7,6 +7,7 @@ import {
   adminStatsSchema,
   adminUserSchema,
   adminUsersListSchema,
+  agentDirSchema,
   agentProxySchema,
   agentSessionCreatedSchema,
   auditListSchema,
@@ -37,6 +38,7 @@ import type {
   AdminSettings,
   AdminStats,
   AdminUser,
+  AgentDir,
   AgentProxy,
   AgentSessionCreated,
   AuditItem,
@@ -436,6 +438,20 @@ export function listResumableSessions(agentId: string, folder: string): Promise<
     method: 'GET',
     path: `/agent/resumable?${params.toString()}`,
     schema: z.array(resumableSessionSchema),
+  }).then((r) => r.data)
+}
+
+// listAgentDirs 拉某代理某个白名单根的直属子目录（票 12，spec 决策 17）：
+// 服务端经代理 WS 下发 dir.list 并等待 dir.report。folder 必须恰好是上报
+// 白名单根之一（根下第一层的列举语义）；path 是完整路径，前端选它当新建
+// 会话的 folder。校验/超时口径与 listResumableSessions 一致（409 离线或
+// 非根目录、504 代理未响应）。
+export function listAgentDirs(agentId: string, folder: string): Promise<AgentDir[]> {
+  const params = new URLSearchParams({ agent_id: agentId, folder })
+  return request({
+    method: 'GET',
+    path: `/agent/dirs?${params.toString()}`,
+    schema: z.array(agentDirSchema),
   }).then((r) => r.data)
 }
 

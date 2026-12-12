@@ -314,6 +314,10 @@ export default {
     chatEchoDismiss: '撤下',
     chatGenerating: '正在生成…',
     chatAutoResumed: '会话已续开，消息已送达',
+    // 工具步骤行（remote-agent 票 11，spec 决策 16）：结果行默认折叠，
+    // 点击展开/收起（按钮 title 与提示小字共用）。
+    chatStepExpand: '展开',
+    chatStepCollapse: '收起',
     // 对话内权限审批卡（remote-agent 票 09，spec 决策 13）。状态词汇只增
     // 不改：pending 在模板里不渲染已决策标签；closed vocabulary 见
     // chatPermissions.ts 的 permDecidedStatusOf。
@@ -385,6 +389,9 @@ export default {
     newSession: '新建远程会话',
     agentLabel: '代理',
     folderLabel: '目录',
+    // 子目录两级选择（票 12，spec 决策 17）：白名单根放行其全部子树。
+    subdirLabel: '子目录',
+    subdirRoot: '（根目录本身）',
     firstMessage: '首条消息',
     firstMessagePlaceholder: '告诉代理要做什么，发送即开出会话的第一轮',
     create: '创建',

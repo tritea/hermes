@@ -15,7 +15,9 @@
 //   [data-testid="agent-proxy-sessions"]   运行中会话数
 //   [data-testid="agent-new-session"]      “新建远程会话”按钮
 //   [data-testid="agent-form-agent"]       代理下拉（仅 online 的代理）
-//   [data-testid="agent-form-folder"]      目录下拉（选中代理的白名单）
+//   [data-testid="agent-form-folder"]      目录下拉（选中代理的白名单根）
+//   [data-testid="agent-form-subdir"]      子目录下拉（票 12：根下直属子目录，
+//                                          首项“（根目录本身）”值为空串）
 //   [data-testid="agent-form-text"]        首条消息 textarea（必填）
 //   [data-testid="agent-form-submit"]      创建按钮；代理/目录/消息缺一禁用
 //   [data-testid="agent-form-cancel"]      收起表单
@@ -27,13 +29,13 @@
 //   [data-testid="sessions-remote"]        会话列表行的“远程”来源标记
 //                                          （source=agent 才渲染）
 // 端点契约（后端由后续票实现，见 endpoints.ts 注释）：列表/新建/可续开/
-// 续开在测试里全部 mock，跳转目标为对话工作台 /chat/{id}（票 08）。
+// 子目录/续开在测试里全部 mock，跳转目标为对话工作台 /chat/{id}（票 08）。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import SessionsView from '@/views/SessionsView.vue'
 import { mountWithApp } from '@/test-utils/mount'
 import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
-import type { AgentProxy, ResumableSession, SessionSummary } from '@/api/schema'
+import type { AgentDir, AgentProxy, ResumableSession, SessionSummary } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
 import { ApiError } from '@/api/client'
 
@@ -44,6 +46,7 @@ vi.mock('@/api/endpoints', () => ({
   listAgentProxies: vi.fn(),
   createAgentSession: vi.fn(),
   listResumableSessions: vi.fn(),
+  listAgentDirs: vi.fn(),
   resumeAgentSession: vi.fn(),
 }))
 
@@ -51,6 +54,7 @@ const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)
 const listAgentProxies = vi.mocked(endpoints.listAgentProxies)
 const createAgentSession = vi.mocked(endpoints.createAgentSession)
 const listResumableSessions = vi.mocked(endpoints.listResumableSessions)
+const listAgentDirs = vi.mocked(endpoints.listAgentDirs)
 const resumeAgentSession = vi.mocked(endpoints.resumeAgentSession)
 
 // vue-router：面板创建/续开后的跳转与行内 van-cell 的 to 都走 push。
@@ -139,11 +143,13 @@ beforeEach(() => {
   listAgentProxies.mockReset()
   createAgentSession.mockReset()
   listResumableSessions.mockReset()
+  listAgentDirs.mockReset()
   resumeAgentSession.mockReset()
   listClaudeSessions.mockResolvedValue([])
   listAgentProxies.mockResolvedValue([proxyRow()])
   createAgentSession.mockResolvedValue({ claude_session_id: 'cs-new' })
   listResumableSessions.mockResolvedValue([])
+  listAgentDirs.mockResolvedValue([])
   resumeAgentSession.mockResolvedValue({ claude_session_id: 'cs-res' })
 })
 
@@ -256,6 +262,101 @@ describe('新建远程会话（票 05）', () => {
 
     expect(toastTexts().some((text) => text.includes('代理离线，等代理上线再试')), '要展示服务端错误消息').toBe(true)
     expect(pushMock, '失败不跳转').not.toHaveBeenCalled()
+  })
+})
+
+describe('子目录选择（票 12，白名单子树）', () => {
+  it('选根后出现子目录下拉：首项“（根目录本身）”，其余是代理回报的直属子目录', async () => {
+    listAgentDirs.mockResolvedValue([
+      { name: 'subproj', path: '/x/hermes/subproj' },
+      { name: 'tools', path: '/x/hermes/tools' },
+    ] satisfies AgentDir[])
+    const wrapper = mountPage()
+    await flush()
+    await openForm(wrapper)
+    await flush()
+
+    expect(listAgentDirs).toHaveBeenCalledWith('ag-1', '/x/hermes')
+    const subdir = wrapper.find('[data-testid="agent-form-subdir"]')
+    expect(subdir.exists(), '选定了根目录就渲染子目录下拉').toBe(true)
+    expect(
+      subdir.findAll('option').map((option) => option.element.value),
+      '首项空值=根目录本身，其余按代理回报',
+    ).toEqual(['', '/x/hermes/subproj', '/x/hermes/tools'])
+    expect(subdir.text()).toContain('（根目录本身）')
+    expect(subdir.text()).toContain('subproj')
+  })
+
+  it('选子目录后可续开与创建都按子目录完整路径（白名单根放行其子树）', async () => {
+    listAgentDirs.mockResolvedValue([{ name: 'subproj', path: '/x/hermes/subproj' }])
+    const wrapper = mountPage()
+    await flush()
+    await openForm(wrapper)
+    await flush()
+
+    await wrapper.find('[data-testid="agent-form-subdir"]').setValue('/x/hermes/subproj')
+    await flush()
+    expect(listResumableSessions).toHaveBeenLastCalledWith('ag-1', '/x/hermes/subproj')
+
+    await wrapper.find('[data-testid="agent-form-text"]').setValue('在子目录里跑一轮')
+    await wrapper.find('[data-testid="agent-form-submit"]').trigger('click')
+    await flush()
+    expect(createAgentSession).toHaveBeenCalledWith({
+      agent_id: 'ag-1',
+      folder: '/x/hermes/subproj',
+      text: '在子目录里跑一轮',
+    })
+    expect(pushMock).toHaveBeenCalledWith('/chat/cs-new')
+  })
+
+  it('换根目录时子目录选择回“根目录本身”并按新根重拉子目录', async () => {
+    listAgentDirs.mockImplementation((agentId: string, folder: string) => {
+      expect(agentId).toBe('ag-1')
+      return Promise.resolve(folder === '/x/hermes' ? [{ name: 'subproj', path: '/x/hermes/subproj' }] : [{ name: 'posts', path: '/y/blog/posts' }])
+    })
+    const wrapper = mountPage()
+    await flush()
+    await openForm(wrapper)
+    await flush()
+    await wrapper.find('[data-testid="agent-form-subdir"]').setValue('/x/hermes/subproj')
+    await flush()
+
+    await wrapper.find('[data-testid="agent-form-folder"]').setValue('/y/blog')
+    await flush()
+    const subdir = wrapper.find<HTMLSelectElement>('[data-testid="agent-form-subdir"]')
+    expect(subdir.element.value, '换根后子目录回“根目录本身”（空值）').toBe('')
+    expect(listAgentDirs).toHaveBeenLastCalledWith('ag-1', '/y/blog')
+    expect(subdir.text()).toContain('posts', '子目录选项按新根重拉')
+
+    // 未重选子目录时创建用的是新根目录本身。
+    await wrapper.find('[data-testid="agent-form-text"]').setValue('回到根目录')
+    await wrapper.find('[data-testid="agent-form-submit"]').trigger('click')
+    await flush()
+    expect(createAgentSession).toHaveBeenCalledWith({
+      agent_id: 'ag-1',
+      folder: '/y/blog',
+      text: '回到根目录',
+    })
+  })
+
+  it('子目录列举失败降级：只剩“（根目录本身）”仍可创建，错误 toast 可见', async () => {
+    listAgentDirs.mockRejectedValue(new ApiError(504, 'agent_offline', '代理未响应'))
+    const wrapper = mountPage()
+    await flush()
+    await openForm(wrapper)
+    await flush(8)
+
+    const subdir = wrapper.find('[data-testid="agent-form-subdir"]')
+    expect(subdir.findAll('option'), '失败降级为只有根目录本身').toHaveLength(1)
+    await wrapper.find('[data-testid="agent-form-text"]').setValue('根目录照常创建')
+    await wrapper.find('[data-testid="agent-form-submit"]').trigger('click')
+    await flush(8)
+    expect(createAgentSession).toHaveBeenCalledWith({
+      agent_id: 'ag-1',
+      folder: '/x/hermes',
+      text: '根目录照常创建',
+    })
+    expect(toastTexts().some((text) => text.includes('代理未响应')), '列举失败要可见').toBe(true)
   })
 })
 

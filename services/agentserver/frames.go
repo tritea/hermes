@@ -49,6 +49,11 @@ const (
 	// 请求-应答按 request_id 关联（同一连接上可并发多条查询）。
 	FrameResumableQuery  = "resumable.query"
 	FrameResumableReport = "resumable.report"
+	// 子目录列举（票 12，spec 增补 III 决策 17）：服务器发起查询，代理只
+	// 列举本地白名单根的直属子目录（一层）后回报。与 resumable 同一
+	// request_id 关联与超时模式。
+	FrameDirList   = "dir.list"
+	FrameDirReport = "dir.report"
 )
 
 // 权限决策的封闭词汇（票 03，只增不改）：allow 放行并回填 updatedInput；
@@ -147,6 +152,9 @@ type Frame struct {
 	RequestID  string             `json:"request_id,omitempty"`
 	Folder     string             `json:"folder,omitempty"`
 	Resumables []ResumableSession `json:"resumables,omitempty"`
+	// 以下为票 12 的子目录列举字段。Dirs 是 dir.report 里的直属子目录
+	// （name 是目录名，path 是完整路径——前端直接用作会话 cwd）。
+	Dirs []DirEntry `json:"dirs,omitempty"`
 	// Error 是错误帧的错误键（unknown_frame / invalid_frame / bad_frame /
 	// unknown_session / internal）；Received 回显收到的未知帧类型。
 	Error    string `json:"error,omitempty"`
@@ -164,6 +172,14 @@ type ResumableSession struct {
 	Summary     string `json:"summary,omitempty"`
 	// CreatedAt 是 RFC3339 文本；取不到时允许空串（前端 optional）。
 	CreatedAt string `json:"created_at,omitempty"`
+}
+
+// DirEntry 是 dir.report 里的一条直属子目录（票 12）：Name 是目录名（展示
+// 用），Path 是完整路径——web 新建表单选它当会话 cwd，代理侧按同一子树
+// 语义放行。
+type DirEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
 }
 
 // IncomingMessage 是 messages.append 批量里的一条消息。Seq 是代理侧的

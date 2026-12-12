@@ -9,13 +9,13 @@
 // 代理在线状态暂不接实时事件（票外），随页面挂载拉一次 + 手动刷新按钮。
 // 表单与可续开列表是纯展示子组件（AgentNewSessionForm/AgentResumableList），
 // 选择与派生判定集中在本组件（agentPanelModel 纯函数，单测覆盖）。
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { createAgentSession, listAgentProxies, listResumableSessions, resumeAgentSession } from '@/api/endpoints'
-import type { AgentProxy, ResumableSession } from '@/api/schema'
+import { createAgentSession, listAgentDirs, listAgentProxies, listResumableSessions, resumeAgentSession } from '@/api/endpoints'
+import type { AgentDir, AgentProxy, ResumableSession } from '@/api/schema'
 import {
   folderOptions,
   isForkResume,
@@ -36,6 +36,10 @@ const proxies = ref<AgentProxy[] | null>(null)
 const formVisible = ref(false)
 const selectedAgentId = ref('')
 const selectedFolder = ref('')
+// 子目录两级选择（票 12，spec 决策 17）：selectedSubdir 是所选子目录的
+// 完整路径，空串表示“根目录本身”；subdirs 是当前根下的直属子目录选项。
+const selectedSubdir = ref('')
+const subdirs = ref<AgentDir[]>([])
 const messageText = ref('')
 const creating = ref(false)
 const resumable = ref<ResumableSession[]>([])
@@ -51,26 +55,68 @@ const online = computed(() => onlineAgents(proxies.value ?? []))
 // formAgent 当前选中的在线代理；可续开列表与新建都跟着这个选择走。
 const formAgent = computed(() => online.value.find((proxy) => proxy.agent_id === selectedAgentId.value))
 
+// effectiveFolder 创建与可续开实际用的目录（票 12）：选了子目录就是子目
+// 录完整路径，否则是根目录本身（白名单根放行其全部子树）。
+const effectiveFolder = computed(() =>
+  selectedSubdir.value !== '' ? selectedSubdir.value : selectedFolder.value,
+)
+
 // canCreate 三个前置齐了才能提交：在线代理、白名单目录、非空白首条消息。
 const canCreate = computed(
   () => formAgent.value !== undefined && selectedFolder.value !== '' && messageText.value.trim() !== '',
 )
 
-// loadResumable 按当前选择拉可续开列表；选择不完整（无在线代理）时不打
-// 接口，展示空态。
+// loadResumable 按当前选择（含子目录）拉可续开列表；选择不完整（无在线
+// 代理）时不打接口，展示空态。
 async function loadResumable(): Promise<void> {
-  if (selectedAgentId.value === '' || selectedFolder.value === '') {
+  if (selectedAgentId.value === '' || effectiveFolder.value === '') {
     resumable.value = []
     return
   }
   try {
-    resumable.value = await listResumableSessions(selectedAgentId.value, selectedFolder.value)
+    resumable.value = await listResumableSessions(selectedAgentId.value, effectiveFolder.value)
   } catch (err) {
     // 失败不能冒充“没有可续开”，弹服务端消息让用户可重试。
     resumable.value = []
     showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
   }
 }
+
+// loadSubdirs 按当前根拉直属子目录（票 12，GET /agent/dirs）：表单打开且
+// 选定了根才拉（表单收起时不花请求）。失败降级为空列表——根目录本身仍可
+// 选可创建，子目录只是增强，不挡创建；错误 toast 让用户可见。
+async function loadSubdirs(): Promise<void> {
+  const agentId = selectedAgentId.value
+  const root = selectedFolder.value
+  if (!formVisible.value || agentId === '' || root === '') {
+    subdirs.value = []
+    return
+  }
+  try {
+    const rows = await listAgentDirs(agentId, root)
+    // 竞态防御：等待期间代理/根已换，旧响应丢弃。
+    if (selectedAgentId.value !== agentId || selectedFolder.value !== root) return
+    subdirs.value = rows
+    if (selectedSubdir.value !== '' && !rows.some((dir) => dir.path === selectedSubdir.value)) {
+      // 当前子目录已不在新根下：回“根目录本身”，可续开随之重拉。
+      selectedSubdir.value = ''
+      void loadResumable()
+    }
+  } catch (err) {
+    if (selectedAgentId.value !== agentId || selectedFolder.value !== root) return
+    subdirs.value = []
+    showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
+  }
+}
+
+// 表单打开、换代理或换根目录时重拉子目录（单点触发：loadSubdirs 自己对
+// 表单收起/选择不全的情形空转）。
+watch(
+  () => [formVisible.value, selectedAgentId.value, selectedFolder.value] as const,
+  () => {
+    void loadSubdirs()
+  },
+)
 
 // refresh 拉代理列表并校正选择：当前代理仍在线就保留（目录仍在白名单也
 // 保留），否则落默认（第一个在线代理）；随后可续开按新选择重拉。
@@ -90,29 +136,41 @@ async function refresh(): Promise<void> {
   await loadResumable()
 }
 
-// onAgentChange 换代理：目录按白名单保留/回退，可续开随之重拉。
+// onAgentChange 换代理：目录按白名单保留/回退，子目录选择失效（新代理
+// 的子树不同），可续开随之重拉。
 function onAgentChange(agentId: string): void {
   selectedAgentId.value = agentId
   selectedFolder.value = pickFolder(formAgent.value, selectedFolder.value)
+  selectedSubdir.value = ''
   void loadResumable()
 }
 
 function onFolderChange(folder: string): void {
   selectedFolder.value = folder
+  // 换根目录：子目录选择回“根目录本身”（空值），子目录选项由 watch 重拉。
+  selectedSubdir.value = ''
   void loadResumable()
 }
 
-// create 开新会话：服务端经代理通道下发 session.start（cwd∈白名单由代理
-// 校验）；成功即跳新会话的对话工作台（票 08 的 /chat/:id，独立视图 + 左
-// 侧列表可切换），失败 toast 服务端消息（409 代理离线 / 白名单不符等契
-// 约错误都带可读 message）。
+// onSubdirChange 选/回子目录：可续开列表按所选目录重拉（每个 cwd 有自己
+// 的编码目录，票 12）。
+function onSubdirChange(subdir: string): void {
+  selectedSubdir.value = subdir
+  void loadResumable()
+}
+
+// create 开新会话：folder 是所选目录（子目录或根目录本身，票 12）；服务
+// 端经代理通道下发 session.start（cwd 在白名单子树内由两侧同一判定校验）；
+// 成功即跳新会话的对话工作台（票 08 的 /chat/:id，独立视图 + 左侧列表可
+// 切换），失败 toast 服务端消息（409 代理离线 / 白名单不符等契约错误都
+// 带可读 message）。
 async function create(): Promise<void> {
   if (!canCreate.value || creating.value) return
   creating.value = true
   try {
     const created = await createAgentSession({
       agent_id: selectedAgentId.value,
-      folder: selectedFolder.value,
+      folder: effectiveFolder.value,
       text: messageText.value.trim(),
     })
     router.push(`/chat/${resumeTargetId(created.claude_session_id, '')}`)
@@ -184,11 +242,14 @@ onMounted(() => {
       :folders="folderOptions(formAgent)"
       :agent-id="selectedAgentId"
       :folder="selectedFolder"
+      :subdirs="subdirs"
+      :subdir="selectedSubdir"
       :text="messageText"
       :can-create="canCreate"
       :creating="creating"
       @update:agent-id="onAgentChange"
       @update:folder="onFolderChange"
+      @update:subdir="onSubdirChange"
       @update:text="messageText = $event"
       @submit="create"
       @cancel="formVisible = false"

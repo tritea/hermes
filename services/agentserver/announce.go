@@ -5,6 +5,7 @@
 package agentserver
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -70,14 +71,49 @@ func (s *Service) clearAnnounced(tokenID string) {
 	delete(s.announced, tokenID)
 }
 
-// inWhitelist 报告 cwd 是否在白名单里：按清理后的路径精确匹配（web 从
-// 上报列表里选目录，代理也只认自己上报过的条目）。大小写不敏感仅用于
-// Windows 盘符/大小写漂移的容错，语义仍是“精确目录”而非“子目录放行”。
-func inWhitelist(cwd string, folders []string) bool {
+// UnderWhitelist 报告 cwd 是否落在白名单某条目的子树里（票 12，spec 增补
+// III 决策 17）：白名单条目的语义是“该目录及其全部子目录”——根本身、
+// 直接子目录与任意深度都在内。前缀匹配在分隔符边界上收口（C:/work 放行
+// C:/work/demo，不放行 C:/work2——公共前缀不等于子树关系）。两侧都先按
+// 平台语义清理路径；Windows 文件系统大小写不敏感，前缀比较按 EqualFold
+// （沿用 SameDir 的平台语义）。代理（agent/）与服务器共用这一纯函数：
+// 服务器校验与代理校验对同一 cwd 必须得出同一结论（对账，spec 3 决策 6）。
+func UnderWhitelist(cwd string, folders []string) bool {
+	if cwd == "" {
+		return false
+	}
+	child := filepath.Clean(cwd)
 	for _, f := range folders {
-		if SameDir(cwd, f) {
+		root := filepath.Clean(f)
+		if SameDir(child, root) {
+			return true
+		}
+		if underDir(child, root) {
 			return true
 		}
 	}
 	return false
+}
+
+// underDir 报告 child 是否在 root 的子树内（不含 root 本身）：root 前缀 +
+// 分隔符边界。根以分隔符结尾（POSIX 的 "/"、Windows 盘符根 "C:\"）时任何
+// 非空余量都在子树内；其余要求边界字符是分隔符——"C:/work" 与 "C:/work2"
+// 的公共前缀到 'k' 截止，边界字符不是分隔符，不匹配。
+func underDir(child, root string) bool {
+	if root == "" || len(child) <= len(root) {
+		return false
+	}
+	head := child[:len(root)]
+	if runtime.GOOS == "windows" {
+		if !strings.EqualFold(head, root) {
+			return false
+		}
+	} else if head != root {
+		return false
+	}
+	if root[len(root)-1] == os.PathSeparator {
+		// 根本身就是分隔符（"C:\"、"/"）：余下任意非空路径都是子树内。
+		return true
+	}
+	return child[len(root)] == os.PathSeparator
 }

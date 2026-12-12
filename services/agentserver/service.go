@@ -99,6 +99,11 @@ type Service struct {
 	resumableMu      sync.Mutex
 	pendingResumable map[string]chan []ResumableSession
 	resumableTimeout time.Duration
+	// 子目录查询的等待表（票 12）：与可续开查询同一模式（request_id →
+	// 一次性投递通道，超时/断开/投递三条路径都要清理）。等待上限与可续开
+	// 查询共用一个配置值（本地磁盘操作，口径一致）。
+	dirMu       sync.Mutex
+	pendingDirs map[string]chan []DirEntry
 	// announced 是各 Token 当前连接上报的白名单（票 02，announce.go）：
 	// 连接级生命周期，下线即清除。
 	annMu     sync.Mutex
@@ -147,6 +152,7 @@ func New(cfg Config) *Service {
 		registry:         newRegistry(),
 		pendingDecisions: map[string][]Frame{},
 		pendingResumable: map[string]chan []ResumableSession{},
+		pendingDirs:      map[string]chan []DirEntry{},
 		announced:        map[string]AnnouncedWhitelist{},
 		unauth:           map[string]int{},
 	}

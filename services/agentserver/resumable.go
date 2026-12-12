@@ -41,7 +41,9 @@ func (s *Service) ResumableSessions(ctx context.Context, userID, agentID, folder
 	if err != nil {
 		return nil, err
 	}
-	if !inWhitelist(folder, ann.Folders) {
+	// 子树语义（票 12，决策 17）：目录在任一上报根的子树内即可查——可续开
+	// 扫描按所选目录自己的编码目录进行（每个 cwd 有自己的 transcripts）。
+	if !UnderWhitelist(folder, ann.Folders) {
 		return nil, folderNotAllowedErr()
 	}
 	if s.sessionAdmin == nil {

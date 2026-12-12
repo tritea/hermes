@@ -88,7 +88,7 @@ func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage 
 	if err != nil {
 		return err
 	}
-	if !inWhitelist(row.CWD, got.Folders) {
+	if !UnderWhitelist(row.CWD, got.Folders) {
 		return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
 	}
 	if !s.registry.Send(row.APITokenID, Frame{
@@ -136,7 +136,7 @@ func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, target
 	if err != nil {
 		return err
 	}
-	if !inWhitelist(source.CWD, got.Folders) {
+	if !UnderWhitelist(source.CWD, got.Folders) {
 		return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
 	}
 	if !s.registry.Send(target.APITokenID, Frame{

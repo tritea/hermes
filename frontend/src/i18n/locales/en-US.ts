@@ -313,6 +313,9 @@ export default {
     chatEchoDismiss: 'Dismiss',
     chatGenerating: 'Generating…',
     chatAutoResumed: 'Session resumed — message delivered',
+    // Tool step rows (remote-agent ticket 11, spec decision 16): results are collapsed by default; toggle expands/collapses (button title and hint share the wording).
+    chatStepExpand: 'Expand',
+    chatStepCollapse: 'Collapse',
     // In-chat permission card (remote-agent ticket 09, spec decision 13). Status vocabulary is add-only: pending never renders a decided label; see chatPermissions.ts permDecidedStatusOf.
     chatAwaitingApproval: 'Waiting for approval',
     chatPermTitle: 'Permission request',
@@ -382,6 +385,10 @@ export default {
     newSession: 'New remote session',
     agentLabel: 'Agent',
     folderLabel: 'Folder',
+    // Two-level subdirectory pick (ticket 12, spec decision 17): a whitelist
+    // root admits its whole subtree.
+    subdirLabel: 'Subdirectory',
+    subdirRoot: '(root directory itself)',
     firstMessage: 'First message',
     firstMessagePlaceholder: 'Tell the agent what to do; sending starts the first turn',
     create: 'Create',

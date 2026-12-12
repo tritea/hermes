@@ -5,6 +5,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +89,33 @@ func TestSessionStart_RejectsCwdOutsideWhitelist(t *testing.T) {
 	assert.Equal(t, agentserver.FrameError, frames[0].Type)
 	assert.Equal(t, "folder_not_allowed", frames[0].Error)
 	assert.Equal(t, 0, m.Count(), "白名单外不 spawn")
+}
+
+// 子树放行（票 12，spec 增补 III 决策 17）：白名单条目是“目录及其全部
+// 子目录”——根的直接子目录可以 spawn，判定与服务端共用同一纯函数。
+func TestSessionStart_AllowsCwdUnderWhitelistSubtree(t *testing.T) {
+	m, up := newTestManager(t, nil)
+	sub := filepath.Join(startOf(m), "subproj")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+
+	startSession(t, m, sub, "row-sub", "sid-sub", "子目录第一条")
+	// spawn 成功才有 spawning 状态帧（拒绝时只有 error 帧）。
+	frames := up.awaitFrames(t, 1)
+	assert.Equal(t, agentserver.FrameSessionState, frames[0].Type, "白名单根的子树内目录放行 spawn")
+	assert.Equal(t, agentserver.SessionStateSpawning, frames[0].State)
+}
+
+// 子树判定的分隔符边界：cwd 与白名单根只有公共前缀（root+"2"）不是子树，
+// 照旧拒绝——前缀必须收在分隔符边界上（票 12 验收用例）。
+func TestSessionStart_RejectsCwdOnPrefixBoundary(t *testing.T) {
+	m, up := newTestManager(t, nil)
+	startSession(t, m, startOf(m)+"2", "row-x", "sid-x", "越界")
+
+	frames := up.awaitFrames(t, 1)
+	require.Len(t, frames, 1, "不应有任何状态帧")
+	assert.Equal(t, agentserver.FrameError, frames[0].Type)
+	assert.Equal(t, "folder_not_allowed", frames[0].Error, "root2 与根只有公共前缀，不在子树内")
+	assert.Equal(t, 0, m.Count(), "边界外不 spawn")
 }
 
 // 并发上限：超过 --max-sessions 回 error，不 spawn。

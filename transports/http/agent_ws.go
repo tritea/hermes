@@ -29,6 +29,7 @@ func registerAgentRoutes(api gin.IRouter, deps Deps) {
 	g.GET("/agent/proxies", h.listProxies)
 	g.POST("/agent/sessions", h.createSession)
 	g.GET("/agent/resumable", h.listResumable)
+	g.GET("/agent/dirs", h.listDirs)
 	g.POST("/agent/sessions/resume", h.resumeSession)
 }
 

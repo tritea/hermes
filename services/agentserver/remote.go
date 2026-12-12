@@ -156,7 +156,7 @@ func (s *Service) CreateSession(ctx context.Context, userID, agentID, folder, te
 	if err != nil {
 		return "", err
 	}
-	if !inWhitelist(folder, ann.Folders) {
+	if !UnderWhitelist(folder, ann.Folders) {
 		return "", folderNotAllowedErr()
 	}
 	if s.sessionAdmin == nil {

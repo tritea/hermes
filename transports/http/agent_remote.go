@@ -129,6 +129,44 @@ func (h *agentHandlers) listResumable(c *gin.Context) {
 	httpx.OK(c, http.StatusOK, items)
 }
 
+// listDirs 处理 GET /agent/dirs?agent_id=&folder=（票 12，spec 增补 III
+// 决策 17）：经代理 WS 查询白名单根下的直属子目录，web 新建表单用它做
+// “根目录 → 子目录”两级选择。
+//
+// @Summary     子目录列表
+// @Description 查询某在线代理某个白名单根的直属子目录（票 12，spec 决策 17）：服务端经代理通道下发 dir.list 并等待 dir.report（等待上限与可续开查询一致，10 秒）。返回 [{name, path}]，name 是目录名，path 是完整路径（前端直接用作新建会话的 folder）。folder 必须恰好是代理上报白名单根之一（根下第一层的列举语义；子树内但不是根的目录 409）。校验与超时口径与 GET /agent/resumable 完全一致：归属 404、代理离线 409 agent_offline、等待超时 504 agent_offline。
+// @Tags        代理
+// @Produce     json
+// @Security    BearerAuth
+// @Param       agent_id query string true "代理的 public_id"
+// @Param       folder   query string true "白名单根目录"
+// @Success     200 {array}  http.AgentDirDoc
+// @Failure     401 {object} httpx.Envelope "unauthorized"
+// @Failure     404 {object} httpx.Envelope "not_found：代理不存在或不属于当前用户"
+// @Failure     409 {object} httpx.Envelope "agent_offline：代理离线或目录不是白名单根"
+// @Failure     504 {object} httpx.Envelope "agent_offline：代理未响应"
+// @Router      /api/v1/agent/dirs [get]
+func (h *agentHandlers) listDirs(c *gin.Context) {
+	rows, err := h.agents.AgentDirs(c.Request.Context(), userIDOf(c),
+		c.Query("agent_id"), c.Query("folder"))
+	if err != nil {
+		// 客户端断开时没有必要（也写不出去）再回错误：等待表项已由服务层清理。
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		writeServiceError(c, h.log, err)
+		return
+	}
+	items := make([]gin.H, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, gin.H{
+			"name": row.Name,
+			"path": row.Path,
+		})
+	}
+	httpx.OK(c, http.StatusOK, items)
+}
+
 // resumeSession 处理 POST /agent/sessions/resume：fork=false 原地续开代理
 // 托管会话，fork=true 分叉续开终端交互会话（ADR-0014）。
 //

@@ -36,6 +36,10 @@ func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame,
 		// 可续开查询的回报（票 05b）：只投递给等待中的 HTTP 请求；对不上
 		// request_id 的迟到报告只记日志（水位照常推进）。
 		return s.handleResumableReport(tok, frame, watermark)
+	case FrameDirReport:
+		// 子目录列举的回报（票 12）：只投递给等待中的 HTTP 请求；对不上
+		// request_id 的迟到报告只记日志（水位照常推进）。
+		return s.handleDirReport(tok, frame, watermark)
 	case FramePong, FramePing, FrameError:
 		// ping：代理的保活（票 02 起代理定时发），静默处理。
 		// error：代理对服务器指令的回执，服务器侧只记日志，不回应——

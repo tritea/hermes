@@ -613,6 +613,13 @@ type AgentSessionCreatedDoc struct {
 	ClaudeSessionID string `json:"claude_session_id" example:"3f1c2a9e-7d4b-4e2a-9f00-1a2b3c4d5e6f"`
 }
 
+// AgentDirDoc 是 GET /agent/dirs 的一行（票 12）：白名单根下的一条直属
+// 子目录，path 是完整路径（前端直接用作新建会话的 folder）。
+type AgentDirDoc struct {
+	Name string `json:"name" example:"subproj"`
+	Path string `json:"path" example:"C:/work/demo/subproj"`
+}
+
 // ResumableSessionDoc 是可续开列表的一行（票 05b、ADR-0014）。
 type ResumableSessionDoc struct {
 	SessionID   string `json:"session_id" example:"0f8fad5b-d9cb-469f-a165-70867728950e"`

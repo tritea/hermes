@@ -433,6 +433,13 @@ export const agentSessionCreatedSchema = z.object({
   claude_session_id: z.string(),
 })
 
+// 白名单根下的直属子目录（GET /agent/dirs，票 12）：path 是完整路径，
+// 前端选它当新建会话的 folder（白名单根放行其子树，spec 决策 17）。
+export const agentDirSchema = z.object({
+  name: z.string(),
+  path: z.string(),
+})
+
 // —— 管理员（api.md 第 11 节，票 14） ——
 
 export const adminUserSchema = z.object({
@@ -559,6 +566,7 @@ export type MessagesPage = z.infer<typeof messagesPageSchema>
 export type AgentProxy = z.infer<typeof agentProxySchema>
 export type ResumableSession = z.infer<typeof resumableSessionSchema>
 export type AgentSessionCreated = z.infer<typeof agentSessionCreatedSchema>
+export type AgentDir = z.infer<typeof agentDirSchema>
 export type AdminUser = z.infer<typeof adminUserSchema>
 export type AdminSettings = z.infer<typeof adminSettingsSchema>
 export type AdminStats = z.infer<typeof adminStatsSchema>

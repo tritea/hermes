@@ -158,6 +158,9 @@ func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 	case agentserver.FrameResumableQuery:
 		// 票 05b：扫描本地 transcripts 并回报；扫描在独立 goroutine 里跑。
 		m.handleResumableQuery(frame)
+	case agentserver.FrameDirList:
+		// 票 12：列举白名单根下的直属子目录并回报；列举在独立 goroutine 里跑。
+		m.handleDirList(frame)
 	default:
 		m.sessionError(frame, "unknown_frame")
 	}
@@ -325,15 +328,12 @@ func (m *SessionManager) handleStop(frame agentserver.Frame) {
 	_ = sess.proc.CloseStdin()
 }
 
-// cwdAllowed 报告目录是否在白名单里（精确目录匹配，agentserver.SameDir
-// 与服务器共用同一判定）。
+// cwdAllowed 报告目录是否可用来 spawn（票 12，spec 增补 III 决策 17：
+// 白名单条目是“目录及其全部子树”）：cwd 在任一白名单根的子树内即放行。
+// 判定与服务端共用同一纯函数（agentserver.UnderWhitelist）——两侧对账
+// 才是同一把尺子（spec 3 决策 6）。
 func (m *SessionManager) cwdAllowed(cwd string) bool {
-	for _, f := range m.cfg.Folders {
-		if agentserver.SameDir(cwd, f) {
-			return true
-		}
-	}
-	return false
+	return agentserver.UnderWhitelist(cwd, m.cfg.Folders)
 }
 
 // reserveSlot 占一个并发名额：会话已存在（重复指令）或超过上限时失败。

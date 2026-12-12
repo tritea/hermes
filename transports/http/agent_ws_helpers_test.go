@@ -54,6 +54,14 @@ type agentFrame struct {
 	RequestID  string           `json:"request_id,omitempty"`
 	Folder     string           `json:"folder,omitempty"`
 	Resumables []agentResumable `json:"resumables,omitempty"`
+	// 票 12 的子目录列举字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
+	Dirs []agentDir `json:"dirs,omitempty"`
+}
+
+// agentDir 是 dir.report 里一条直属子目录的黑盒视图（票 12）。
+type agentDir struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
 }
 
 // agentResumable 是 resumable.report 里一条本地 transcript 的黑盒视图。
