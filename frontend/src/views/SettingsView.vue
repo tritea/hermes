@@ -118,15 +118,16 @@ const emailOn = computed(() => settings.value?.notify_email ?? false)
 const pushOn = computed(() => deviceRegistered.value)
 
 // —— 等待参数（api.md 第 10 节 PATCH /settings 的数值字段）：输入即存，
-// 空值跳过（null 表示“未改动”，不是“清零”）——
+// 空值跳过（null 表示“未改动”，不是“清零”）。票 18（spec 决策 29）起每
+// 个数字字段带一句后果说明（hintKey），贴在各自输入框下方。 ——
 const numberFields = [
-  { key: 'grace_seconds', min: 0, max: 120, labelKey: 'settings.graceSeconds', unitKey: 'settings.unitSeconds' },
-  { key: 'wait_seconds', min: 10, max: 540, labelKey: 'settings.waitSeconds', unitKey: 'settings.unitSeconds' },
-  { key: 'followup_seconds', min: 0, max: 300, labelKey: 'settings.followupSeconds', unitKey: 'settings.unitSeconds' },
-  { key: 'notify_hourly_cap', min: 10, max: 200, labelKey: 'settings.notifyHourlyCap', unitKey: 'settings.unitPerHour' },
-  { key: 'instruction_ttl_hours', min: 1, max: 720, labelKey: 'settings.instructionTtl', unitKey: 'settings.unitHours' },
+  { key: 'grace_seconds', min: 0, max: 120, labelKey: 'settings.graceSeconds', unitKey: 'settings.unitSeconds', hintKey: 'settings.hintGrace' },
+  { key: 'wait_seconds', min: 10, max: 540, labelKey: 'settings.waitSeconds', unitKey: 'settings.unitSeconds', hintKey: 'settings.hintWait' },
+  { key: 'followup_seconds', min: 0, max: 300, labelKey: 'settings.followupSeconds', unitKey: 'settings.unitSeconds', hintKey: 'settings.hintFollowup' },
+  { key: 'notify_hourly_cap', min: 10, max: 200, labelKey: 'settings.notifyHourlyCap', unitKey: 'settings.unitPerHour', hintKey: 'settings.hintCap' },
+  { key: 'instruction_ttl_hours', min: 1, max: 720, labelKey: 'settings.instructionTtl', unitKey: 'settings.unitHours', hintKey: 'settings.hintTtl' },
   // 一轮结束提醒的在场阈值（票 14）：0 = 每轮都提醒。
-  { key: 'turn_notice_idle_minutes', min: 0, max: 1440, labelKey: 'settings.turnNoticeIdle', unitKey: 'settings.unitMinutes' },
+  { key: 'turn_notice_idle_minutes', min: 0, max: 1440, labelKey: 'settings.turnNoticeIdle', unitKey: 'settings.unitMinutes', hintKey: 'settings.hintTurnIdle' },
 ] as const
 
 const numberValues = ref<Record<string, string>>({})
@@ -435,24 +436,26 @@ async function signOut(): Promise<void> {
       <div class="settings-page__section">
         <h2 class="section-title">{{ t('settings.timing') }}</h2>
         <van-cell-group inset>
-          <van-field
-            v-for="f in numberFields"
-            :key="f.key"
-            :label="t(f.labelKey)"
-            type="digit"
-            inputmode="numeric"
-            :model-value="numberValues[f.key]"
-            :placeholder="t(f.unitKey)"
-            :data-testid="`settings-${f.key}`"
-            @update:model-value="(v: string) => (numberValues[f.key] = v)"
-            @blur="saveNumberField(f.key, f.min, f.max)"
-          >
-            <template #extra>
-              <span class="settings-page__unit">{{ t(f.unitKey) }}</span>
-            </template>
-          </van-field>
+          <!-- 每个数字字段下贴一句后果说明（票 18，spec 决策 29）：不用再
+               读一大段集中说明，改哪个数就知道改了会发生什么。 -->
+          <template v-for="f in numberFields" :key="f.key">
+            <van-field
+              :label="t(f.labelKey)"
+              type="digit"
+              inputmode="numeric"
+              :model-value="numberValues[f.key]"
+              :placeholder="t(f.unitKey)"
+              :data-testid="`settings-${f.key}`"
+              @update:model-value="(v: string) => (numberValues[f.key] = v)"
+              @blur="saveNumberField(f.key, f.min, f.max)"
+            >
+              <template #extra>
+                <span class="settings-page__unit">{{ t(f.unitKey) }}</span>
+              </template>
+            </van-field>
+            <p class="settings-page__field-hint" data-testid="settings-field-hint">{{ t(f.hintKey) }}</p>
+          </template>
         </van-cell-group>
-        <div class="settings-page__hint">{{ t('settings.timingHint') }}</div>
       </div>
 
       <div class="settings-page__section">
@@ -639,6 +642,14 @@ async function signOut(): Promise<void> {
     &--top {
       padding: 0 var(--sp-1) var(--sp-2);
     }
+  }
+
+  // 数字字段的后果说明行（票 18）：贴在输入框正下方，卡片内弱化小字。
+  &__field-hint {
+    padding: 0 var(--sp-3) var(--sp-2);
+    font-size: var(--fs-12);
+    line-height: 1.5;
+    color: var(--ink-4);
   }
 
   &__actions {

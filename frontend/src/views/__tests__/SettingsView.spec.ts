@@ -224,6 +224,16 @@ describe('SettingsView 通知渠道', () => {
     expect(document.body.textContent).toContain('请输入 10 到 200 之间的整数')
   })
 
+  it('数字输入各带一句后果说明（票 18，spec 决策 29）', async () => {
+    getSettings.mockResolvedValue(settingsRow())
+    const wrapper = mountWithApp(SettingsView)
+    await flush()
+
+    const hints = wrapper.findAll('[data-testid="settings-field-hint"]')
+    expect(hints.length, '每个数字字段下方都有后果说明').toBeGreaterThanOrEqual(6)
+    expect(wrapper.text()).toContain('0 表示每轮都提醒')
+  })
+
   it('关闭推送开关只撤销本设备，不 PATCH', async () => {
     getSettings.mockResolvedValue(settingsRow({ notify_push: true }))
     devicePushRegistered.mockResolvedValue(true)

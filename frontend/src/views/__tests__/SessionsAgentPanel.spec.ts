@@ -323,13 +323,14 @@ describe('L2 白名单根目录（票 17，spec 决策 26）', () => {
     expect(listResumableSessions).toHaveBeenCalledWith('ag-1', '/y/blog')
   })
 
-  it('没有白名单根目录：L2 空态文案', async () => {
+  it('没有白名单根目录：L2 空态文案（票 18：引导去电脑上添加文件夹）', async () => {
     listAgentProxies.mockResolvedValue([proxyRow({ folders: [] })])
     const wrapper = mountPage()
     await flush()
     await drillToL2(wrapper)
     expect(wrapper.find('[data-testid="folder-row"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('还没有允许的文件夹')
+    expect(wrapper.text()).toContain('电脑')
   })
 })
 
@@ -635,5 +636,32 @@ describe('L3 会话列表（票 17，spec 决策 26）', () => {
     const row = wrapper.findAll('[data-testid="chat-session-item"]')[0]!
     await row.trigger('click')
     expect(pushMock).toHaveBeenCalledWith('/sessions/sess-a')
+  })
+})
+
+describe('空态即引导（票 18，spec 决策 28）', () => {
+  it('还没有任何远程助手：给“先在电脑上启动”引导与接入码页入口；本机会话列表保留', async () => {
+    listAgentProxies.mockResolvedValue([])
+    listClaudeSessions.mockResolvedValue([sessionRow({ id: 'hook-1', display_name: '本地任务', source: 'hook' })])
+    const wrapper = mountPage()
+    await flush()
+
+    const guide = wrapper.find('[data-testid="agent-guide"]')
+    expect(guide.exists(), '空态引导可见').toBe(true)
+    expect(guide.text()).toContain('电脑')
+    expect(guide.text()).toContain('启动')
+    const access = wrapper.find('[data-testid="agent-guide-access"]')
+    expect(access.exists(), '指向接入码页的入口').toBe(true)
+    await access.trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/tokens')
+    expect(wrapper.find('[data-testid="sessions-local"]').exists(), '本机会话区保留').toBe(true)
+  })
+
+  it('远程助手都不在线：L1 给“先在电脑上启动”的提示行', async () => {
+    listAgentProxies.mockResolvedValue([proxyRow({ online: false })])
+    const wrapper = mountPage()
+    await flush()
+    expect(wrapper.find('[data-testid="agent-offline-hint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-offline-hint"]').text()).toContain('电脑')
   })
 })

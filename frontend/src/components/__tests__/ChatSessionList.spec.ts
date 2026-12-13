@@ -48,7 +48,7 @@ describe('ChatSessionList 行内要素（票 08 / ui 评审修复 3）', () => {
     const item = wrapper.find('[data-testid="chat-session-item"]')
     expect(item.find('.chat-session-list__name').text()).toBe('hermes')
     expect(item.find('[data-testid="chat-session-remote"]').text()).toBe('远程')
-    expect(item.find('[data-testid="chat-session-state"]').text()).toBe('进行中')
+    expect(item.find('[data-testid="chat-session-state"]').text()).toBe('正在工作')
     // 副行时间戳：短标识与相对时间并列，取 last_event_at（3 分钟前）。
     const stamp = item.find('[data-testid="chat-session-stamp"]')
     expect(stamp.exists()).toBe(true)
@@ -214,7 +214,7 @@ describe('ChatSessionList 行语义随迁（票 16）', () => {
       row({ id: 'main', sub_agent: false }),
     ])
     const items = wrapper.findAll('[data-testid="chat-session-item"]')
-    expect(items[0]!.find('[data-testid="chat-session-subagent"]').text()).toContain('子代理')
+    expect(items[0]!.find('[data-testid="chat-session-subagent"]').text()).toContain('子任务')
     expect(items[1]!.find('[data-testid="chat-session-subagent"]').exists()).toBe(false)
   })
 

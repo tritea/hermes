@@ -402,7 +402,7 @@ describe('InboxView 待处理按会话分组（票 04）', () => {
     expect(header.text()).toContain('重构收件箱') // 展示名：title 非空时优先于项目名
     expect(header.text()).not.toContain('hermes')
     expect(header.text()).toContain('c3d4') // 短标识（spec 4.1：恒带末 4 位）
-    expect(header.find('[data-testid="inbox-group-state"]').text()).toBe('等待决策') // sessions.stateWaiting
+    expect(header.find('[data-testid="inbox-group-state"]').text()).toBe('等你确认') // sessions.stateWaiting
     expect(header.find('[data-testid="inbox-group-count"]').text()).toBe('2 条') // inbox.groupCount
   })
 
@@ -416,7 +416,7 @@ describe('InboxView 待处理按会话分组（票 04）', () => {
 
     const subHeader = wrapper.find('[data-testid="inbox-group-header-s-sub"]')
     expect(subHeader.exists()).toBe(true)
-    expect(subHeader.find('[data-testid="inbox-group-subagent"]').text()).toBe('子代理') // inbox.subAgent
+    expect(subHeader.find('[data-testid="inbox-group-subagent"]').text()).toBe('子任务') // inbox.subAgent
     expect(wrapper.find('[data-testid="inbox-group-header-s-main"]').find('[data-testid="inbox-group-subagent"]').exists()).toBe(false)
   })
 

@@ -74,7 +74,7 @@ describe('TokensView 用途标记', () => {
 
     const chips = wrapper.findAll('[data-testid="token-agent-chip"]')
     expect(chips).toHaveLength(1)
-    expect(chips[0]?.text()).toBe('代理')
+    expect(chips[0]?.text()).toBe('远程助手')
     // hooks 行没有代理标记。
     expect(find(wrapper, 'token-agent-chip').exists()).toBe(true)
   })

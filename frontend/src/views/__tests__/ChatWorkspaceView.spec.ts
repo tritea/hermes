@@ -224,10 +224,10 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(rowOf(wrapper, 'sess-b').attributes('data-active')).toBe('false')
     // 行内要素：短标识、状态徽标、相对时间与远程 chip（hook 行不标远程）。
     expect(current.find('[data-testid="chat-session-key"]').text()).toBe('c3d4')
-    expect(current.find('[data-testid="chat-session-state"]').text()).toBe('进行中')
+    expect(current.find('[data-testid="chat-session-state"]').text()).toBe('正在工作')
     expect(current.find('[data-testid="chat-session-time"]').text()).toContain('分钟前')
     expect(current.find('[data-testid="chat-session-remote"]').text()).toBe('远程')
-    expect(rowOf(wrapper, 'sess-b').find('[data-testid="chat-session-state"]').text()).toBe('空闲')
+    expect(rowOf(wrapper, 'sess-b').find('[data-testid="chat-session-state"]').text()).toBe('已完成')
     expect(rowOf(wrapper, 'sess-c').find('[data-testid="chat-session-remote"]').exists()).toBe(false)
   })
 
@@ -314,19 +314,19 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
 
     expect(wrapper.find('[data-testid="chat-side"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-main"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-pick-empty"]').text()).toContain('选择一个会话')
+    expect(wrapper.find('[data-testid="chat-pick-empty"]').text()).toContain('选一个对话')
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(false)
     // ui 评审修复 5②：桌面有全局侧栏（/chat 唯一需要返回箭头的是无
     // chrome 的窄屏列表态），列表头不放返回箭头。
     expect(wrapper.find('[data-testid="chat-side-back"]').exists()).toBe(false)
   })
 
-  it('列表顶部“新建对话”入口跳回会话页签（完整钻取入口所在；票 18 文案白话化）', async () => {
+  it('列表顶部“开始新对话”入口跳回会话页签（完整钻取入口所在；票 18 文案白话化）', async () => {
     stubWide(true)
     const wrapper = mountWorkspace()
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-new-session"]').text()).toBe('新建对话')
+    expect(wrapper.find('[data-testid="chat-new-session"]').text()).toBe('开始新对话')
     await wrapper.find('[data-testid="chat-new-session"]').trigger('click')
     expect(pushMock).toHaveBeenCalledWith('/sessions')
   })
@@ -368,7 +368,7 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(headerTitle.text()).toBe('hermes · c3d4')
     const badge = wrapper.find('[data-testid="chat-main-state"]')
     expect(badge.exists()).toBe(true)
-    expect(badge.text()).toBe('进行中')
+    expect(badge.text()).toBe('正在工作')
   })
 
   it('头部徽标随状态取词：空闲与已结束各自成词，未知状态不给徽标', async () => {
@@ -376,7 +376,7 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'idle' }))
     const idle = mountWorkspace()
     await flush()
-    expect(idle.find('[data-testid="chat-main-state"]').text()).toBe('空闲')
+    expect(idle.find('[data-testid="chat-main-state"]').text()).toBe('已完成')
 
     getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'ended' }))
     const ended = mountWorkspace()
@@ -419,7 +419,7 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'running' }))
     const wrapper = mountWorkspace()
     await flush()
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('进行中')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
     expect(wrapper.find('[data-testid="chat-steering"]').exists()).toBe(true)
 
     // 一轮结束：终稿落库（agent.message），此刻详情已是 idle。
@@ -428,7 +428,7 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     await flush()
 
     expect(getClaudeSession).toHaveBeenLastCalledWith('sess-a')
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('空闲')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('已完成')
     expect(wrapper.find('[data-testid="chat-steering"]').exists()).toBe(false)
     // 静默刷新不清快照：面板不闪 loading/错误态（不重挂）。
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
@@ -469,7 +469,7 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     await flush()
 
     expect(getClaudeSession).toHaveBeenLastCalledWith('sess-a')
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('空闲')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('已完成')
     expect(wrapper.find('[data-testid="chat-steering"]').exists()).toBe(false)
   })
 
@@ -524,7 +524,7 @@ describe('等待审批徽标与 request 事件收敛（票 09）', () => {
     stubWide(true)
     const wrapper = mountWorkspace()
     await flush()
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('进行中')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
 
     dispatchEvent(permEvent(StreamEventType.RequestCreated, 10))
     await flush()
@@ -547,7 +547,7 @@ describe('等待审批徽标与 request 事件收敛（票 09）', () => {
 
     dispatchEvent(permEvent(StreamEventType.RequestUpdated, 11, 'sess-a', 'approved'))
     await flush()
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('进行中')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
   })
 
   it('其它会话的 request 事件不触发徽标与刷新', async () => {
@@ -561,7 +561,7 @@ describe('等待审批徽标与 request 事件收敛（票 09）', () => {
     dispatchEvent(permEvent(StreamEventType.RequestUpdated, 11, 'other-sess'))
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('进行中')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
     expect(getClaudeSession.mock.calls.length).toBe(detailCalls)
     expect(listClaudeSessions.mock.calls.length).toBe(listCalls)
   })
@@ -575,7 +575,7 @@ describe('等待审批徽标与 request 事件收敛（票 09）', () => {
     dispatchEvent({ seq: 12, type: StreamEventType.RequestCreated, ref_id: 'req-x', payload: { broken: true }, created_at: '2026-01-02T00:10:00Z' })
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('进行中')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
     expect(getClaudeSession.mock.calls.length).toBe(detailCalls)
   })
 })
@@ -608,10 +608,10 @@ describe('会话界面统一：hook 会话同布局 + 分叉续开（票 15）',
     expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-fork-card"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-fork-title"]').text()).toBe('分叉续开此对话')
+    expect(wrapper.find('[data-testid="chat-fork-title"]').text()).toBe('在远程继续这个对话')
     // 顶部说明行只对非代理会话出现。
     expect(wrapper.find('[data-testid="chat-local-note"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-local-note"]').text()).toContain('本机')
+    expect(wrapper.find('[data-testid="chat-local-note"]').text()).toContain('电脑')
   })
 
   it('代理会话不出现说明行与分叉卡，composer 照旧', async () => {
@@ -693,7 +693,7 @@ describe('会话界面统一：hook 会话同布局 + 分叉续开（票 15）',
 
     const button = wrapper.find('[data-testid="chat-fork-action"]')
     expect(button.attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[data-testid="chat-fork-hint"]').text()).toContain('代理离线')
+    expect(wrapper.find('[data-testid="chat-fork-hint"]').text()).toContain('不在线')
 
     await button.trigger('click')
     await flush()

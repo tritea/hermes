@@ -122,7 +122,7 @@ describe('SessionsView 分组列表（票 16，spec 决策 23）', () => {
 
     const row = rowOf(wrapper, '修复登录页')
     expect(row.text()).toContain('c3d4', '行内要有短标识')
-    expect(row.find('[data-testid="chat-session-state"]').text()).toBe('等待决策')
+    expect(row.find('[data-testid="chat-session-state"]').text()).toBe('等你确认')
     const pending = row.find('[data-testid="chat-session-pending"]')
     expect(pending.exists(), 'pending_requests > 0 必须有“N 条待处理”徽标').toBe(true)
     expect(pending.text()).toContain('3 条待处理')
@@ -153,9 +153,9 @@ describe('SessionsView 分组列表（票 16，spec 决策 23）', () => {
     const row = rowOf(wrapper, 'x2y3')
     const sub = row.find('[data-testid="chat-session-subagent"]')
     expect(sub.exists(), 'sub_agent 为 true 的行要有子代理标记').toBe(true)
-    expect(sub.text()).toContain('子代理')
+    expect(sub.text()).toContain('子任务')
     expect(row.find('[data-testid="chat-session-pending"]').exists(), '0 条不渲染待处理徽标').toBe(false)
-    expect(row.find('[data-testid="chat-session-state"]').text()).toBe('进行中')
+    expect(row.find('[data-testid="chat-session-state"]').text()).toBe('正在工作')
     expect(row.find('[data-testid="chat-session-time"]').text()).toContain('1 小时前')
   })
 

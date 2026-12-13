@@ -242,7 +242,7 @@ describe('SessionDetailView', () => {
     const wrapper = mountDetail()
     await flush()
 
-    expect(wrapper.find('[data-testid="session-state"]').text()).toContain('进行中')
+    expect(wrapper.find('[data-testid="session-state"]').text()).toContain('正在工作')
     expect(wrapper.text()).toContain('工作机')
     expect(wrapper.find('[data-testid="session-queued"]').text()).toContain('2')
   })
@@ -580,13 +580,13 @@ describe('SessionDetailView 收件箱页签（票 05）', () => {
     const aside = wrapper.find('.session-detail__aside')
     expect(aside.exists()).toBe(true)
     expect(aside.text()).toContain('c3d4')
-    expect(aside.text()).toContain('子代理')
+    expect(aside.text()).toContain('子任务')
   })
 
   it('主会话的摘要卡不显示子代理标记', async () => {
     const wrapper = mountDetail()
     await flush()
 
-    expect(wrapper.find('.session-detail__aside').text()).not.toContain('子代理')
+    expect(wrapper.find('.session-detail__aside').text()).not.toContain('子任务')
   })
 })

@@ -62,6 +62,14 @@ const selectedRoot = ref('')
 
 const drilldownVisible = computed(() => proxies.value !== null && proxies.value.length > 0)
 
+// noAgents 代理接口可用但一条助手都没有（票 18，spec 决策 28“空态即引
+// 导”）：不再静默回落成纯列表，给“先在电脑上启动远程助手”的引导与接入
+// 码页入口；本机会话列表照常保留在下方。
+const noAgents = computed(() => proxies.value !== null && proxies.value.length === 0)
+
+// hasOnlineProxy L1 卡片下方提示行的开关：一张在线卡都没有才提示（票 18）。
+const hasOnlineProxy = computed(() => (proxies.value ?? []).some((proxy) => proxy.online === true))
+
 // selectedProxy 当前钻取代理的活对象：随 proxies 刷新收敛，找不到为
 // undefined（此时层级会被 refreshDrilldown 重置，渲染层不会遇到）。
 const selectedProxy = computed(() => (proxies.value ?? []).find((proxy) => proxy.agent_id === selectedProxyId.value))
@@ -333,14 +341,20 @@ async function resume(item: ResumableSession): Promise<void> {
 function openSession(id: string): void {
   void router.push(`/sessions/${id}`)
 }
+
+// goAccess 空态引导的出口：接入码页（远程助手与 hook 上报都靠接入码连上
+// Hermes，指向那里是“下一步去哪”的可执行答案）。
+function goAccess(): void {
+  void router.push('/tokens')
+}
 </script>
 
 <template>
   <div class="sessions-page">
     <AppHeader :title="t('sessions.title')" />
-    <!-- 钻取区（票 17）：代理接口不可用/无代理时整块隐藏（降级模式随
-         迁），不参与下面的 loading/error 状态机——面板拉不到不该拖垮会
-         话列表。 -->
+    <!-- 钻取区（票 17）：代理接口不可用（旧服务端 404/失败）时整块隐藏
+         （降级模式随迁），不参与下面的 loading/error 状态机——面板拉不到
+         不该拖垮会话列表；接口可用但一条助手都没有时走票 18 的空态引导。 -->
     <section v-if="drilldownVisible" class="sessions-drilldown" data-testid="agent-panel">
       <!-- 顶部返回导航 + 面包屑（L2=助手名；L3=助手名 / 文件夹末段）；
            L3 的新建入口同排右侧（预填助手与文件夹），刷新在每层都够得着。 -->
@@ -364,7 +378,8 @@ function openSession(id: string): void {
         </van-button>
       </div>
 
-      <!-- L1：代理卡片（离线卡禁用）+ 手动刷新。 -->
+      <!-- L1：代理卡片（离线卡禁用）+ 手动刷新；一张在线卡都没有时补一行
+           “先在电脑上启动”的提示（票 18，spec 决策 28）。 -->
       <template v-if="level === 'proxies'">
         <header class="sessions-drilldown__head">
           <h2 class="sessions-drilldown__title">{{ t('agentPanel.title') }}</h2>
@@ -375,6 +390,9 @@ function openSession(id: string): void {
         <div class="sessions-drilldown__cards">
           <AgentProxyCard v-for="proxy in proxies" :key="proxy.agent_id" :proxy="proxy" @open="openProxy(proxy)" />
         </div>
+        <p v-if="!hasOnlineProxy" class="sessions-drilldown__offline-hint" data-testid="agent-offline-hint">
+          {{ t('agentPanel.offlineHint') }}
+        </p>
       </template>
 
       <!-- L2：允许的文件夹行（末段加粗 + title 全路径 + 子树对话数），
@@ -431,8 +449,19 @@ function openSession(id: string): void {
       <van-button size="small" plain type="primary" @click="bootstrapSessions">{{ t('common.retry') }}</van-button>
     </van-empty>
     <!-- 本机对话区（票 17）：hook 会话的分组列表放在钻取区之后，只在 L1
-         层级可见（钻进助手层级时本区与回落列表都隐藏，不混进代理层级）。 -->
-    <template v-else-if="drilldownVisible && level === 'proxies'">
+         层级可见（钻进助手层级时本区与回落列表都隐藏，不混进代理层级）；
+         无助手时（票 18 引导态）同样展示，列表即全量会话。引导块与列表同
+         支渲染（一个 v-else-if 分支），v-if/v-else-if 链不能被拆开。 -->
+    <template v-else-if="level === 'proxies' && (drilldownVisible || noAgents)">
+      <!-- 空态即引导（票 18，spec 决策 28）：代理接口可用但一条助手都没
+           有时，给“先在电脑上启动远程助手”的引导 + 接入码页入口。 -->
+      <section v-if="noAgents" class="sessions-drilldown__guide" data-testid="agent-guide">
+        <van-empty :description="t('agentPanel.noAgentGuide')">
+          <van-button size="small" round plain type="primary" data-testid="agent-guide-access" @click="goAccess">
+            {{ t('agentPanel.goAccess') }}
+          </van-button>
+        </van-empty>
+      </section>
       <section class="sessions-page__local" data-testid="sessions-local">
         <h3 class="sessions-page__local-title" data-testid="sessions-local-title">{{ t('sessions.localSessions') }}</h3>
         <div v-if="localSessions.length > 0" class="sessions-page__list" data-testid="sessions-list">
@@ -543,6 +572,22 @@ function openSession(id: string): void {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+  }
+
+  // L1 的“助手都不在线”提示行（票 18）：弱化一行，跟在卡片后面。
+  &__offline-hint {
+    font-size: var(--fs-12);
+    color: var(--ink-4);
+    margin: var(--sp-2) 0 0;
+  }
+
+  // 无助手空态引导（票 18）：van-empty 的说明文字默认居中偏淡，这里只
+  // 收紧容器边距，插画与按钮沿用 Vant 默认形态。
+  &__guide {
+    padding: var(--sp-4) var(--sp-4) 0;
+    max-width: var(--col-max);
+    margin: 0 auto;
+    width: 100%;
   }
 
   // 返回导航 + 面包屑：弱化的一行，不与卡片/列表抢视觉。

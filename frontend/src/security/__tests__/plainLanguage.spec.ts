@@ -1,0 +1,82 @@
+// 主流程用户可见文案不含术语词（remote-agent 票 18，spec 决策 27）：
+// 界面对普通用户说话，不出现“代理/白名单/分叉/Token/fork/session id/
+// UUID/短标识/MCP/seq/resume”等术语（对照表见 spec 决策 27）。
+//
+// 检查对象是 i18n 词条的“值”：直接 import 词条对象递归遍历，键名与代码
+// 标识符（stateRunning、forkMark、max_tokens…）天然豁免；不做源码文本
+// 扫描——注释里的术语讨论是实现者笔记，不是用户可见文案。中英两份词条
+// 同一套禁止词（英文同步白话：assistant / allowed folders / access code）。
+import { describe, expect, it } from 'vitest'
+import enUS from '@/i18n/locales/en-US'
+import zhCN from '@/i18n/locales/zh-CN'
+
+// CJK 术语按子串匹配；拉丁词按整词边界匹配（避免误伤 consequence、
+// seconds 之类无关词）。pattern 命中即违规，why 说明白话替代词。
+const FORBIDDEN: Array<{ pattern: RegExp; why: string }> = [
+  { pattern: /代理/, why: '代理 → 远程助手' },
+  { pattern: /白名单/, why: '白名单 → 允许的文件夹' },
+  { pattern: /分叉/, why: '分叉续开 → 在远程继续这个对话' },
+  { pattern: /短标识/, why: '短标识 → 编号（只作次要标识）' },
+  { pattern: /\bforks?\b/i, why: 'fork → Continue this conversation remotely' },
+  { pattern: /\btokens?\b/i, why: 'Token → 接入码 / access code' },
+  { pattern: /\bagents?\b/i, why: 'agent → assistant' },
+  { pattern: /\bUUID\b/i, why: 'UUID 不上界面' },
+  { pattern: /\bMCP\b/i, why: 'MCP 不上界面' },
+  { pattern: /\bseq\b/i, why: 'seq 不上界面' },
+  { pattern: /\bresum(e|es|ed|ing)\b/i, why: 'resume → continue' },
+  { pattern: /\bsession[ _-]?ids?\b/i, why: 'session id → 编号' },
+]
+
+// CollectValue 是一条词条值：path 记键路径（违规时报给实现者定位）。
+interface CollectedValue {
+  path: string
+  text: string
+}
+
+// collectValues 递归收集对象/数组里的全部字符串值；输入不被改动（只读
+// 遍历），输出全部新对象（不可变约定）。
+function collectValues(node: unknown, path: string, out: CollectedValue[]): void {
+  if (typeof node === 'string') {
+    out.push({ path, text: node })
+    return
+  }
+  if (Array.isArray(node)) {
+    node.forEach((item, index) => collectValues(item, `${path}[${index}]`, out))
+    return
+  }
+  if (node !== null && typeof node === 'object') {
+    for (const [key, value] of Object.entries(node)) {
+      collectValues(value, path === '' ? key : `${path}.${key}`, out)
+    }
+  }
+}
+
+function violationsOf(locale: unknown): string[] {
+  const values: CollectedValue[] = []
+  collectValues(locale, '', values)
+  const offenders: string[] = []
+  for (const entry of values) {
+    for (const rule of FORBIDDEN) {
+      if (rule.pattern.test(entry.text)) offenders.push(`${entry.path}: “${entry.text}” 违规（${rule.why}）`)
+    }
+  }
+  return offenders
+}
+
+describe('主流程文案术语清零（票 18，spec 决策 27）', () => {
+  it('防呆：两份词条都收集到足够多的值（结构变化时不能空跑）', () => {
+    for (const locale of [zhCN, enUS]) {
+      const values: CollectedValue[] = []
+      collectValues(locale, '', values)
+      expect(values.length).toBeGreaterThan(300)
+    }
+  })
+
+  it('zh-CN 词条值不含术语词（对照表逐项）', () => {
+    expect(violationsOf(zhCN)).toEqual([])
+  })
+
+  it('en-US 词条值不含术语词（access code / assistant 等白话）', () => {
+    expect(violationsOf(enUS)).toEqual([])
+  })
+})

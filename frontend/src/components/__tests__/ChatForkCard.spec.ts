@@ -25,11 +25,11 @@ describe('ChatForkCard（票 15）', () => {
     await flush()
 
     expect(wrapper.find('[data-testid="chat-fork-card"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-fork-title"]').text()).toBe('分叉续开此对话')
-    expect(wrapper.find('[data-testid="chat-fork-desc"]').text()).toContain('原会话')
+    expect(wrapper.find('[data-testid="chat-fork-title"]').text()).toBe('在远程继续这个对话')
+    expect(wrapper.find('[data-testid="chat-fork-desc"]').text()).toContain('原来的对话')
     const button = wrapper.find('[data-testid="chat-fork-action"]')
     expect(button.exists()).toBe(true)
-    expect(button.text()).toContain('分叉续开')
+    expect(button.text()).toContain('在远程继续')
     expect(button.attributes('disabled')).toBeUndefined()
 
     await button.trigger('click')
@@ -42,7 +42,7 @@ describe('ChatForkCard（票 15）', () => {
 
     const button = wrapper.find('[data-testid="chat-fork-action"]')
     expect(button.attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[data-testid="chat-fork-hint"]').text()).toContain('代理离线')
+    expect(wrapper.find('[data-testid="chat-fork-hint"]').text()).toContain('不在线')
 
     await button.trigger('click')
     expect(wrapper.emitted('fork')).toBeUndefined()
@@ -54,7 +54,7 @@ describe('ChatForkCard（票 15）', () => {
 
     const button = wrapper.find('[data-testid="chat-fork-action"]')
     expect(button.attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[data-testid="chat-fork-hint"]').text()).toContain('代理')
+    expect(wrapper.find('[data-testid="chat-fork-hint"]').text()).toContain('远程助手')
 
     await button.trigger('click')
     expect(wrapper.emitted('fork')).toBeUndefined()
