@@ -30,9 +30,15 @@ const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
 
 vi.mock('@/api/endpoints', () => ({
   listClaudeSessions: vi.fn(),
+  listAgentProxies: vi.fn(),
+  createAgentSession: vi.fn(),
+  listResumableSessions: vi.fn(),
+  listAgentDirs: vi.fn(),
+  resumeAgentSession: vi.fn(),
 }))
 
 const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)
+const listAgentProxies = vi.mocked(endpoints.listAgentProxies)
 
 // vue-router：分组列表是纯展示组件，点行由页面 router.push 进详情。
 vi.mock('vue-router', () => ({
@@ -84,6 +90,11 @@ beforeEach(() => {
   pushMock.mockReset()
   listClaudeSessions.mockReset()
   listClaudeSessions.mockResolvedValue([])
+  // 票 17：代理接口不可用（null）时钻取区整体隐藏，页面回落到纯会话列表
+  // 形态——本文件的用例都钉在这条降级路径上（钻取层级见
+  // SessionsAgentPanel.spec.ts）。
+  listAgentProxies.mockReset()
+  listAgentProxies.mockResolvedValue(null)
 })
 
 describe('SessionsView 分组列表（票 16，spec 决策 23）', () => {

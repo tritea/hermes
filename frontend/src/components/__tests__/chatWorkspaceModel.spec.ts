@@ -5,6 +5,7 @@
 // 定顺带钉住。
 import { describe, expect, it } from 'vitest'
 import {
+  agentSessionsInSubtree,
   groupLabel,
   groupSessions,
   isRemoteSession,
@@ -183,5 +184,35 @@ describe('pickForkAgent（票 15，spec 决策 21）', () => {
     expect(pathInSubtree('C:/work', 'C:/work/demo')).toBe(false)
     expect(pathInSubtree('', 'C:/work')).toBe(false)
     expect(pathInSubtree('C:/work', '')).toBe(false)
+  })
+})
+
+// —— 票 17（spec 决策 26）：/sessions 钻取式入口 ——
+// L2 根目录行的会话数与 L3 下半的活跃代理会话，都按“cwd 子树内的代理会
+// 语”客户端过滤（不新增请求，读码确认 cwd/source 已在列表字段里）；hook
+// 会话属“本机会话”区，不进代理层级，同一函数两处复用。
+describe('agentSessionsInSubtree（票 17，spec 决策 26）', () => {
+  it('只留 source=agent 且 cwd 在 root 子树内的会话，顺序保持', () => {
+    const rows = [
+      row({ id: 'in-root', source: 'agent', cwd: 'C:/work' }),
+      row({ id: 'in-sub', source: 'agent', cwd: 'C:/work/demo/deep' }),
+      row({ id: 'outside', source: 'agent', cwd: 'D:/elsewhere' }),
+      row({ id: 'hook-in-subtree', source: 'hook', cwd: 'C:/work/demo' }),
+      row({ id: 'no-cwd', source: 'agent' }),
+    ]
+    const result = agentSessionsInSubtree(rows, 'C:/work')
+    expect(result.map((s) => s.id)).toEqual(['in-root', 'in-sub'])
+    // 输入数组不被改动（不可变约定）。
+    expect(rows.map((s) => s.id)).toEqual(['in-root', 'in-sub', 'outside', 'hook-in-subtree', 'no-cwd'])
+  })
+
+  it('Windows 反斜杠路径与大小写混用照常判定', () => {
+    const rows = [row({ id: 'win', source: 'agent', cwd: 'E:\\Work\\Demo' })]
+    expect(agentSessionsInSubtree(rows, 'e:/work').map((s) => s.id)).toEqual(['win'])
+  })
+
+  it('root 为空串（未选根）返回空列表；输入列表为空返回空', () => {
+    expect(agentSessionsInSubtree([row({ source: 'agent', cwd: 'C:/work' })], '')).toEqual([])
+    expect(agentSessionsInSubtree([], 'C:/work')).toEqual([])
   })
 })

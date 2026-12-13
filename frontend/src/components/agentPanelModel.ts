@@ -2,6 +2,7 @@
 // 理过滤、目录下拉选项、默认选择与分叉续开判定。组件只渲染与调用这里
 // 的结果，不掺判定分支；输入数组全程不被改动（不可变约定）。
 import type { AgentProxy, ResumableSession } from '@/api/schema'
+import type { Translate } from '@/components/chatWorkspaceModel'
 
 // onlineAgents 过滤出在线代理：新建远程会话只能发给在线代理（契约），
 // 缺 online 键（旧服务端缺省）一律按离线处理。
@@ -56,11 +57,37 @@ export function resumableShortKey(sessionId: string): string {
   return sessionId.replaceAll('-', '').slice(0, 8)
 }
 
-// resumableTitle 可续开行的标题（票 16，spec 决策 24）：首条消息摘要
-// （summary）是人话，上标题；summary 缺省回退 display_name（claude 索引里
-// 的摘要，同样是人话）；两者都缺退到短标识——整段 UUID 从标题退场。
-export function resumableTitle(item: ResumableSession): string {
-  if (item.summary !== undefined && item.summary !== '') return item.summary
-  if (item.display_name !== undefined && item.display_name !== '') return item.display_name
-  return resumableShortKey(item.session_id)
+// unreadableRatio 判定文本不可读的替换符/控制字符占比阈值：编码损坏的
+// 摘要（mojibake）的共同特征是 U+FFFD 替换符或控制字符扎堆（实测 60%
+// 起），而正常文本里两者应近乎为零；取 10% 既能稳稳拦住乱码，又不误伤
+// 长文本里偶发的单个坏字符。
+const unreadableRatio = 0.1
+
+// isReadableText 文本可读性判定（票 17，spec 决策 26）：空串不可读；按
+// code point 统计 U+FFFD 替换符与控制字符（C0、DEL、C1）的占比，达到
+// unreadableRatio 即不可读——摘要不可读就当缺失，交给兜底标题，乱码不上
+// 标题。输入字符串按约定不被改动。
+export function isReadableText(text: string): boolean {
+  let total = 0
+  let bad = 0
+  for (const ch of text) {
+    total += 1
+    const code = ch.codePointAt(0) ?? 0
+    if (code === 0xfffd || code < 0x20 || (code >= 0x7f && code < 0xa0)) bad += 1
+  }
+  return total > 0 && bad / total < unreadableRatio
+}
+
+// resumableTitle 可续开行的标题（票 16，spec 决策 24；兜底票 17，spec 决
+// 策 26）：首条消息摘要（summary）是人话，上标题；summary 缺省或不可读
+// （乱码）回退 display_name（claude 索引里的摘要，同样是人话，同样过可读
+// 性判定）；都拿不出人话时给“未命名会话 · 短标识”——缺失与乱码一视同仁，
+// 整段 UUID 与乱码字节都不再作为标题出现。t 由调用方传入（双语由 i18n 层
+// 负责，与 chatWorkspaceModel.relativeLabel 同一分工）。
+export function resumableTitle(item: ResumableSession, t: Translate): string {
+  if (item.summary !== undefined && item.summary !== '' && isReadableText(item.summary)) return item.summary
+  if (item.display_name !== undefined && item.display_name !== '' && isReadableText(item.display_name)) {
+    return item.display_name
+  }
+  return t('agentPanel.untitledSession', { key: resumableShortKey(item.session_id) })
 }

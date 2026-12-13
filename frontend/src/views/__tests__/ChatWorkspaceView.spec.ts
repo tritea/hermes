@@ -321,12 +321,12 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(wrapper.find('[data-testid="chat-side-back"]').exists()).toBe(false)
   })
 
-  it('列表顶部“新建远程会话”入口跳回会话页签（完整代理面板所在）', async () => {
+  it('列表顶部“新建对话”入口跳回会话页签（完整钻取入口所在；票 18 文案白话化）', async () => {
     stubWide(true)
     const wrapper = mountWorkspace()
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-new-session"]').text()).toBe('新建远程会话')
+    expect(wrapper.find('[data-testid="chat-new-session"]').text()).toBe('新建对话')
     await wrapper.find('[data-testid="chat-new-session"]').trigger('click')
     expect(pushMock).toHaveBeenCalledWith('/sessions')
   })

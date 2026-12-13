@@ -1,11 +1,13 @@
 // 代理面板纯逻辑单测（remote-agent 票 05，spec 3.11）：表驱动用例，不挂
 // 组件。覆盖在线代理过滤、目录下拉选项构造、默认代理选择、目录保留、
-// 分叉续开判定（ADR-0014：交互会话一律分叉）、跳转目标 ID 兜底，以及票 16
-// 的可续开行取值（短标识 8 hex 与去 UUID 化标题）。
+// 分叉续开判定（ADR-0014：交互会话一律分叉）、跳转目标 ID 兜底，票 16
+// 的可续开行取值（短标识 8 hex 与去 UUID 化标题），以及票 17 的可读性
+// 判定与“未命名会话”兜底标题（摘要缺失/乱码不再上标题）。
 import { describe, expect, it } from 'vitest'
 import {
   folderOptions,
   isForkResume,
+  isReadableText,
   onlineAgents,
   pickDefaultAgent,
   pickFolder,
@@ -14,7 +16,13 @@ import {
   resumableTitle,
   resumeTargetId,
 } from '@/components/agentPanelModel'
+import type { Translate } from '@/components/chatWorkspaceModel'
 import type { AgentProxy, ResumableSession } from '@/api/schema'
+
+// 纯函数层的 t 用桩实现：模型只负责把文案键与参数拼对，真实文案（中英
+// 双语）由挂真实 i18n 的组件用例钉住（SessionsAgentPanel.spec.ts）。
+const t: Translate = (key, params) =>
+  key === 'agentPanel.untitledSession' ? `未命名对话 · ${params?.key ?? ''}` : key
 
 function proxyRow(overrides: Partial<AgentProxy> = {}): AgentProxy {
   return {
@@ -128,18 +136,61 @@ describe('resumableShortKey（可续开行短标识，票 16）', () => {
   })
 })
 
-describe('resumableTitle（可续开行标题，票 16）', () => {
+describe('resumableTitle（可续开行标题，票 16；兜底票 17）', () => {
   it('首条消息摘要（summary）优先——人话上标题，UUID 退场', () => {
-    expect(resumableTitle(resumableRow())).toBe('先把失败的用例跑绿')
+    expect(resumableTitle(resumableRow(), t)).toBe('先把失败的用例跑绿')
   })
 
   it('summary 为空回退 display_name（claude 索引里的摘要也是人话）', () => {
-    expect(resumableTitle(resumableRow({ summary: '' }))).toBe('修复登录页')
-    expect(resumableTitle(resumableRow({ summary: undefined }))).toBe('修复登录页')
+    expect(resumableTitle(resumableRow({ summary: '' }), t)).toBe('修复登录页')
+    expect(resumableTitle(resumableRow({ summary: undefined }), t)).toBe('修复登录页')
   })
 
-  it('两个来源都空回退短标识，不再暴露整段 UUID', () => {
+  it('两个来源都空回退“未命名对话 · 短标识”，整段 UUID 不再作为标题出现', () => {
     const bare = resumableRow({ session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d', summary: '', display_name: '' })
-    expect(resumableTitle(bare)).toBe('a1b2c3d4')
+    expect(resumableTitle(bare, t)).toBe('未命名对话 · a1b2c3d4')
+  })
+
+  // 票 17（spec 决策 26）：早期测试写过乱码摘要（编码损坏，字符里大量
+  // U+FFFD 替换符）——不可读的摘要当缺失处理，落到下一个来源或兜底标题，
+  // 乱码不再上标题。
+  it('乱码摘要（高比例替换符）当缺失：回退可读的 display_name', () => {
+    const mojibake = resumableRow({ summary: '�9���~�9��~��', display_name: '修复登录页' })
+    expect(resumableTitle(mojibake, t)).toBe('修复登录页')
+  })
+
+  it('乱码摘要与不可读 display_name 同时存在：兜底“未命名对话 · 短标识”', () => {
+    const bad = resumableRow({
+      session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d',
+      summary: '�������ȴ�����',
+      display_name: '���',
+    })
+    expect(resumableTitle(bad, t)).toBe('未命名对话 · a1b2c3d4')
+  })
+
+  it('偶发替换符不误伤长摘要（占比低于阈值仍算可读）', () => {
+    const mostly = resumableRow({ summary: '正常标题里混入一个�替换符，整体仍可读' })
+    expect(resumableTitle(mostly, t)).toBe('正常标题里混入一个�替换符，整体仍可读')
+  })
+})
+
+// 票 17：文本可读性判定（乱码检测）。判定口径：空串不可读；替换符
+// （U+FFFD）与控制字符（C0/C1）占比达到阈值即不可读——编码损坏的摘要
+// 的共同特征就是这两种字符扎堆。
+describe('isReadableText（可读性判定，票 17）', () => {
+  it('空串不可读；正常中英文可读', () => {
+    expect(isReadableText('')).toBe(false)
+    expect(isReadableText('修复登录页')).toBe(true)
+    expect(isReadableText('fix the login page')).toBe(true)
+  })
+
+  it('全替换符不可读；高比例替换符不可读', () => {
+    expect(isReadableText('����')).toBe(false)
+    expect(isReadableText('正常两个字��������')).toBe(false)
+  })
+
+  it('控制字符占比高不可读；零星控制/替换字符不误伤', () => {
+    expect(isReadableText('\u0001\u0002\u0003\u0004')).toBe(false)
+    expect(isReadableText('一段二十个字的正常摘要，末尾混入一个�字符')).toBe(true)
   })
 })

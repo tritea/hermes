@@ -287,7 +287,7 @@ export default {
     stateIdle: '空闲',
     stateEnded: '已结束',
     pendingCount: '{n} 条待处理',
-    empty: '还没有会话',
+    empty: '还没有对话',
     detailTitle: '会话详情',
     // 详情页签（票 05 设默认；票 16 改名，spec 决策 25）：本会话的待处理
     // 与提醒。原“收件箱”与全局收件箱重名，改“待处理”区分两个概念。
@@ -381,6 +381,17 @@ export default {
     // 会话列表分组（票 13，spec 决策 19）：缺 cwd 与项目名（旧服务端）的
     // 会话归兜底组，组头用这里的中性文案。
     groupUnknown: '未知目录',
+    // 钻取式入口（remote-agent 票 17，spec 决策 26；文案白话化随票 18 方
+    // 向）：返回导航、本机对话区与 L2/L3 的取值文案。
+    back: '返回',
+    localSessions: '本机对话',
+    activeSessions: '此文件夹的对话',
+    subtreeCount: '{n} 个对话',
+    viewFolder: '查看对话',
+    viewFolderHint: '查看这个文件夹的对话',
+    // L3 覆盖范围说明（用户追问“终端会话能不能续”）：显式说明列表边界——
+    // 这台电脑上、此文件夹里进行过的对话已列出，其它文件夹要先加进助手。
+    subtreeNote: '这里列出这台电脑上、此文件夹里进行过的对话；其它文件夹请先在助手里添加',
   },
   // 对话工作台（remote-agent 票 08 + 票 15）：/chat/:id 的独立对话视图 +
   // 左侧列表，对所有来源的会话开放（spec 决策 21）。“新建远程会话”入口
@@ -399,30 +410,35 @@ export default {
     offline: '代理离线，等代理上线后才能分叉续开',
     ambiguous: '有多个在线代理，无法确定分叉目标',
   },
-  // 代理面板（remote-agent 票 05，spec 3.11）：在线代理、新建远程会话与
-  // 可续开列表（分叉续开语义见 ADR-0014）。
+  // 远程助手（remote-agent 票 05 起，spec 3.11；票 18 起文案白话化：
+  // “代理”对用户叫“远程助手”，目录叫“文件夹”，续开叫“接着聊”）。
   agentPanel: {
-    title: '远程代理',
-    newSession: '新建远程会话',
-    agentLabel: '代理',
-    folderLabel: '目录',
+    title: '远程助手',
+    newSession: '新建对话',
+    agentLabel: '远程助手',
+    folderLabel: '文件夹',
     // 子目录两级选择（票 12，spec 决策 17）：白名单根放行其全部子树。
-    subdirLabel: '子目录',
+    subdirLabel: '子文件夹',
     subdirRoot: '（根目录本身）',
     firstMessage: '首条消息',
-    firstMessagePlaceholder: '告诉代理要做什么，发送即开出会话的第一轮',
+    firstMessagePlaceholder: '告诉助手要做什么，发送即开出对话的第一轮',
     create: '创建',
     createFailed: '创建失败',
     online: '在线',
     offline: '离线',
-    runningSessions: '{n} 个运行中',
-    noOnlineAgent: '没有在线代理，等代理上线后再新建',
-    resumable: '可续开',
+    runningSessions: '{n} 个工作中',
+    noOnlineAgent: '远程助手不在线，等它上线后再新建',
+    // L1 助手卡片（票 17，spec 决策 26）：允许的文件夹数；L2 的空态；行
+    // 摘要缺失/乱码时的兜底标题（不拿编号/乱码当标题）。
+    folderCount: '{n} 个允许的文件夹',
+    noFolders: '这个助手还没有允许的文件夹',
+    untitledSession: '未命名对话 · {key}',
+    resumable: '接着聊',
     resume: '继续',
-    resumableEmpty: '没有可续开的会话',
-    // 分叉标记：本地交互会话续开一律 --fork-session（ADR-0014）。
-    forkMark: '将分叉',
-    resumeFailed: '续开失败',
+    resumableEmpty: '没有可以接着聊的对话',
+    // 本地终端对话续开会另开一个新对话（ADR-0014），白话标记。
+    forkMark: '另开新对话',
+    resumeFailed: '没能接着聊',
   },
   settings: {
     title: '设置',

@@ -2,13 +2,15 @@
 // 可续开列表（remote-agent 票 05，spec 3.11 / ADR-0014）：代理对白名单
 // 目录下本地 transcripts 的扫描结果。interactive=true 的条目是本地终端
 // 交互会话——续开将 --fork-session 分叉出新会话 ID，行上带“将分叉”标记；
-// 代理托管的会话原地续开，无标记。纯展示组件：数据与续开动作由
-// AgentPanel 提供（选择代理/目录联动在那边）。
+// 代理托管的会话原地续开，无标记。纯展示组件：数据与续开动作由调用方
+// 提供（票 17 起是 /sessions 页的 L3 钻取层）。
 //
 // 行可读性（票 16，spec 决策 24）：标题用首条消息摘要（人话），整段 UUID
 // 不再上标题；副行是“短标识 · 相对时间”，归属目录只留末段（完整路径在
 // title 提示）——取值复用 agentPanelModel/chatWorkspaceModel 纯函数，样式
-// 与分组列表行同语言。
+// 与分组列表行同语言。票 17（spec 决策 26）起列表按钻取层级挂在 L3，行上
+// 再标一次代理名（用户追问“这行到底是哪个代理的”）；摘要缺失/乱码时标题
+// 兜底“未命名会话 · 短标识”（resumableTitle 内部判定）。
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ResumableSession } from '@/api/schema'
@@ -20,6 +22,9 @@ const props = defineProps<{
   items: ResumableSession[]
   // resuming 有一次续开进行中时锁住所有行按钮，避免重复下发。
   resuming: boolean
+  // agentName 是行内标注的代理名（L3 按代理+根发起查询，天然归属）；
+  // 空串（调用方没有代理上下文）不渲染徽标。
+  agentName: string
 }>()
 
 const emit = defineEmits<{ resume: [item: ResumableSession] }>()
@@ -40,12 +45,13 @@ interface RowView {
 }
 
 // toRow 取值链（票 16）：时间用 created_at（代理扫描回报的 transcript 起
-// 始时刻），缺键不渲染；目录只留末段，完整路径挂 title。
+// 始时刻），缺键不渲染；目录只留末段，完整路径挂 title；标题经
+// resumableTitle（票 17：缺失/乱码兜底“未命名会话 · 短标识”）。
 function toRow(item: ResumableSession): RowView {
   const iso = item.created_at ?? ''
   return {
     item,
-    title: resumableTitle(item),
+    title: resumableTitle(item, t),
     shortKey: resumableShortKey(item.session_id),
     time: iso === '' ? '' : relativeLabel(iso, new Date(), t),
     timeTitle: iso === '' ? '' : formatDate(iso),
@@ -70,6 +76,11 @@ const rows = computed(() => props.items.map(toRow))
       <div class="agent-resumable__main">
         <div class="agent-resumable__head">
           <span class="agent-resumable__name" data-testid="agent-resume-title">{{ row.title }}</span>
+          <!-- 行内代理名（票 17 用户追问）：弱化文本只标归属，不与标题抢
+               视觉（与分组列表行的代理名同一语言）。 -->
+          <span v-if="props.agentName !== ''" class="agent-resumable__agent" data-testid="agent-resume-agent">
+            {{ props.agentName }}
+          </span>
           <span v-if="row.fork" class="agent-resumable__fork" data-testid="agent-resume-fork">
             {{ t('agentPanel.forkMark') }}
           </span>
@@ -147,6 +158,17 @@ const rows = computed(() => props.items.map(toRow))
     min-width: 0;
     font-weight: 600;
     color: var(--ink-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // 行内代理名（票 17）：弱化文本，窄行截断不换行。
+  &__agent {
+    flex-shrink: 0;
+    max-width: 40%;
+    font-size: var(--fs-11);
+    color: var(--ink-4);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

@@ -288,7 +288,7 @@ export default {
     stateIdle: 'Idle',
     stateEnded: 'Ended',
     pendingCount: '{n} pending',
-    empty: 'No sessions yet',
+    empty: 'No conversations yet',
     detailTitle: 'Session',
     // Detail tab (ticket 05 set the default; ticket 16 renamed it, spec decision 25): this session's pending items and notices. The old "Inbox" clashed with the global inbox, so it is now "Pending".
     inboxTab: 'Pending',
@@ -375,6 +375,19 @@ export default {
     // Session list grouping (ticket 13, spec decision 19): sessions without
     // cwd and project name (old server) fall into a fallback group.
     groupUnknown: 'Unknown folder',
+    // Drilldown entry (remote-agent ticket 17, spec decision 26; plain
+    // wording): back navigation, on-this-computer section and L2/L3 copy.
+    back: 'Back',
+    localSessions: 'On this computer',
+    activeSessions: 'Conversations in this folder',
+    subtreeCount: '{n} conversations',
+    viewFolder: 'View conversations',
+    viewFolderHint: 'Show the conversations in this folder',
+    // L3 coverage note (user follow-up "can terminal sessions be resumed?"):
+    // states the boundary in plain words — conversations that happened on
+    // that computer inside this folder are listed; other folders must be
+    // added to the assistant first.
+    subtreeNote: 'This lists the conversations that happened on that computer, inside this folder; to include other folders, add them to the assistant first',
   },
   // Chat workspace (remote-agent tickets 08 + 15): the standalone chat view at /chat/:id
   // with the session list on the side, open to sessions of every source (spec decision 21).
@@ -393,31 +406,38 @@ export default {
     offline: 'Agent is offline — fork resumes once it is back online',
     ambiguous: 'Multiple agents are online; cannot pick a fork target',
   },
-  // Agent panel (remote-agent ticket 05, spec 3.11): online agents, new remote
-  // sessions and the resumable list (fork-resume semantics in ADR-0014).
+  // Remote assistants (remote-agent ticket 05, spec 3.11; plain-language copy
+  // per ticket 18: "agent" reads as "assistant", folders as "allowed folders",
+  // resuming as "continue a conversation").
   agentPanel: {
-    title: 'Remote agents',
-    newSession: 'New remote session',
-    agentLabel: 'Agent',
+    title: 'Remote assistants',
+    newSession: 'New conversation',
+    agentLabel: 'Assistant',
     folderLabel: 'Folder',
-    // Two-level subdirectory pick (ticket 12, spec decision 17): a whitelist
-    // root admits its whole subtree.
-    subdirLabel: 'Subdirectory',
-    subdirRoot: '(root directory itself)',
+    // Two-level subfolder pick (ticket 12, spec decision 17): an allowed
+    // folder admits its whole subtree.
+    subdirLabel: 'Subfolder',
+    subdirRoot: '(this folder itself)',
     firstMessage: 'First message',
-    firstMessagePlaceholder: 'Tell the agent what to do; sending starts the first turn',
+    firstMessagePlaceholder: 'Tell the assistant what to do; sending starts the first turn',
     create: 'Create',
     createFailed: 'Failed to create',
     online: 'Online',
     offline: 'Offline',
-    runningSessions: '{n} running',
-    noOnlineAgent: 'No agent online. New sessions wait until one is.',
-    resumable: 'Resumable',
-    resume: 'Resume',
-    resumableEmpty: 'No sessions to resume',
-    // Fork mark: interactive sessions always resume with --fork-session (ADR-0014).
-    forkMark: 'Will fork',
-    resumeFailed: 'Failed to resume',
+    runningSessions: '{n} working',
+    noOnlineAgent: 'No assistant online yet. New conversations wait until one is.',
+    // L1 assistant cards (ticket 17, spec decision 26): allowed folder count;
+    // the L2 empty state; the fallback title for rows whose summary is
+    // missing or unreadable (never a raw ID or mojibake as the title).
+    folderCount: '{n} allowed folders',
+    noFolders: 'This assistant has no allowed folders yet',
+    untitledSession: 'Unnamed conversation · {key}',
+    resumable: 'Continue a conversation',
+    resume: 'Continue',
+    resumableEmpty: 'Nothing to continue here',
+    // Local terminal conversations continue as a brand-new conversation (ADR-0014).
+    forkMark: 'Starts a new conversation',
+    resumeFailed: 'Could not continue',
   },
   settings: {
     title: 'Settings',

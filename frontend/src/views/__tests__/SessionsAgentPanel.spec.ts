@@ -1,41 +1,58 @@
-// 代理面板与新建远程会话入口用例（remote-agent 票 05，spec 3.11）：
-// 会话列表页顶部的代理面板（在线代理/白名单/运行中会话数）、面板内“新建
-// 远程会话”（选在线代理→选白名单目录→首条消息，ADR-0014 决定交互会话
-// 续开一律分叉）与“可续开”列表，以及会话行的“远程”来源标记。
+// /sessions 页钻取式入口用例（remote-agent 票 17，spec 决策 26；前身票 05/12/16
+// 的代理面板用例全部迁移到钻取层级，判定不弱化）：
+//   L1 代理卡片（在线/离线、运行中数、白名单根数、末段预览）→ 点击进 L2
+//   L2 白名单根目录行（末段 + 子树会话数客户端计数）→ 点击进 L3
+//   L3 会话列表（可续开 + 该子树活跃代理会话）＋ 逐级返回导航
+// 新建远程会话表单改为底部弹层（L2/L3 入口预填代理与根）；hook 会话留在
+// L1“本机会话”分组区，不混进代理层级。
 //
 // 契约（给实现者的 testid 清单）：
-//   [data-testid="agent-panel"]            面板根元素；代理接口不可用
+//   [data-testid="agent-panel"]            钻取区根元素；代理接口不可用
 //                                          （404/失败）或没有任何代理时整
-//                                          个面板不渲染（票 13 推送开关的
-//                                          降级模式）
-//   [data-testid="agent-refresh"]          手动刷新按钮（在线状态暂不接事件）
-//   [data-testid="agent-proxy-row"]        代理行
+//                                          个钻取区不渲染（降级模式随迁）
+//   [data-testid="agent-refresh"]          手动刷新按钮（L1 头部，在线状态
+//                                          暂不接事件）
+//   [data-testid="agent-proxy-row"]        L1 代理卡片（离线卡 disabled）
+//   [data-testid="proxy-card-name"]        代理名（name 缺省回退 agent_id）
 //   [data-testid="agent-proxy-state"]      在线状态徽标（在线/离线）
-//   [data-testid="agent-proxy-folders"]    白名单目录列表（无目录不渲染）
-//   [data-testid="agent-proxy-sessions"]   运行中会话数
-//   [data-testid="agent-new-session"]      “新建远程会话”按钮
-//   [data-testid="agent-form-agent"]       代理下拉（仅 online 的代理）
-//   [data-testid="agent-form-folder"]      目录下拉（选中代理的白名单根）
-//   [data-testid="agent-form-subdir"]      子目录下拉（票 12：根下直属子目录，
-//                                          首项“（根目录本身）”值为空串）
+//   [data-testid="agent-proxy-sessions"]   运行中会话数（票 16 口径）
+//   [data-testid="proxy-card-folder-count"]白名单根数
+//   [data-testid="agent-proxy-folders"]    根目录末段预览（title=完整路径）
+//   [data-testid="proxy-card-more"]        根目录预览溢出 +N
+//   [data-testid="sessions-back"]          返回按钮（L2→L1、L3→L2）
+//   [data-testid="sessions-crumb"]         面包屑（L2=代理名；L3=代理名 / 根末段）
+//   [data-testid="folder-row"]             L2 根目录行（点击进 L3）
+//   [data-testid="folder-row-name"]        根目录末段（title=完整路径）
+//   [data-testid="folder-row-count"]       子树会话数（客户端计数）
+//   [data-testid="agent-new-session"]      新建远程会话入口（L2 行内 + L3
+//                                          头部），预填代理与根
+//   [data-testid="agent-form-agent"]       代理下拉（仅 online 的代理，预填）
+//   [data-testid="agent-form-folder"]      根目录下拉（预填）
+//   [data-testid="agent-form-subdir"]      子目录下拉（票 12 随迁：首项
+//                                          “（根目录本身）”值为空串）
 //   [data-testid="agent-form-text"]        首条消息 textarea（必填）
 //   [data-testid="agent-form-submit"]      创建按钮；代理/目录/消息缺一禁用
-//   [data-testid="agent-form-cancel"]      收起表单
-//   [data-testid="agent-resumable"]        可续开区块
+//   [data-testid="agent-form-cancel"]      收起弹层
+//   [data-testid="agent-resumable"]        L3 可续开区块
 //   [data-testid="agent-resumable-empty"]  空态（“没有可续开的会话”）
 //   [data-testid="agent-resumable-item"]   可续开行
-//   [data-testid="agent-resume-title"]     行标题（票 16：首条消息摘要，
-//                                          缺则回退短标识，UUID 不上标题）
+//   [data-testid="agent-resume-title"]     行标题（票 16 摘要优先；票 17 兜底
+//                                          “未命名对话 · 短标识”）
+//   [data-testid="agent-resume-agent"]     行内代理名徽标（票 17 用户追问）
 //   [data-testid="agent-resume-key"]       副行短标识（会话 ID 前 8 位 hex）
 //   [data-testid="agent-resume-time"]      副行相对时间
 //   [data-testid="agent-resume-fork"]      分叉标记（interactive=true 才有）
-//   [data-testid="agent-resume-folder"]    归属目录（票 16：末段 + title 全路径）
+//   [data-testid="agent-resume-folder"]    归属目录（末段 + title 全路径）
 //   [data-testid="agent-resume"]           行内“继续”按钮
-//   [data-testid="chat-session-remote"]    会话行的“远程”来源标记（票 16 起
-//                                          列表是工作台分组组件，source=agent
-//                                          才渲染）
-// 端点契约（后端由后续票实现，见 endpoints.ts 注释）：列表/新建/可续开/
-// 子目录/续开在测试里全部 mock，跳转目标为对话工作台 /chat/{id}（票 08）。
+//   [data-testid="sessions-subtree-note"]  L3 覆盖范围说明文案（用户追问）
+//   [data-testid="sessions-local"]         L1“本机会话”分组区（hook 会话）
+//   [data-testid="sessions-local-title"]   本机会话区标题
+//   [data-testid="chat-session-item"]      分组列表行（组件契约，见
+//                                            ChatSessionList.spec.ts）
+//   [data-testid="chat-session-remote"]    会话行“远程”标记（source=agent）
+// 端点在测试里全部 mock；创建/续开跳转目标为对话工作台 /chat/{id}（票 08）。
+// 旧用例“没有在线代理时表单禁用并提示”随钻取化退役：L2/L3 弹层只能从在
+// 线代理的层级进入，无在线代理时 L1 卡片禁用（见 L1 用例），表单不可达。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import SessionsView from '@/views/SessionsView.vue'
@@ -63,7 +80,7 @@ const listResumableSessions = vi.mocked(endpoints.listResumableSessions)
 const listAgentDirs = vi.mocked(endpoints.listAgentDirs)
 const resumeAgentSession = vi.mocked(endpoints.resumeAgentSession)
 
-// vue-router：面板创建/续开后的跳转与行内 van-cell 的 to 都走 push。
+// vue-router：创建/续开后的跳转与会话行进详情都走 push。
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: {}, query: {} }),
   useRouter: () => ({ push: pushMock }),
@@ -106,6 +123,7 @@ function sessionRow(overrides: Partial<SessionSummary> = {}): SessionSummary {
     pending_requests: 0,
     last_event_at: new Date(Date.now() - 3 * 60_000).toISOString(),
     created_at: '2026-01-01T00:00:00Z',
+    source: 'agent',
     ...overrides,
   }
 }
@@ -121,10 +139,23 @@ function mountPage(): VueWrapper {
   return mountWithApp(SessionsView) as VueWrapper
 }
 
-function rowOf(wrapper: VueWrapper, marker: string): DOMWrapper<Element> {
-  const row = wrapper.findAll('[data-testid="agent-proxy-row"]').find((node) => node.text().includes(marker))
-  expect(row, `找不到代理 ${marker} 的行`).toBeDefined()
-  return row!
+function cardOf(wrapper: VueWrapper, marker: string): DOMWrapper<Element> {
+  const card = wrapper.findAll('[data-testid="agent-proxy-row"]').find((node) => node.text().includes(marker))
+  expect(card, `找不到代理 ${marker} 的卡片`).toBeDefined()
+  return card!
+}
+
+async function drillToL2(wrapper: VueWrapper, marker = '工作机'): Promise<void> {
+  await cardOf(wrapper, marker).trigger('click')
+  await flush()
+}
+
+async function drillToL3(wrapper: VueWrapper, marker = 'hermes'): Promise<void> {
+  await drillToL2(wrapper)
+  const row = wrapper.findAll('[data-testid="folder-row"]').find((node) => node.text().includes(marker))
+  expect(row, `找不到根目录 ${marker} 的行`).toBeDefined()
+  await row!.trigger('click')
+  await flush()
 }
 
 function resumableItemOf(wrapper: VueWrapper, marker: string): DOMWrapper<Element> {
@@ -139,12 +170,11 @@ function toastTexts(): string[] {
   return Array.from(document.querySelectorAll('.van-toast')).map((node) => node.textContent ?? '')
 }
 
-async function openForm(wrapper: VueWrapper): Promise<void> {
-  await wrapper.find('[data-testid="agent-new-session"]').trigger('click')
-}
-
 beforeEach(() => {
   setActivePinia(createPinia())
+  // WHY 不清 document.body：vant 的 toast 单例 teleport 到 body 且跨用例
+  // 复用同一实例，清掉 body 会让后续 toast 渲染进已脱离文档的旧节点；
+  // toastTexts() 按“出现过这条消息”断言，容忍残留节点。
   pushMock.mockReset()
   listClaudeSessions.mockReset()
   listAgentProxies.mockReset()
@@ -160,78 +190,165 @@ beforeEach(() => {
   resumeAgentSession.mockResolvedValue({ claude_session_id: 'cs-res' })
 })
 
-describe('代理面板（票 05）', () => {
-  it('代理行齐全：名称、在线/离线徽标、白名单目录、运行中会话数', async () => {
+describe('L1 代理卡片（票 17，spec 决策 26）', () => {
+  it('卡片齐全：名称、在线/离线徽标、运行中数、白名单根数、末段预览 + 溢出 +N', async () => {
     listAgentProxies.mockResolvedValue([
-      proxyRow(),
-      proxyRow({ agent_id: 'ag-2', name: '备用机', online: false, folders: [], running_sessions: 0 }),
+      proxyRow({ folders: ['/x/hermes', '/y/blog', '/z/notes', '/w/extra'] }),
+      proxyRow({ agent_id: 'ag-2', name: '备用机', online: false, folders: ['/q/one'], running_sessions: 0 }),
     ])
     const wrapper = mountPage()
     await flush()
 
     expect(wrapper.findAll('[data-testid="agent-proxy-row"]')).toHaveLength(2)
-    const online = rowOf(wrapper, '工作机')
+    const online = cardOf(wrapper, '工作机')
+    expect(online.find('[data-testid="proxy-card-name"]').text()).toBe('工作机')
     expect(online.find('[data-testid="agent-proxy-state"]').text()).toBe('在线')
-    const folders = online.find('[data-testid="agent-proxy-folders"]')
-    expect(folders.exists(), '在线代理行要有白名单目录').toBe(true)
-    expect(folders.text()).toContain('/x/hermes')
-    expect(folders.text()).toContain('/y/blog')
-    expect(online.find('[data-testid="agent-proxy-sessions"]').text()).toContain('2 个运行中')
+    expect(online.find('[data-testid="agent-proxy-sessions"]').text()).toContain('2 个工作中')
+    expect(online.find('[data-testid="proxy-card-folder-count"]').text()).toBe('4 个允许的文件夹')
+    const chips = online.findAll('[data-testid="agent-proxy-folders"] .proxy-card__folder')
+    expect(chips.map((chip) => chip.text()), '预览只留末段，最多 3 个').toEqual(['hermes', 'blog', 'notes'])
+    expect(chips[0]!.attributes('title')).toBe('/x/hermes')
+    expect(online.find('[data-testid="proxy-card-more"]').text()).toBe('+1')
 
-    const offline = rowOf(wrapper, '备用机')
+    const offline = cardOf(wrapper, '备用机')
     expect(offline.find('[data-testid="agent-proxy-state"]').text()).toBe('离线')
-    expect(offline.find('[data-testid="agent-proxy-folders"]').exists(), '没有白名单就不渲染目录列表').toBe(false)
+    expect(offline.attributes('disabled'), '离线卡禁用（cardOf 命中的就是卡片根元素）').toBeDefined()
   })
 
-  it('接口不可用或没有代理时整个面板隐藏（优雅降级）', async () => {
+  it('点在线卡进 L2（面包屑=代理名）；返回回 L1', async () => {
+    const wrapper = mountPage()
+    await flush()
+    await drillToL2(wrapper)
+
+    expect(wrapper.find('[data-testid="folder-row"]').exists(), '在线卡点击后进入 L2 根目录列表').toBe(true)
+    expect(wrapper.find('[data-testid="sessions-crumb"]').text()).toBe('工作机')
+    expect(wrapper.find('[data-testid="agent-proxy-row"]').exists(), 'L2 不再显示卡片列表').toBe(false)
+
+    await wrapper.find('[data-testid="sessions-back"]').trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="agent-proxy-row"]').exists(), '返回后回到 L1 卡片').toBe(true)
+    expect(wrapper.find('[data-testid="folder-row"]').exists()).toBe(false)
+  })
+
+  it('离线卡点击不进 L2', async () => {
+    listAgentProxies.mockResolvedValue([proxyRow({ online: false, folders: ['/x/hermes'] })])
+    const wrapper = mountPage()
+    await flush()
+    await cardOf(wrapper, '工作机').trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="folder-row"]').exists(), '离线卡不可钻取').toBe(false)
+  })
+
+  it('接口不可用或没有代理时整个钻取区隐藏（优雅降级），不弹错误', async () => {
     listAgentProxies.mockResolvedValue(null) // 404：旧服务端没有该端点
     let wrapper = mountPage()
     await flush()
-    expect(wrapper.find('[data-testid="agent-panel"]').exists(), '404 要隐藏面板').toBe(false)
+    expect(wrapper.find('[data-testid="agent-panel"]').exists(), '404 要隐藏钻取区').toBe(false)
 
     listAgentProxies.mockResolvedValue([]) // 没有任何代理 token
     wrapper = mountPage()
     await flush()
-    expect(wrapper.find('[data-testid="agent-panel"]').exists(), '空列表要隐藏面板').toBe(false)
+    expect(wrapper.find('[data-testid="agent-panel"]').exists(), '空列表要隐藏钻取区').toBe(false)
 
     listAgentProxies.mockRejectedValue(new ApiError(0, 'network_error', '网络不可用'))
     wrapper = mountPage()
     await flush(8)
-    expect(wrapper.find('[data-testid="agent-panel"]').exists(), '请求失败要隐藏面板且不弹错误').toBe(false)
-    expect(toastTexts(), '面板加载失败不弹错误（增强入口，不挡会话列表）').toEqual([])
+    expect(wrapper.find('[data-testid="agent-panel"]').exists(), '请求失败要隐藏钻取区且不弹错误').toBe(false)
+    expect(toastTexts(), '代理加载失败不弹错误（增强入口，不挡会话列表）').toEqual([])
   })
 
-  it('手动刷新重拉代理与可续开列表', async () => {
+  it('hook 会话留在 L1“本机会话”分组区，代理会话不混入', async () => {
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'hook-1', display_name: '本地任务', source: 'hook' }),
+      sessionRow({ id: 'agent-1', display_name: '远程任务', source: 'agent' }),
+    ])
+    const wrapper = mountPage()
+    await flush()
+
+    expect(wrapper.find('[data-testid="sessions-local"]').exists(), '本机会话区可见').toBe(true)
+    expect(wrapper.find('[data-testid="sessions-local-title"]').text()).toBe('本机对话')
+    const rows = wrapper.findAll('[data-testid="chat-session-item"]')
+    expect(rows.some((node) => node.text().includes('本地任务')), 'hook 会话在本机会话区').toBe(true)
+    expect(rows.some((node) => node.text().includes('远程任务')), '代理会话不混进 L1').toBe(false)
+  })
+
+  it('手动刷新重拉代理、会话列表，L3 下还重拉可续开', async () => {
     const wrapper = mountPage()
     await flush()
     expect(listAgentProxies).toHaveBeenCalledTimes(1)
-    expect(listResumableSessions).toHaveBeenCalledWith('ag-1', '/x/hermes')
+    expect(listClaudeSessions).toHaveBeenCalledTimes(1)
 
     await wrapper.find('[data-testid="agent-refresh"]').trigger('click')
     await flush()
     expect(listAgentProxies).toHaveBeenCalledTimes(2)
+    expect(listClaudeSessions).toHaveBeenCalledTimes(2)
+
+    await drillToL3(wrapper)
+    expect(listResumableSessions).toHaveBeenCalledWith('ag-1', '/x/hermes')
+    await wrapper.find('[data-testid="agent-refresh"]').trigger('click')
+    await flush()
     expect(listResumableSessions).toHaveBeenLastCalledWith('ag-1', '/x/hermes')
   })
 })
 
-describe('新建远程会话（票 05）', () => {
-  it('三步交互：选在线代理→选白名单目录→首条消息，创建后跳对话页签', async () => {
+describe('L2 白名单根目录（票 17，spec 决策 26）', () => {
+  it('每行=根目录末段（title 全路径）+ 子树会话数（客户端计数，hook 不计入）', async () => {
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'in-root', source: 'agent', cwd: '/x/hermes' }),
+      sessionRow({ id: 'in-sub', source: 'agent', cwd: '/x/hermes/sub/deep' }),
+      sessionRow({ id: 'other-root', source: 'agent', cwd: '/y/blog' }),
+      sessionRow({ id: 'hook-in-subtree', source: 'hook', cwd: '/x/hermes' }),
+      sessionRow({ id: 'elsewhere', source: 'agent', cwd: '/elsewhere' }),
+    ])
     const wrapper = mountPage()
     await flush()
-    await openForm(wrapper)
+    await drillToL2(wrapper)
 
-    // 第一步：代理下拉只列在线代理，默认选中第一个在线代理。
-    const agentSelect = wrapper.find('[data-testid="agent-form-agent"]')
-    expect(agentSelect.findAll('option').map((option) => option.element.value)).toEqual(['ag-1'])
-    // 默认目录落白名单第一个，可续开列表随默认选择拉取。
-    expect(listResumableSessions).toHaveBeenCalledWith('ag-1', '/x/hermes')
+    const rows = wrapper.findAll('[data-testid="folder-row"]')
+    expect(rows).toHaveLength(2)
+    const hermes = rows.find((node) => node.text().includes('hermes'))!
+    expect(hermes.find('[data-testid="folder-row-name"]').text()).toBe('hermes')
+    expect(hermes.find('[data-testid="folder-row-name"]').attributes('title')).toBe('/x/hermes')
+    expect(hermes.find('[data-testid="folder-row-count"]').text()).toContain('2', '子树内代理会话计数')
+    const blog = rows.find((node) => node.text().includes('blog'))!
+    expect(blog.find('[data-testid="folder-row-count"]').text()).toContain('1')
+  })
 
-    // 第二步：换目录 → 可续开列表按新目录重拉。
-    await wrapper.find('[data-testid="agent-form-folder"]').setValue('/y/blog')
+  it('点根目录行进 L3：面包屑=代理名 / 根末段', async () => {
+    const wrapper = mountPage()
     await flush()
-    expect(listResumableSessions).toHaveBeenLastCalledWith('ag-1', '/y/blog')
+    await drillToL3(wrapper, 'blog')
+    expect(wrapper.find('[data-testid="sessions-crumb"]').text()).toBe('工作机 / blog')
+    expect(wrapper.find('[data-testid="agent-resumable"]').exists(), 'L3 有可续开区块').toBe(true)
+    expect(listResumableSessions).toHaveBeenCalledWith('ag-1', '/y/blog')
+  })
 
-    // 第三步：首条消息必填，提交后带 {agent_id, folder, text}，跳对话页签。
+  it('没有白名单根目录：L2 空态文案', async () => {
+    listAgentProxies.mockResolvedValue([proxyRow({ folders: [] })])
+    const wrapper = mountPage()
+    await flush()
+    await drillToL2(wrapper)
+    expect(wrapper.find('[data-testid="folder-row"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('还没有允许的文件夹')
+  })
+})
+
+describe('新建远程会话（票 05 迁移；预填代理与根，票 17）', () => {
+  it('L2 行内入口预填代理与根：弹层表单可直接创建，跳对话页签', async () => {
+    const wrapper = mountPage()
+    await flush()
+    await drillToL2(wrapper)
+
+    await wrapper.findAll('[data-testid="folder-row"]')[0]!.find('[data-testid="agent-new-session"]').trigger('click')
+    await flush()
+
+    const agentSelect = wrapper.find<HTMLSelectElement>('[data-testid="agent-form-agent"]')
+    expect(agentSelect.element.value, '代理预填为当前钻取代理').toBe('ag-1')
+    expect(agentSelect.findAll('option').map((option) => option.element.value), '下拉仍只列在线代理').toEqual(['ag-1'])
+    expect(wrapper.find<HTMLSelectElement>('[data-testid="agent-form-folder"]').element.value, '根目录预填为所在行').toBe(
+      '/x/hermes',
+    )
+
     const submit = wrapper.find('[data-testid="agent-form-submit"]')
     expect(submit.attributes('disabled'), '首条消息为空不能提交').toBeDefined()
     await wrapper.find('[data-testid="agent-form-text"]').setValue('把登录页修好')
@@ -240,29 +357,41 @@ describe('新建远程会话（票 05）', () => {
     await flush()
 
     expect(createAgentSession).toHaveBeenCalledTimes(1)
-    expect(createAgentSession).toHaveBeenCalledWith({ agent_id: 'ag-1', folder: '/y/blog', text: '把登录页修好' })
+    expect(createAgentSession).toHaveBeenCalledWith({ agent_id: 'ag-1', folder: '/x/hermes', text: '把登录页修好' })
     expect(pushMock).toHaveBeenCalledWith('/chat/cs-new')
   })
 
-  it('没有在线代理时表单禁用并提示，不发出创建请求', async () => {
-    listAgentProxies.mockResolvedValue([proxyRow({ online: false })])
+  it('弹层表单仍可改代理与目录（预填只是初始值），取消收起', async () => {
+    listAgentProxies.mockResolvedValue([proxyRow(), proxyRow({ agent_id: 'ag-2', name: '备机', online: true, folders: ['/y/blog'] })])
     const wrapper = mountPage()
     await flush()
-    await openForm(wrapper)
+    await drillToL2(wrapper)
+    await wrapper.findAll('[data-testid="folder-row"]')[0]!.find('[data-testid="agent-new-session"]').trigger('click')
+    await flush()
 
-    expect(wrapper.find('[data-testid="agent-form-agent"]').findAll('option')).toHaveLength(0)
-    expect(wrapper.text()).toContain('没有在线代理')
-    const submit = wrapper.find('[data-testid="agent-form-submit"]')
-    await wrapper.find('[data-testid="agent-form-text"]').setValue('随时待发')
-    expect(submit.attributes('disabled'), '没有在线代理不能提交').toBeDefined()
-    expect(createAgentSession).not.toHaveBeenCalled()
+    await wrapper.find('[data-testid="agent-form-folder"]').setValue('/y/blog')
+    await wrapper.find('[data-testid="agent-form-text"]').setValue('换目录创建')
+    await wrapper.find('[data-testid="agent-form-submit"]').trigger('click')
+    await flush()
+    expect(createAgentSession).toHaveBeenCalledWith({ agent_id: 'ag-1', folder: '/y/blog', text: '换目录创建' })
+    expect(pushMock).toHaveBeenCalledWith('/chat/cs-new')
+
+    // 取消：弹层收起，表单从 DOM 卸载。
+    await wrapper.findAll('[data-testid="folder-row"]')[1]!.find('[data-testid="agent-new-session"]').trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="agent-form-text"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="agent-form-cancel"]').trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="agent-form-text"]').exists(), '取消后表单收起').toBe(false)
   })
 
   it('创建失败（409 代理离线等）toast 显示服务端消息，不跳转', async () => {
     createAgentSession.mockRejectedValue(new ApiError(409, 'agent_offline', '代理离线，等代理上线再试'))
     const wrapper = mountPage()
     await flush()
-    await openForm(wrapper)
+    await drillToL2(wrapper)
+    await wrapper.findAll('[data-testid="folder-row"]')[0]!.find('[data-testid="agent-new-session"]').trigger('click')
+    await flush()
     await wrapper.find('[data-testid="agent-form-text"]').setValue('把登录页修好')
     await wrapper.find('[data-testid="agent-form-submit"]').trigger('click')
     await flush(8)
@@ -272,7 +401,11 @@ describe('新建远程会话（票 05）', () => {
   })
 })
 
-describe('子目录选择（票 12，白名单子树）', () => {
+describe('子目录选择（票 12 迁移，白名单子树）', () => {
+  function openForm(wrapper: VueWrapper): Promise<void> {
+    return wrapper.findAll('[data-testid="folder-row"]')[0]!.find('[data-testid="agent-new-session"]').trigger('click')
+  }
+
   it('选根后出现子目录下拉：首项“（根目录本身）”，其余是代理回报的直属子目录', async () => {
     listAgentDirs.mockResolvedValue([
       { name: 'subproj', path: '/x/hermes/subproj' },
@@ -280,6 +413,7 @@ describe('子目录选择（票 12，白名单子树）', () => {
     ] satisfies AgentDir[])
     const wrapper = mountPage()
     await flush()
+    await drillToL2(wrapper)
     await openForm(wrapper)
     await flush()
 
@@ -294,17 +428,15 @@ describe('子目录选择（票 12，白名单子树）', () => {
     expect(subdir.text()).toContain('subproj')
   })
 
-  it('选子目录后可续开与创建都按子目录完整路径（白名单根放行其子树）', async () => {
+  it('选子目录后创建按子目录完整路径（白名单根放行其子树）', async () => {
     listAgentDirs.mockResolvedValue([{ name: 'subproj', path: '/x/hermes/subproj' }])
     const wrapper = mountPage()
     await flush()
+    await drillToL2(wrapper)
     await openForm(wrapper)
     await flush()
 
     await wrapper.find('[data-testid="agent-form-subdir"]').setValue('/x/hermes/subproj')
-    await flush()
-    expect(listResumableSessions).toHaveBeenLastCalledWith('ag-1', '/x/hermes/subproj')
-
     await wrapper.find('[data-testid="agent-form-text"]').setValue('在子目录里跑一轮')
     await wrapper.find('[data-testid="agent-form-submit"]').trigger('click')
     await flush()
@@ -323,6 +455,7 @@ describe('子目录选择（票 12，白名单子树）', () => {
     })
     const wrapper = mountPage()
     await flush()
+    await drillToL2(wrapper)
     await openForm(wrapper)
     await flush()
     await wrapper.find('[data-testid="agent-form-subdir"]').setValue('/x/hermes/subproj')
@@ -350,11 +483,15 @@ describe('子目录选择（票 12，白名单子树）', () => {
     listAgentDirs.mockRejectedValue(new ApiError(504, 'agent_offline', '代理未响应'))
     const wrapper = mountPage()
     await flush()
+    await drillToL2(wrapper)
     await openForm(wrapper)
     await flush(8)
 
     const subdir = wrapper.find('[data-testid="agent-form-subdir"]')
     expect(subdir.findAll('option'), '失败降级为只有根目录本身').toHaveLength(1)
+    // toast 先断言（列举失败的那一刻就在）：vant toast 约 2 秒自动消失，
+    // 后面创建流程的多次 flush 可能跨过它的寿命。
+    expect(toastTexts().some((text) => text.includes('代理未响应')), '列举失败要可见').toBe(true)
     await wrapper.find('[data-testid="agent-form-text"]').setValue('根目录照常创建')
     await wrapper.find('[data-testid="agent-form-submit"]').trigger('click')
     await flush(8)
@@ -363,60 +500,58 @@ describe('子目录选择（票 12，白名单子树）', () => {
       folder: '/x/hermes',
       text: '根目录照常创建',
     })
-    expect(toastTexts().some((text) => text.includes('代理未响应')), '列举失败要可见').toBe(true)
   })
 })
 
-describe('可续开列表（票 05，ADR-0014；行可读性票 16）', () => {
-  it('标题是首条消息摘要（去 UUID 化），副行“短标识 · 相对时间”', async () => {
+describe('L3 会话列表（票 17，spec 决策 26）', () => {
+  it('上半=该根子树的可续开列表（按代理+根拉取）；空态文案', async () => {
+    const wrapper = mountPage()
+    await flush()
+    await drillToL3(wrapper)
+    expect(listResumableSessions).toHaveBeenCalledWith('ag-1', '/x/hermes')
+
+    const empty = wrapper.find('[data-testid="agent-resumable-empty"]')
+    expect(empty.exists(), '可续开为空要有空态').toBe(true)
+    expect(empty.text()).toBe('没有可以接着聊的对话')
+  })
+
+  it('可续开行：摘要标题 + 代理名徽标 + 短标识/相对时间 + 分叉标记 + 归属末段', async () => {
     listResumableSessions.mockResolvedValue([
-      resumableRow({ summary: '改到一半的迁移脚本' }),
+      resumableRow({ summary: '改到一半的迁移脚本', interactive: true, folder: '/x/hermes/subtree/deep' }),
       resumableRow({ session_id: '99aabbcc-1122-4334-8556-a7b8c9d0e1f2', summary: '', display_name: '', created_at: '' }),
     ])
     const wrapper = mountPage()
     await flush()
+    await drillToL3(wrapper)
 
-    const block = wrapper.find('[data-testid="agent-resumable"]')
-    expect(block.exists(), '面板内要有可续开区块').toBe(true)
     expect(wrapper.findAll('[data-testid="agent-resumable-item"]')).toHaveLength(2)
-
     const first = resumableItemOf(wrapper, '改到一半的迁移脚本')
     expect(first.find('[data-testid="agent-resume-title"]').text()).toBe('改到一半的迁移脚本')
-    // 副行与分组列表行同语言：短标识（8 hex）· 相对时间。
+    expect(first.find('[data-testid="agent-resume-agent"]').text(), '行内标注所属代理名').toBe('工作机')
     expect(first.find('[data-testid="agent-resume-key"]').text()).toBe('a1b2c3d4')
     expect(first.find('[data-testid="agent-resume-time"]').text()).toContain('分钟前')
+    expect(first.find('[data-testid="agent-resume-fork"]').text()).toContain('另开新对话')
+    expect(first.find('[data-testid="agent-resume-folder"]').text()).toBe('deep')
+    expect(first.find('[data-testid="agent-resume-folder"]').attributes('title')).toBe('/x/hermes/subtree/deep')
 
-    // 摘要与索引名都缺：标题回退短标识，UUID 不再作为标题；缺时间不给。
     const bare = resumableItemOf(wrapper, '99aabbcc')
-    expect(bare.find('[data-testid="agent-resume-title"]').text()).toBe('99aabbcc')
+    expect(bare.find('[data-testid="agent-resume-title"]').text(), '摘要缺失兜底标题，UUID 不再上标题').toBe(
+      '未命名对话 · 99aabbcc',
+    )
     expect(bare.find('[data-testid="agent-resume-time"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="agent-resume"]')).toHaveLength(2)
   })
 
-  it('分叉标记（仅本地交互会话）挂在标题行', async () => {
+  it('乱码摘要与缺失一样兜底“未命名会话”，乱码不再上标题', async () => {
     listResumableSessions.mockResolvedValue([
-      resumableRow({ interactive: true, summary: '改到一半的迁移脚本' }),
-      resumableRow({ interactive: false, summary: '代理跑过的任务' }),
+      resumableRow({ session_id: '11dc2334-0000-4000-8000-000000000000', summary: '�������ȴ�����', display_name: '' }),
     ])
     const wrapper = mountPage()
     await flush()
-
-    expect(resumableItemOf(wrapper, '改到一半的迁移脚本').find('[data-testid="agent-resume-fork"]').text(), '交互会话要带分叉标记').toContain('将分叉')
-    expect(resumableItemOf(wrapper, '代理跑过的任务').find('[data-testid="agent-resume-fork"]').exists(), '代理会话原地续开，没有分叉标记').toBe(false)
-  })
-
-  it('归属目录只留末段，title 提示完整路径；缺目录不渲染（票 13/16）', async () => {
-    listResumableSessions.mockResolvedValue([
-      resumableRow({ summary: '深层会话', folder: '/x/hermes/subtree/deep' }),
-      resumableRow({ session_id: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', summary: '旧会话', folder: '' }),
-    ])
-    const wrapper = mountPage()
-    await flush()
-
-    const deep = resumableItemOf(wrapper, '深层会话')
-    expect(deep.find('[data-testid="agent-resume-folder"]').text()).toBe('deep')
-    expect(deep.find('[data-testid="agent-resume-folder"]').attributes('title')).toBe('/x/hermes/subtree/deep')
-    expect(resumableItemOf(wrapper, '旧会话').find('[data-testid="agent-resume-folder"]').exists()).toBe(false)
+    await drillToL3(wrapper)
+    const item = resumableItemOf(wrapper, '11dc2334')
+    expect(item.find('[data-testid="agent-resume-title"]').text()).toBe('未命名对话 · 11dc2334')
+    expect(item.text()).not.toContain('�')
   })
 
   it('继续按钮按 interactive 传 fork，跳返回会话的对话页签', async () => {
@@ -426,6 +561,7 @@ describe('可续开列表（票 05，ADR-0014；行可读性票 16）', () => {
     ])
     const wrapper = mountPage()
     await flush()
+    await drillToL3(wrapper)
 
     const buttons = wrapper.findAll('[data-testid="agent-resume"]')
     await buttons[0]!.trigger('click')
@@ -438,32 +574,66 @@ describe('可续开列表（票 05，ADR-0014；行可读性票 16）', () => {
     expect(resumeAgentSession).toHaveBeenLastCalledWith('ag-1', '99aabbcc-1122-4334-8556-a7b8c9d0e1f2', false)
   })
 
-  it('没有可续开的会话时显示空态文案', async () => {
-    listResumableSessions.mockResolvedValue([])
-    const wrapper = mountPage()
-    await flush()
-    const empty = wrapper.find('[data-testid="agent-resumable-empty"]')
-    expect(empty.exists(), '可续开为空要有空态').toBe(true)
-    expect(empty.text()).toBe('没有可续开的会话')
-  })
-})
-
-describe('会话行远程标记（票 05）', () => {
-  it('source=agent 的行带“远程”chip，hook 行没有', async () => {
+  it('下半=该子树的活跃代理会话（分组照旧）：子树外与 hook 会话不出现，远程 chip 随迁', async () => {
     listClaudeSessions.mockResolvedValue([
-      sessionRow({ id: 'sess-a', display_name: '远程任务', source: 'agent' }),
-      sessionRow({ id: 'sess-b', display_name: '本地任务' }),
+      sessionRow({ id: 'in-subtree', display_name: '远程任务', source: 'agent', cwd: '/x/hermes' }),
+      sessionRow({ id: 'outside', display_name: '别处任务', source: 'agent', cwd: '/elsewhere' }),
+      sessionRow({ id: 'local', display_name: '本地任务', source: 'hook', cwd: '/x/hermes' }),
     ])
     const wrapper = mountPage()
     await flush()
+    await drillToL3(wrapper)
 
-    // 票 16 起列表是工作台分组组件，行的远程 chip 挂 chat-session-remote。
     const rows = wrapper.findAll('[data-testid="chat-session-item"]')
-    const remote = rows.find((node) => node.text().includes('远程任务'))
-    expect(remote, '要有远程任务的行').toBeDefined()
-    expect(remote!.find('[data-testid="chat-session-remote"]').text()).toBe('远程')
-    const local = rows.find((node) => node.text().includes('本地任务'))
-    expect(local, '要有本地任务的行').toBeDefined()
-    expect(local!.find('[data-testid="chat-session-remote"]').exists(), '缺省 source=hook 不渲染远程标记').toBe(false)
+    expect(rows.some((node) => node.text().includes('远程任务')), '子树内代理会话在 L3').toBe(true)
+    expect(rows.some((node) => node.text().includes('别处任务')), '子树外会话不出现').toBe(false)
+    expect(rows.some((node) => node.text().includes('本地任务')), 'hook 会话不混进代理层级').toBe(false)
+    const row = rows.find((node) => node.text().includes('远程任务'))!
+    expect(row.find('[data-testid="chat-session-remote"]').text(), '远程来源标记随迁').toBe('远程')
+  })
+
+  it('L3 说明文案：覆盖范围与边界提示可见（白话，不含术语）', async () => {
+    const wrapper = mountPage()
+    await flush()
+    await drillToL3(wrapper)
+    const note = wrapper.find('[data-testid="sessions-subtree-note"]').text()
+    expect(note).toContain('文件夹')
+    expect(note).toContain('助手')
+    // 白话对照（票 18 方向）：说明里不出现“白名单/session”这类术语。
+    expect(note).not.toContain('白名单')
+    expect(note).not.toContain('session')
+  })
+
+  it('L3 头部新建入口预填代理与根', async () => {
+    const wrapper = mountPage()
+    await flush()
+    await drillToL3(wrapper, 'blog')
+    await wrapper.find('[data-testid="agent-new-session"]').trigger('click')
+    await flush()
+    expect(wrapper.find<HTMLSelectElement>('[data-testid="agent-form-agent"]').element.value).toBe('ag-1')
+    expect(wrapper.find<HTMLSelectElement>('[data-testid="agent-form-folder"]').element.value).toBe('/y/blog')
+  })
+
+  it('L3 返回回 L2（代理与根列表保留），再返回回 L1', async () => {
+    const wrapper = mountPage()
+    await flush()
+    await drillToL3(wrapper)
+    await wrapper.find('[data-testid="sessions-back"]').trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="folder-row"]').exists(), '返回到 L2 根目录列表').toBe(true)
+    expect(wrapper.find('[data-testid="agent-resumable"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="sessions-back"]').trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="agent-proxy-row"]').exists(), '再返回到 L1 卡片').toBe(true)
+  })
+
+  it('会话行进会话详情（既有导航语义随迁）：push /sessions/{id}', async () => {
+    listClaudeSessions.mockResolvedValue([sessionRow({ id: 'sess-a', source: 'agent', cwd: '/x/hermes' })])
+    const wrapper = mountPage()
+    await flush()
+    await drillToL3(wrapper)
+    const row = wrapper.findAll('[data-testid="chat-session-item"]')[0]!
+    await row.trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/sessions/sess-a')
   })
 })

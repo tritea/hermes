@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // 新建远程会话的内联表单（remote-agent 票 05，spec 3.11）：选在线代理→
 // 选白名单根目录→（票 12）可选子目录→首条消息。纯展示组件：选项与可用
-// 性由 AgentPanel 计算（子目录列表按选中根拉取 /agent/dirs，可续开联动
-// 也在那边），这里只渲染与回传选择。
+// 性由调用方计算（票 17 起是 /sessions 页的底部弹层：代理与根按所在层级
+// 预填，子目录列表按选中根拉取 /agent/dirs），这里只渲染与回传选择。
 // 不用 <form> 提交语义：jsdom 不派发按钮触发的 submit 事件（测试点不
 // 到），textarea 里回车本就是换行，直接走按钮 click。
 import { useI18n } from 'vue-i18n'
