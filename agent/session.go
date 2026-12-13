@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -63,12 +65,22 @@ type managedSession struct {
 	claudeSID string
 	state     sessionState
 	proc      *claudeProcess
+	// cwd 是会话的工作目录（spawn 帧带来，票 20 的 transcript 定位用）。
+	cwd string
 	// awaitingFirstInput 标记“spawn 后还没有任何消息写给 claude”（票 15
 	// 实测）：CLI 在首条 stdin 行之前不输出（research 第 1 节），无首条消
 	// 息的 resume/fork 的 spawning 窗口不会自然结束——第一条 message.send
 	// 就是第一轮的输入，必须直写而不是排队（队列只在 result 边界放行，
 	// 等不到 result）。带首条消息的 start/auto-resume 恒为 false。
 	awaitingFirstInput bool
+	// importHistory 是 resume 帧的回填标记（票 20）：服务器判定目标行还没
+	// 有任何消息时置位，代理据此回填本机 transcript 历史。
+	importHistory bool
+	// suppressReplay 是回填窗口（票 20）：回填上传后置位；与回填重复的
+	// replay 用户回显丢弃、首个真实活动事件解除（见 replaySuppressed）。
+	suppressReplay bool
+	// suppressedUserTexts 是回填里的 user 文本集合（窗口内的重复判定键）。
+	suppressedUserTexts map[string]bool
 	// queue 是 spawning 窗口内排队的 message.send：首条 result 之后放行
 	// （spec 3 决策 5：队列只在“等待首条 result”的窗口内使用）。
 	queue []string
@@ -254,9 +266,11 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 		claudeSID: frame.ClaudeSessionID,
 		state:     stateSpawning,
 		proc:      proc,
+		cwd:       frame.Cwd,
 		// 无首条消息的 resume/fork（服务端 session.resume 不带 Text）：
 		// claude 在等第一行 stdin（票 15 实测回归，见 handleMessageSend）。
 		awaitingFirstInput: firstMessage == "",
+		importHistory:      frame.ImportHistory,
 	}
 	m.mu.Lock()
 	m.sessions[frame.SessionRowID] = sess
@@ -388,6 +402,10 @@ func (m *SessionManager) releaseSlot(rowID string) {
 // runSession 是一个会话的生命周期循环：消费子进程事件、按轮合帧上传、
 // 推进状态机，直到进程退出。
 func (m *SessionManager) runSession(sess *managedSession, firstMessage string) {
+	// 票 20：回填先于一切事件上传（见 backfillHistory 的 WHY 注释）。
+	if sess.importHistory {
+		m.backfillHistory(sess)
+	}
 	if firstMessage != "" {
 		if err := sess.proc.SendUserMessage(firstMessage); err != nil {
 			m.cfg.Log.Warn("failed to send first message", "row_id", sess.rowID, "err", err)
@@ -439,6 +457,10 @@ func (m *SessionManager) sendDeltas(rowID string, pending map[string]*pendingDel
 
 // handleEvent 处理一条子进程事件：归一化上传、会话键追踪、状态推进。
 func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
+	// 票 20：回填窗口内的重复 replay 丢弃（见 replaySuppressed）。
+	if m.replaySuppressed(sess, ev) {
+		return
+	}
 	if ev.Type == eventPermissionRequest && ev.Permission != nil {
 		// 权限请求（票 03）：转发服务器并在自己的协程里等决策——不堵住
 		// 会话循环（session.stop 等指令照常处理；claude 在等回执期间本就
@@ -533,6 +555,103 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 			})
 		}
 	}
+}
+
+// backfillHistory 读取本机 transcript 并回填历史（票 20，spec 决策 32）：
+// resume 带 import_history 时（服务器判定目标行还没有任何 agent 消息），
+// 把 transcript 里的 user/assistant 历史按原顺序、原 timestamp 折算上传
+// （messages.append 正常路径），网页随即能看到接管前的完整对话。
+//
+// WHY 在会话循环起跑时读“spawn 帧里的会话键”对应的 transcript，而不是等
+// init 后读当前键：原地接管（fork=false）的会话键不变，两者同文件；分叉
+// （fork）的源 transcript 与分叉出的新 transcript 内容相同（claude 复制
+// 历史），而新键与新文件要到 init 才出现——spawn 时就读，接管后不发消息
+// 也有历史可看（无首条消息的 resume 在首条 stdin 行之前没有任何输出，票
+// 15 实测，init 等不到）。幂等由服务器保证（行有消息后不再置
+// import_history），重复 resume 不会重复回填。
+//
+// transcript 读不到（文件被清/路径漂移）只记日志跳过：回填是增强，不该
+// 拖垮续开本身；解析出错保留已解析部分（parseTranscriptMessages 契约）。
+func (m *SessionManager) backfillHistory(sess *managedSession) {
+	path := filepath.Join(m.projectsRoot, encodeProjectDir(sess.cwd), sess.claudeSID+".jsonl")
+	file, err := os.Open(path)
+	if err != nil {
+		m.cfg.Log.Warn("history backfill skipped: transcript unreadable",
+			"row_id", sess.rowID, "path", path, "err", err)
+		return
+	}
+	var fallback time.Time
+	if info, statErr := file.Stat(); statErr == nil {
+		fallback = info.ModTime().UTC()
+	}
+	msgs, parseErr := parseTranscriptMessages(file, fallback)
+	_ = file.Close()
+	if parseErr != nil {
+		m.cfg.Log.Warn("history backfill truncated", "row_id", sess.rowID, "path", path, "err", parseErr)
+	}
+	if len(msgs) == 0 {
+		return
+	}
+	// 组批上传：时间戳用 transcript 原值（messages.append 已支持代理归一化
+	// 时间，票 20）；同时记录回填里的 user 文本集合，作为回填窗口内 replay
+	// 重复的判定键（见 replaySuppressed）。
+	m.mu.Lock()
+	batch := make([]agentserver.IncomingMessage, 0, len(msgs))
+	texts := make(map[string]bool, len(msgs))
+	for _, msg := range msgs {
+		m.msgSeqCounter++
+		batch = append(batch, agentserver.IncomingMessage{
+			Role:        msg.Role,
+			ContentType: "text",
+			Text:        msg.Text,
+			Seq:         m.msgSeqCounter,
+			CreatedAt:   uploadTime(msg.CreatedAt),
+		})
+		if msg.Role == "user" {
+			texts[msg.Text] = true
+		}
+	}
+	sess.suppressedUserTexts = texts
+	sess.suppressReplay = true
+	m.mu.Unlock()
+	m.sendAppend(sess.rowID, batch)
+}
+
+// replaySuppressed 报告回填窗口内是否丢弃这条事件（票 20）：与回填内容
+// 重复的 replay 用户回显丢弃——claude --replay-user-messages 的回显带
+// isReplay:true，若 CLI 在续开时回放历史用户消息（不同版本行为可能不同），
+// 回填已覆盖同样的内容，重复上传会在网页出现两份。2.1.91 实测（本地
+// --resume 抓 stdout）：resume 只回显 stdin 新消息、不回放历史——所以
+// 这条防重复是防御性兼容，正常路径它什么都不丢。与回填不重复的 replay
+// 是新一轮的真实回显（web 发出的消息），放行并解除窗口；assistant/result
+// 等真实活动事件同样解除；system（init 等）与流式增量是过程事件，不解除
+// 窗口（init 先于一切真实内容，解除太早会让窗口失效）。
+func (m *SessionManager) replaySuppressed(sess *managedSession, ev claudeEvent) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !sess.suppressReplay {
+		return false
+	}
+	if ev.Type == "user" && ev.IsReplay {
+		msgs := userMessages(ev)
+		dup := len(msgs) > 0
+		for _, msg := range msgs {
+			if !sess.suppressedUserTexts[msg.Text] {
+				dup = false
+			}
+		}
+		if dup {
+			return true // 与回填重复：丢弃（回填已覆盖同样内容）
+		}
+		sess.suppressReplay = false // 真实新消息的回显：放行并解除窗口
+		return false
+	}
+	switch ev.Type {
+	case "system", eventStreamDelta:
+		return false // 过程事件不解除窗口
+	}
+	sess.suppressReplay = false // 首个真实活动事件：解除窗口
+	return false
 }
 
 // relayPermission 转发一次 can_use_tool（票 03）：上传 permission.request，

@@ -92,6 +92,29 @@ func (s *Store) AppendMessages(ctx context.Context, userID, claudeSessionID stri
 	return out, nil
 }
 
+// HasMessages 报告属主会话是否已有任何 agent 消息（票 20）：resume 下发
+// 路径的 import_history 判定——只在目标行还是“零消息”时让代理回填本机
+// transcript 历史，行上有了消息就不再置位（agent 重启重复 resume 不产生
+// 重复回填）。属主条件与 AppendMessages 一致（ADR-0006）。
+func (s *Store) HasMessages(ctx context.Context, userID, claudeSessionID string) (bool, error) {
+	var exists int64
+	if err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("id = ? AND user_id = ?", claudeSessionID, userID).
+		Count(&exists).Error; err != nil {
+		return false, fmt.Errorf("failed to check agent session owner: %w", err)
+	}
+	if exists == 0 {
+		return false, fmt.Errorf("agent session %s 不存在或不属于该用户: %w", claudeSessionID, model.ErrNotFound)
+	}
+	var count int64
+	if err := dbtx.From(ctx, s.db).Model(&model.AgentMessage{}).
+		Where("claude_session_id = ?", claudeSessionID).
+		Limit(1).Count(&count).Error; err != nil {
+		return false, fmt.Errorf("failed to count agent messages: %w", err)
+	}
+	return count > 0, nil
+}
+
 // LatestAssistantText 取属主会话最后一条 assistant 消息的明文（票 06：
 // 一轮结束提醒的正文来源）。属主条件与 AppendMessages/ListMessagesBySession
 // 相同：先校验 claude_sessions 归属，不存在或非属主按 model.ErrNotFound。

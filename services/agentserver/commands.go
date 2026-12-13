@@ -134,14 +134,18 @@ func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, target
 			return fmt.Errorf("failed to load fork source session: %w", err)
 		}
 	}
-	return s.sendResumeFrame(target, source.SessionKey, source.CWD, fork)
+	return s.sendResumeFrame(ctx, userID, target, source.SessionKey, source.CWD, fork)
 }
 
 // sendResumeFrame 校验目标代理在线与源目录白名单后转发 session.resume：
 // sourceKey/sourceCWD 是源 claude 会话键与源目录（跨目录 resume 失败：必须
 // 沿用源目录）。有行路径（ResumeSession）与无行路径（票 19 的
 // forkWithoutRecord）共用这一条出帧路径——对代理来说两条分支完全同形。
-func (s *Service) sendResumeFrame(target *model.ClaudeSession, sourceKey, sourceCWD string, fork bool) error {
+// 票 20：目标行当前没有任何 agent 消息时帧带 import_history——历史在代理
+// 本机的 transcript 里，代理据此回填；行上已有消息（回填过或聊过）不再
+// 置位，重复 resume 不产生重复回填。查询失败降级为不带标记（续开本身不
+// 该被一个可降级的增强挡住），只记日志排障。
+func (s *Service) sendResumeFrame(ctx context.Context, userID string, target *model.ClaudeSession, sourceKey, sourceCWD string, fork bool) error {
 	if !s.registry.Online(target.APITokenID) {
 		return offlineErr()
 	}
@@ -152,12 +156,23 @@ func (s *Service) sendResumeFrame(target *model.ClaudeSession, sourceKey, source
 	if !UnderWhitelist(sourceCWD, got.Folders) {
 		return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
 	}
+	importHistory := false
+	if s.store != nil {
+		has, err := s.store.HasMessages(ctx, userID, target.ID)
+		if err != nil {
+			s.log.Warn("failed to check agent messages for resume import_history",
+				"row_id", target.ID, "err", err)
+		} else {
+			importHistory = !has
+		}
+	}
 	if !s.registry.Send(target.APITokenID, Frame{
 		Type:            FrameSessionResume,
 		ClaudeSessionID: sourceKey,
 		SessionRowID:    target.ID,
 		Cwd:             sourceCWD,
 		Fork:            fork,
+		ImportHistory:   importHistory,
 	}) {
 		// 与 StartSession 同一兜底：入队失败按 409，调用方标记目标行 ended。
 		return offlineErr()

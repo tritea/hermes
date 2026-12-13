@@ -119,12 +119,17 @@ type Frame struct {
 	// 一律挂行（messages.append 的 claude_session_id 就是行 ID，票 01 契约），
 	// 服务器→代理的指令同时带行 ID 与 claude 会话键，代理按键定位本地进程、
 	// 按行回挂上传。
-	SessionRowID string   `json:"session_row_id,omitempty"`
-	State        string   `json:"state,omitempty"`   // session.state 的状态（封闭词汇）
-	Cwd          string   `json:"cwd,omitempty"`     // session.start 的工作目录（白名单校验后）
-	Text         string   `json:"text,omitempty"`    // session.start 首条消息 / message.send 文本
-	Fork         bool     `json:"fork,omitempty"`    // session.resume 的分叉标记（ADR-0014）
-	Folders      []string `json:"folders,omitempty"` // whitelist.announce 的白名单目录
+	SessionRowID string `json:"session_row_id,omitempty"`
+	State        string `json:"state,omitempty"` // session.state 的状态（封闭词汇）
+	Cwd          string `json:"cwd,omitempty"`   // session.start 的工作目录（白名单校验后）
+	Text         string `json:"text,omitempty"`  // session.start 首条消息 / message.send 文本
+	Fork         bool   `json:"fork,omitempty"`  // session.resume 的分叉标记（ADR-0014）
+	// ImportHistory 是 resume 帧的历史回填标记（票 20，spec 决策 32）：目标
+	// 行当前没有任何 agent 消息时置 true，代理据此读取本机 transcript 把
+	// user/assistant 历史回填上传；行上已有消息不带（幂等：重复 resume 不
+	// 重复回填）。
+	ImportHistory bool     `json:"import_history,omitempty"`
+	Folders       []string `json:"folders,omitempty"` // whitelist.announce 的白名单目录
 	// ClaudeVersion 是 whitelist.announce 附带的 claude 版本（排障可见）。
 	ClaudeVersion string `json:"claude_version,omitempty"`
 	// 以下为票 03 的权限转发字段。ToolUseID 是 can_use_tool 的
@@ -211,6 +216,10 @@ type AgentTokenVerifier interface {
 // MessageStore 是代理消息的仓储能力，由 repository/agentmessage 实现。
 type MessageStore interface {
 	AppendMessages(ctx context.Context, userID, claudeSessionID string, msgs []model.AgentMessage) ([]model.AgentMessage, error)
+	// HasMessages 报告属主会话是否已有任何 agent 消息（票 20）：resume 下发
+	// 路径用它判定 import_history——只在目标行还是“零消息”时触发历史回填，
+	// agent 重启重复 resume 同一行不再重复回填。
+	HasMessages(ctx context.Context, userID, claudeSessionID string) (bool, error)
 }
 
 // FeedAppender 是用户事件流的写入能力，由 services/userfeed.Service 实现。

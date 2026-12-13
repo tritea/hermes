@@ -35,6 +35,7 @@ type agentFrame struct {
 	Cwd           string   `json:"cwd,omitempty"`
 	Text          string   `json:"text,omitempty"`
 	Fork          bool     `json:"fork,omitempty"`
+	ImportHistory bool     `json:"import_history,omitempty"`
 	Folders       []string `json:"folders,omitempty"`
 	ClaudeVersion string   `json:"claude_version,omitempty"`
 	Error         string   `json:"error,omitempty"`

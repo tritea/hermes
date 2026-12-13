@@ -358,7 +358,7 @@ func (s *Service) createResumeRow(ctx context.Context, userID, tokenID, sourceKe
 	if err := s.sessionAdmin.CreateClaudeSession(ctx, target); err != nil {
 		return "", fmt.Errorf("failed to create resume target session: %w", err)
 	}
-	if err := s.sendResumeFrame(target, sourceKey, cwd, fork); err != nil {
+	if err := s.sendResumeFrame(ctx, userID, target, sourceKey, cwd, fork); err != nil {
 		s.endOrphanSession(ctx, userID, target.ID)
 		return "", err
 	}

@@ -46,6 +46,11 @@ type config struct {
 	// streamStep 是相邻 text_delta 段的间隔（FAKE_CLAUDE_STREAM_STEP_MS）：
 	// 非零时按它Sleep，让增量跨越代理的合帧窗口（定时冲刷路径的驱动器）。
 	streamStep time.Duration
+	// replayHist 是 init 之后额外回显的历史用户消息（FAKE_CLAUDE_REPLAY_HIST，
+	// 逗号分隔，票 20）：模拟“续开时回放历史用户消息”的 CLI 行为，供回填
+	// 窗口的 replay 抑制断言（真实 2.1.91 实测 resume 不回放历史，见
+	// session.go 的 WHY 注释）。
+	replayHist []string
 }
 
 func envConfig() config {
@@ -116,6 +121,13 @@ func envConfig() config {
 			c.streamStep = time.Duration(n) * time.Millisecond
 		}
 	}
+	if v := os.Getenv("FAKE_CLAUDE_REPLAY_HIST"); v != "" {
+		for _, seg := range strings.Split(v, ",") {
+			if seg != "" {
+				c.replayHist = append(c.replayHist, seg)
+			}
+		}
+	}
 	return c
 }
 
@@ -179,9 +191,14 @@ func main() {
 	// 测试快照会拿不到）。
 	interruptSeen := make(chan struct{})
 
-	// emitInit 出 init 与当下已排队消息的回显（阶段一）。
+	// emitInit 出 init 与当下已排队消息的回显（阶段一）。票 20：历史回显
+	// （FAKE_CLAUDE_REPLAY_HIST）紧跟 init、先于真实回显——模拟续开时回放
+	// 历史用户消息的 CLI 行为。
 	emitInit := func(sid string, texts []string) {
 		writeLine(map[string]any{"type": "system", "subtype": "init", "session_id": sid})
+		for _, h := range cfg.replayHist {
+			writeLine(replayUser(h))
+		}
 		for _, t := range texts {
 			writeLine(replayUser(t))
 		}

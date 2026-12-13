@@ -137,9 +137,10 @@ type appendCall struct {
 
 // fakeStore 按会话连续分配 seq 的假仓储。
 type fakeStore struct {
-	mu    sync.Mutex
-	seqs  map[string]int64
-	calls []appendCall
+	mu      sync.Mutex
+	seqs    map[string]int64
+	calls   []appendCall
+	hasMsgs map[string]bool // 按 (userID, claudeSessionID) 预置“已有消息”（票 20 判定用）
 }
 
 func (f *fakeStore) AppendMessages(_ context.Context, userID, claudeSessionID string, msgs []model.AgentMessage) ([]model.AgentMessage, error) {
@@ -160,6 +161,14 @@ func (f *fakeStore) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.calls)
+}
+
+// HasMessages 按 (userID, claudeSessionID) 查预置的“已有消息”表（票 20：
+// import_history 判定的假实现；未预置按无消息处理）。
+func (f *fakeStore) HasMessages(_ context.Context, userID, claudeSessionID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hasMsgs[userID+"\x00"+claudeSessionID], nil
 }
 
 // fakeFeed 记录事件写入。

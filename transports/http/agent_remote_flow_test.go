@@ -479,6 +479,56 @@ func TestAgentResumeSession_TakeoverModes(t *testing.T) {
 	assert.Equal(t, "validation_failed", env.Error.Code)
 }
 
+// 票 20：resume 帧的历史回填标记——目标行当前没有任何 agent 消息时带
+// import_history: true（代理据此回填本机 transcript 历史）；行上已有消息
+// （回填过或有真实对话）不带，agent 重启重复 resume 不产生重复回填。
+func TestAgentResumeSession_ImportHistoryFlag(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "import-history@example.com")
+	seedAgentTokenSession(t, k, userID, "row-fresh", "fresh-sid", tokenID)
+	require.NoError(t, k.DB.Model(&model.ClaudeSession{}).Where("id = ?", "row-fresh").
+		Update("state", model.ClaudeSessionStateEnded).Error)
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	// 无消息的行：resume 帧带 import_history（回填触发）。
+	st, env := k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "fresh-sid", "mode": "takeover",
+	})
+	require.Equal(t, http.StatusOK, st, "接管应 200：%+v", env.Error)
+	f, err := readAgentFrame(t, ws)
+	require.NoError(t, err)
+	assert.True(t, f.ImportHistory, "目标行无消息 → resume 帧带 import_history")
+
+	// 代理回填（模拟）：按线上 messages.append 形态上传一条历史消息。
+	writeAgentFrame(t, ws, agentFrame{
+		Type: "messages.append", Seq: 2, ClaudeSessionID: "row-fresh",
+		Messages: []agentIncomingMsg{{Role: "user", ContentType: "text", Text: "历史消息", CreatedAt: "2026-12-13T00:00:00Z"}},
+	})
+	// append 经代理读循环异步落库：等消息真的进了库再断言后续 resume 的
+	// 标记（HTTP resume 与读循环没有顺序保证，直接跟上会竞态）。
+	require.Eventually(t, func() bool {
+		var count int64
+		require.NoError(t, k.DB.Model(&model.AgentMessage{}).
+			Where("claude_session_id = ?", "row-fresh").Count(&count).Error)
+		return count > 0
+	}, 3*time.Second, 20*time.Millisecond, "上传的历史消息应已落库")
+
+	// 同一行重复 resume：行上已有消息，帧不再带 import_history——幂等，
+	// agent 重启后的重复 resume 不产生重复回填。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "fresh-sid", "mode": "takeover",
+	})
+	require.Equal(t, http.StatusOK, st)
+	f, err = readAgentFrameWithin(t, ws, 3*time.Second)
+	require.NoError(t, err)
+	assert.False(t, f.ImportHistory, "目标行已有消息 → 不再触发回填")
+	assert.Equal(t, "fresh-sid", f.ClaudeSessionID)
+}
+
 // 可续开查询：HTTP 等待 WS 往返；interactive 由服务端按“是否存在 purpose=agent
 // Token 名下的同键会话行”计算，不采信代理上报。
 func TestAgentResumable_QueryReportAndInteractive(t *testing.T) {
