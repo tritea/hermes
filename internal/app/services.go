@@ -10,6 +10,7 @@ import (
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/config"
 	"git.podcode.net/podcode/hermes/pkg/crypto"
+	"git.podcode.net/podcode/hermes/pkg/geoip"
 	"git.podcode.net/podcode/hermes/pkg/mail"
 	"git.podcode.net/podcode/hermes/pkg/realtime"
 	"git.podcode.net/podcode/hermes/pkg/webpush"
@@ -129,6 +130,37 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		deps.Log.Warn("auth.step_up.enabled=true 但没有配置 SMTP，邮箱安全验证已安全降级为关闭")
 		stepUpEnabled = false
 	}
+	// 异地登录地区守卫（票 25）：没有地区库（或加载失败）或没有发信渠道时
+	// 安全降级为关闭并打 WARN——守卫依赖离线 IP 库与邮件验证码，缺一项
+	// 就把用户锁死。测试可经 deps.GeoIP 注入内存解析器。
+	regionEnabled := cfg.Auth.RegionGuard.Enabled
+	geoResolver := deps.GeoIP
+	if regionEnabled {
+		if deps.Mail == nil && cfg.Mail.SMTP.Host == "" {
+			deps.Log.Warn("auth.region_guard.enabled=true 但没有配置 SMTP，异地登录验证已安全降级为关闭")
+			regionEnabled = false
+		} else if geoResolver == nil {
+			resolver, err := geoip.NewResolver(geoip.Config{
+				IPv4DBPath:  cfg.Auth.RegionGuard.GeoIPDB,
+				IPv6DBPath:  cfg.Auth.RegionGuard.GeoIPDBV6,
+				Granularity: cfg.Auth.RegionGuard.Granularity,
+			})
+			switch {
+			case err != nil:
+				deps.Log.Warn("无法加载异地登录地区库，异地登录验证已安全降级为关闭",
+					"geoip_db", cfg.Auth.RegionGuard.GeoIPDB, "err", err)
+				regionEnabled = false
+			case cfg.Auth.RegionGuard.GeoIPDB == "":
+				deps.Log.Warn("auth.region_guard.enabled=true 但未配置 geoip_db，异地登录验证已安全降级为关闭")
+				regionEnabled = false
+			default:
+				geoResolver = resolver
+			}
+		}
+	}
+	if !regionEnabled {
+		geoResolver = nil
+	}
 	authSvc := servicesauth.New(servicesauth.Config{
 		Clock:      deps.Clock,
 		JWTSecret:  cfg.Auth.JWTSecret,
@@ -148,7 +180,15 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 			MaxAttempts:    cfg.Auth.StepUp.MaxAttempts,
 			LockDuration:   cfg.Auth.StepUp.LockDuration,
 		},
-		Log: deps.Log,
+		RegionGuard: servicesauth.RegionGuardConfig{
+			Enabled:        regionEnabled,
+			CodeTTL:        cfg.Auth.RegionGuard.CodeTTL,
+			ResendCooldown: cfg.Auth.RegionGuard.ResendCooldown,
+			MaxAttempts:    cfg.Auth.RegionGuard.MaxAttempts,
+			LockDuration:   cfg.Auth.RegionGuard.LockDuration,
+		},
+		GeoIP: geoResolver,
+		Log:   deps.Log,
 	})
 	// 注册开关（票 14）：account 的注册闸门读 system_settings 行。装配层的
 	// 适配器解开 account 与 admin 之间的循环（admin 需要 account 做重置

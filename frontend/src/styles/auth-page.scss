@@ -112,6 +112,18 @@
   margin-top: var(--sp-2);
 }
 
+// 异地登录验证的锁定倒计时（票 25）：醒目但不刺眼。
+.auth-page__locked {
+  font-size: var(--fs-13);
+  line-height: 1.5;
+  color: var(--danger);
+  background: var(--danger-tint);
+  border-radius: var(--radius-sm);
+  margin: var(--sp-3) 0 0;
+  padding: var(--sp-2) var(--sp-3);
+  text-align: center;
+}
+
 .auth-page__sent {
   font-size: var(--fs-14);
   line-height: 1.7;

@@ -15,6 +15,10 @@ type Error struct {
 	Message    string
 	RetryAfter time.Duration      // 大于 0 时接口层写 meta.retry_after
 	Details    []model.FieldIssue // validation_failed 的字段明细
+	// Meta 是错误响应附带的额外 meta（票 25 的异地登录挑战：challenge_token、
+	// from_region、to_region 等）。键都是稳定的机器可读值；RetryAfter 大于
+	// 0 时接口层会合并写 retry_after。
+	Meta map[string]any
 }
 
 // Error 实现 error 接口：日志与命令行看到的是“码：说明”。

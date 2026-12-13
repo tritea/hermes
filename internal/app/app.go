@@ -17,6 +17,7 @@ import (
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/clock"
 	"git.podcode.net/podcode/hermes/pkg/config"
+	"git.podcode.net/podcode/hermes/pkg/geoip"
 	"git.podcode.net/podcode/hermes/pkg/migrate"
 	"git.podcode.net/podcode/hermes/pkg/ratelimit"
 	cleanupstore "git.podcode.net/podcode/hermes/repository/cleanup"
@@ -42,6 +43,9 @@ type Deps struct {
 	Log   *slog.Logger
 	Mail  servicesaccount.MailSender // 测试注入记录型假渠道；nil 用配置的 SMTP
 	Push  servicesnotify.PushSender  // 测试注入记录型假渠道；nil 用 pkg/webpush
+	// GeoIP 测试注入内存解析器；nil 时按 auth.region_guard.geoip_db 构造
+	// ip2region 解析器（票 25）。
+	GeoIP geoip.Resolver
 }
 
 // Build 用给定的配置与数据库装配服务。db 由调用方打开：
@@ -161,6 +165,10 @@ func (a *App) Close() error {
 		case <-a.bgDone:
 		case <-time.After(2 * time.Second):
 		}
+	}
+	// 地区解析器的 searcher 池在应用关闭时释放（票 25）；失败不影响关库。
+	if a.services != nil && a.services.Auth != nil {
+		_ = a.services.Auth.Close()
 	}
 	if err := a.sqlDB.Close(); err != nil {
 		return fmt.Errorf("failed to close database: %w", err)

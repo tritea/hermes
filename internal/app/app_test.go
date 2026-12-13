@@ -44,6 +44,24 @@ func TestBuild_StepUpDegradesWithoutSMTP(t *testing.T) {
 	assert.False(t, a.Services().Auth.StepUpEnabled(), "没有发信渠道时必须安全降级为关闭")
 }
 
+// TestBuild_RegionGuardDegradesWithoutGeoIP 覆盖异地登录的安全降级（票 25）：
+// 配置开启守卫但既没注入解析器也没配置 geoip_db 时，守卫必须关闭并打
+// WARN，不能把用户锁在门外。
+func TestBuild_RegionGuardDegradesWithoutGeoIP(t *testing.T) {
+	db, err := database.OpenSQLite(filepath.Join(t.TempDir(), "app-region.db"))
+	require.NoError(t, err)
+	cfg := testkit.NewTestConfig(t)
+	cfg.Auth.RegionGuard.Enabled = true
+	cfg.Auth.RegionGuard.GeoIPDB = ""
+	// 保留 SMTP 配置，确保降级原因是地区库而不是发信渠道。
+	require.NotEmpty(t, cfg.Mail.SMTP.Host)
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	a, err := app.Build(cfg, db, app.Deps{Log: log})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = a.Close() })
+	assert.False(t, a.Services().Auth.RegionGuardEnabled(), "没有地区库时必须安全降级为关闭")
+}
+
 func TestKit_BootsFullStackThroughProductionAssembly(t *testing.T) {
 	k := testkit.New(t)
 	resp, err := k.Client.Get(k.Base + "/healthz")

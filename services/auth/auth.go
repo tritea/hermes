@@ -12,6 +12,7 @@ import (
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/clock"
 	"git.podcode.net/podcode/hermes/pkg/crypto"
+	"git.podcode.net/podcode/hermes/pkg/geoip"
 	"git.podcode.net/podcode/hermes/pkg/mail"
 	"git.podcode.net/podcode/hermes/pkg/ratelimit"
 )
@@ -57,12 +58,19 @@ type UserStore interface {
 	LatestStepUpCodeOfSession(ctx context.Context, userID, loginSessionID, purpose string) (*model.EmailCode, error)
 	ConsumeEmailCodeByID(ctx context.Context, userID, codeID, purpose string, now time.Time) (bool, error)
 	BumpEmailCodeAttempts(ctx context.Context, userID, codeID, purpose string) (int, error)
+	ConsumeEmailCodesOf(ctx context.Context, userID, purpose string, now time.Time) error
 	ConsumeEmailCodesOfSession(ctx context.Context, userID, loginSessionID, purpose string, now time.Time) error
 	IncrementUserStepUpFailCount(ctx context.Context, userID string) (int, error)
 	ResetUserStepUp(ctx context.Context, userID string, now time.Time) error
 	LockUserStepUp(ctx context.Context, userID string, until, now time.Time) error
 	SetLoginSessionStepUpVerifiedUntil(ctx context.Context, userID, sessionID string, until time.Time) error
 	ClearLoginSessionStepUpVerifiedUntil(ctx context.Context, userID, sessionID string) error
+
+	// 异地登录地区守卫（票 25）：单一可信地区与地区验证失败锁定。
+	SetUserTrustedRegion(ctx context.Context, userID, region, label string, now time.Time) error
+	IncrementUserRegionFailCount(ctx context.Context, userID string) (int, error)
+	ResetUserRegion(ctx context.Context, userID string, now time.Time) error
+	LockUserRegion(ctx context.Context, userID string, until, now time.Time) error
 }
 
 // LoginSessionStore 是登录记录的仓储能力，由 repository/user.Store 实现。
@@ -88,20 +96,33 @@ type StepUpConfig struct {
 	LockDuration   time.Duration
 }
 
+// RegionGuardConfig 是异地登录地区守卫（票 25）的参数。Resolver 单独放在
+// Config 里：它是有状态的外部资源，装配层负责构造与关闭。Enabled 为 false
+// 或 Resolver 为 nil 时守卫整体关闭（安全降级，不拦截登录）。
+type RegionGuardConfig struct {
+	Enabled        bool
+	CodeTTL        time.Duration
+	ResendCooldown time.Duration
+	MaxAttempts    int
+	LockDuration   time.Duration
+}
+
 // Config 是构造参数，全部必填（Log 与 Mail 允许为 nil：Mail 为 nil 时不发信）。
 type Config struct {
-	Clock      clock.Clock
-	JWTSecret  string
-	AccessTTL  time.Duration
-	RefreshTTL time.Duration
-	Users      UserStore
-	Sessions   LoginSessionStore
-	Audit      AuditRecorder
-	Hasher     *crypto.PasswordHasher
-	Tx         Transactor
-	Mail       MailSender // nil：不发提醒邮件
-	StepUp     StepUpConfig
-	Log        *slog.Logger
+	Clock       clock.Clock
+	JWTSecret   string
+	AccessTTL   time.Duration
+	RefreshTTL  time.Duration
+	Users       UserStore
+	Sessions    LoginSessionStore
+	Audit       AuditRecorder
+	Hasher      *crypto.PasswordHasher
+	Tx          Transactor
+	Mail        MailSender // nil：不发提醒邮件
+	StepUp      StepUpConfig
+	RegionGuard RegionGuardConfig
+	GeoIP       geoip.Resolver // nil：异地登录守卫关闭
+	Log         *slog.Logger
 }
 
 // Service 是认证域服务。
@@ -119,11 +140,21 @@ type Service struct {
 	stepUp     StepUpConfig
 	stepUpIP   *ratelimit.Limiter // 发码：每地址每小时上限
 	stepUpVIP  *ratelimit.Limiter // 验证：每地址每小时上限
+	region     RegionGuardConfig
+	geoIP      geoip.Resolver
+	regionIP   *ratelimit.Limiter // 异地验证发码/重发：每地址每小时上限
+	regionVIP  *ratelimit.Limiter // 异地验证校验：每地址每小时上限
 	backoff    *ratelimit.Backoff
 	log        *slog.Logger
 
 	dummyOnce sync.Once
 	dummyHash string // 未知邮箱时的等耗时校验目标，拉平回应时间
+
+	// usedRegionChallenges 记录已经成功验证过的挑战 jti：挑战是自包含的
+	// HMAC 令牌，成功一次后必须拒绝再用（进程重启清空——挑战本身只有
+	// 10 分钟有效，可接受）。
+	regionUsedMu sync.Mutex
+	regionUsed   map[string]time.Time
 }
 
 // New 按配置构造服务并装配退避器。
@@ -132,6 +163,11 @@ func New(cfg Config) *Service {
 		cfg.Log = slog.Default()
 	}
 	stepUp := normalizeStepUpConfig(cfg.StepUp)
+	region := normalizeRegionGuardConfig(cfg.RegionGuard)
+	if region.Enabled && cfg.GeoIP == nil {
+		// 装配层通常已经关掉；这里兜一道，确保没有解析器就不拦人。
+		region.Enabled = false
+	}
 	return &Service{
 		clock:      cfg.Clock,
 		jwtSecret:  []byte(cfg.JWTSecret),
@@ -146,9 +182,14 @@ func New(cfg Config) *Service {
 		stepUp:     stepUp,
 		stepUpIP:   ratelimit.NewLimiter(cfg.Clock, StepUpRequestsPerIPPerHour, time.Hour),
 		stepUpVIP:  ratelimit.NewLimiter(cfg.Clock, StepUpVerifiesPerIPPerHour, time.Hour),
+		region:     region,
+		geoIP:      cfg.GeoIP,
+		regionIP:   ratelimit.NewLimiter(cfg.Clock, RegionRequestsPerIPPerHour, time.Hour),
+		regionVIP:  ratelimit.NewLimiter(cfg.Clock, RegionVerifiesPerIPPerHour, time.Hour),
 		backoff: ratelimit.NewBackoff(cfg.Clock, BackoffThreshold, BackoffWindow,
 			BackoffBaseDelay, BackoffMaxDelay),
-		log: cfg.Log,
+		log:        cfg.Log,
+		regionUsed: make(map[string]time.Time),
 	}
 }
 

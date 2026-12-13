@@ -29,9 +29,15 @@ func writeServiceError(c *gin.Context, log *slog.Logger, err error) {
 		httpx.ErrorWithDetails(c, e.Status, e.Code, e.Message, toFieldErrors(e.Details))
 		return
 	}
-	if e.RetryAfter > 0 {
-		httpx.ErrorWithMeta(c, e.Status, e.Code, e.Message,
-			httpx.Meta{"retry_after": e.RetryAfterSeconds()})
+	if e.RetryAfter > 0 || len(e.Meta) > 0 {
+		meta := httpx.Meta{}
+		for key, value := range e.Meta {
+			meta[key] = value
+		}
+		if e.RetryAfter > 0 {
+			meta["retry_after"] = e.RetryAfterSeconds()
+		}
+		httpx.ErrorWithMeta(c, e.Status, e.Code, e.Message, meta)
 		return
 	}
 	httpx.Error(c, e.Status, e.Code, e.Message)

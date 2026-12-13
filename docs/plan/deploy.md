@@ -111,3 +111,57 @@ hermes-agent --resume   # 解除急停
 - **锁定策略**：账号级累计输错达到 `max_attempts` 后烧毁当前验证码、锁定高危功能 `lock_duration`、发安全告警邮件；期间发码与验证都返回 429 `step_up_locked`，并带 `meta.retry_after`。失败计数与锁定时间在数据库里（`users.step_up_fail_count`、`users.step_up_locked_until`），重启服务不会清零。
 - **解锁态绑定登录**：存在 `login_sessions.step_up_verified_until`，换设备、新登录、登出、到期或主动上锁立即失效；refresh 轮换会把状态带到同一登录族的新行。
 - 前端遇到 403 `step_up_required` / 429 `step_up_locked` 会弹出统一的“邮箱安全验证”窗口，验证通过后自动重试原请求；设置页在已解锁时显示剩余时间与“立即锁定”。
+
+### 5.2 异地登录地区守卫（票 25）
+
+每个账号只保留一个可信地区（默认城市级）。口语：跨城市登录先收一次邮箱验证码，验证通过后替换可信地区，并把其他设备上的登录全部下线。
+
+**准备离线地区库。** 数据文件约 11 MB，**不入 git**；部署者在服务器上下载后配置绝对路径。需要 IPv6 时再下载 `ip2region_v6.xdb`（可选）。
+
+```bash
+mkdir -p /var/lib/hermes
+curl -L -o /var/lib/hermes/ip2region_v4.xdb \
+  https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v4.xdb
+
+# IPv6（可选）
+curl -L -o /var/lib/hermes/ip2region_v6.xdb \
+  https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v6.xdb
+```
+
+服务端 YAML：
+
+```yaml
+auth:
+  region_guard:
+    enabled: true
+    geoip_db: /var/lib/hermes/ip2region_v4.xdb
+    geoip_db_v6: ""              # 可选
+    granularity: city            # city（默认）| province
+    code_ttl: 10m
+    resend_cooldown: 60s
+    max_attempts: 5
+    lock_duration: 30m
+
+server:
+  trusted_proxies:
+    - 172.16.0.0/12              # Traefik/反向代理所在网段
+```
+
+| 配置键 | 默认 | 说明 |
+|---|---|---|
+| `auth.region_guard.enabled` | `true` | 总开关；缺地区库、加载失败或没有 SMTP 时装配层自动关闭并打 WARN |
+| `auth.region_guard.geoip_db` | `""` | IPv4 xdb 绝对路径（必填才生效） |
+| `auth.region_guard.geoip_db_v6` | `""` | IPv6 xdb 绝对路径，可选 |
+| `auth.region_guard.granularity` | `city` | `city` = 国家/省份/城市；`province` = 国家/省份 |
+| `auth.region_guard.code_ttl` | `10m` | 验证码有效期 |
+| `auth.region_guard.resend_cooldown` | `60s` | 两次发码最小间隔 |
+| `auth.region_guard.max_attempts` | `5` | 10 分钟滚动窗口内连续输错的上限 |
+| `auth.region_guard.lock_duration` | `30m` | 达到上限后的登录锁定时长 |
+
+环境变量覆盖沿用 `HERMES_` 前缀，例如 `HERMES_AUTH_REGION_GUARD_GEOIP_DB=/var/lib/hermes/ip2region_v4.xdb`。
+
+- **反向代理必须配 `server.trusted_proxies`**：地区判断用的是 `contextx.IP`（Gin 的 `ClientIP`），只有来自可信代理网段的 `X-Forwarded-For` / `X-Real-IP` 才会被采用。留空时所有请求都按直连对端地址记录——在 Traefik/Nginx 之后会把每个用户都看成代理的地址，地区守卫失效。配置后用日志里的 `client_ip` 核对一次真实客户端地址。
+- **锁定策略**：账号级 `users.region_fail_count` 在 10 分钟滚动窗口内达到 `max_attempts` 后烧毁验证码、把 `users.region_locked_until` 置为“现在 + `lock_duration`”、发安全告警邮件；锁定期登录与验证都返回 429 `region_locked` 并带 `meta.retry_after`。计数与锁定时间在数据库里，重启服务不会清零；到期自动恢复。
+- **验证通过后的行为**：可信地区直接替换为新城市（查不到归属地的 `unknown` 不写入），该账号的全部其他登录被吊销（`revoke_reason=region_changed`），并发“登录地区已变更”通知邮件；新登录同时获得 5.1 的高危操作解锁态（邮箱刚刚验证过，不再重复要码）。
+- **内网与回环**：`127/8`、`10/8`、`172.16/12`、`192.168/16`、`169.254/16`、`::1`、`fc00::/7` 与链路本地地址直接放行，且绝不覆盖可信地区。
+- **安全降级**：缺 `geoip_db`、数据库加载失败或没有可用 SMTP 时，守卫自动关闭并打 WARN——部署失误不应把管理员锁在门外。

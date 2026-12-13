@@ -147,6 +147,17 @@ type RefreshRequest struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+// VerifyRegionRequest 是异地登录验证（票 25）的请求体。
+type VerifyRegionRequest struct {
+	ChallengeToken string `json:"challenge_token"`
+	Code           string `json:"code" example:"123456"`
+}
+
+// ResendRegionRequest 是异地登录验证码重发的请求体（票 25）。
+type ResendRegionRequest struct {
+	ChallengeToken string `json:"challenge_token"`
+}
+
 // ResetPasswordRequest 是重置口令的请求体。
 type ResetPasswordRequest struct {
 	Token       string `json:"token"`

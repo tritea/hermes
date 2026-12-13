@@ -21,8 +21,15 @@ type User struct {
 	// 后锁定一段时间，状态落在数据库里，重启服务也不会被清零。
 	StepUpFailCount   int        `gorm:"column:step_up_fail_count;not null;default:0"`
 	StepUpLockedUntil *time.Time `gorm:"column:step_up_locked_until"`
-	CreatedAt         time.Time  `gorm:"column:created_at;not null"`
-	UpdatedAt         time.Time  `gorm:"column:updated_at;not null"`
+	// 异地登录地区守卫（票 25）：每个账号只保留一个可信地区（默认城市级），
+	// 跨地区登录先过邮箱验证码；连续输错后锁定登录一段时间。状态全部
+	// 落库，重启服务不会清零。
+	TrustedRegion      string     `gorm:"column:trusted_region;size:128;not null;default:''"`
+	TrustedRegionLabel string     `gorm:"column:trusted_region_label;size:128;not null;default:''"`
+	RegionFailCount    int        `gorm:"column:region_fail_count;not null;default:0"`
+	RegionLockedUntil  *time.Time `gorm:"column:region_locked_until"`
+	CreatedAt          time.Time  `gorm:"column:created_at;not null"`
+	UpdatedAt          time.Time  `gorm:"column:updated_at;not null"`
 }
 
 // 角色取值（system-design 1.1）。管理员同时也是普通用户（ADR-0005）。

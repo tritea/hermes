@@ -2,7 +2,18 @@
 // localStorage（api/storage），用户视图留在内存。登录/验证后直接签发的
 // 令牌在这里统一入账；登出尽力通知服务端再清本地。
 import { defineStore } from 'pinia'
-import { changePassword, forgotPassword, login, logout, me, register, resendCode, resetPassword, verifyEmail } from '@/api/endpoints'
+import {
+  changePassword,
+  forgotPassword,
+  login,
+  logout,
+  me,
+  register,
+  resendCode,
+  resetPassword,
+  verifyEmail,
+  verifyRegion,
+} from '@/api/endpoints'
 import { clearTokens, getRefreshToken, hasTokens, setTokens } from '@/api/storage'
 import type { IssuedLogin, User } from '@/api/schema'
 
@@ -57,6 +68,10 @@ export const useAuthStore = defineStore('auth', {
     },
     async verifyAndSignIn(email: string, code: string): Promise<void> {
       this.applyIssued(await verifyEmail(email, code))
+    },
+    // 异地登录验证通过后按普通登录同一条路径入账（票 25）。
+    async verifyRegionAndSignIn(challengeToken: string, code: string): Promise<void> {
+      this.applyIssued(await verifyRegion(challengeToken, code))
     },
     async requestReset(email: string): Promise<void> {
       await forgotPassword(email)

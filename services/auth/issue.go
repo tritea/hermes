@@ -41,34 +41,43 @@ func (s *Service) IssueLogin(ctx context.Context, u *model.User) (model.IssuedLo
 // issueLoginInTx 在（可能已有的）事务里落登录记录并签发令牌：
 // 新登录自成一个登录族，续期轮换沿用族 ID（refresh.go）。
 func (s *Service) issueLoginInTx(ctx context.Context, u *model.User) (model.IssuedLogin, error) {
+	issued, _, err := s.issueLoginWithSessionInTx(ctx, u, nil)
+	return issued, err
+}
+
+// issueLoginWithSessionInTx 与 issueLoginInTx 相同，但额外返回新登录会话
+// ID，并允许把票 26 的高危操作解锁态直接写进这条新登录（异地登录验证
+// 通过时邮箱刚刚验证过，不再重复要码）。
+func (s *Service) issueLoginWithSessionInTx(ctx context.Context, u *model.User, stepUpUntil *time.Time) (model.IssuedLogin, string, error) {
 	ip, userAgent := contextx.IP(ctx), contextx.UserAgent(ctx)
 	now := s.nowAt()
 	plain, refreshHash, err := crypto.NewToken(32)
 	if err != nil {
-		return model.IssuedLogin{}, err
+		return model.IssuedLogin{}, "", err
 	}
 	sessionID := newID()
 	session := &model.LoginSession{
-		ID:          sessionID,
-		UserID:      u.ID,
-		FamilyID:    sessionID, // 新登录自成一个登录族；续期轮换沿用族 ID
-		RefreshHash: refreshHash,
-		UserAgent:   userAgent,
-		IP:          ip,
-		LastSeenAt:  now,
-		ExpiresAt:   now.Add(s.refreshTTL),
-		CreatedAt:   now,
+		ID:                  sessionID,
+		UserID:              u.ID,
+		FamilyID:            sessionID, // 新登录自成一个登录族；续期轮换沿用族 ID
+		RefreshHash:         refreshHash,
+		UserAgent:           userAgent,
+		IP:                  ip,
+		LastSeenAt:          now,
+		ExpiresAt:           now.Add(s.refreshTTL),
+		StepUpVerifiedUntil: stepUpUntil,
+		CreatedAt:           now,
 	}
 	if err := s.sessions.CreateLoginSession(ctx, session); err != nil {
-		return model.IssuedLogin{}, err
+		return model.IssuedLogin{}, "", err
 	}
 	access, err := jwtauth.IssueAccess(s.jwtSecret, u.ID, sessionID, now, s.accessTTL)
 	if err != nil {
-		return model.IssuedLogin{}, err
+		return model.IssuedLogin{}, "", err
 	}
 	settings, err := s.users.GetSettingsByUserID(ctx, u.ID)
 	if err != nil {
-		return model.IssuedLogin{}, err
+		return model.IssuedLogin{}, "", err
 	}
 	return model.IssuedLogin{
 		AccessToken:  access,
@@ -76,5 +85,5 @@ func (s *Service) issueLoginInTx(ctx context.Context, u *model.User) (model.Issu
 		ExpiresIn:    int64(s.accessTTL / time.Second),
 		User:         *u,
 		Settings:     *settings,
-	}, nil
+	}, sessionID, nil
 }

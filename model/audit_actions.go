@@ -33,6 +33,11 @@ const (
 	AuditAuthStepUpFailed    = "auth.step_up_failed"
 	AuditAuthStepUpLocked    = "auth.step_up_locked"
 	AuditAuthStepUpRelocked  = "auth.step_up_relocked"
+	// 异地登录地区守卫（票 25）。
+	AuditAuthRegionChallenge    = "auth.region_challenge"
+	AuditAuthRegionVerified     = "auth.region_verified"
+	AuditAuthRegionVerifyFailed = "auth.region_verify_failed"
+	AuditAuthRegionLocked       = "auth.region_locked"
 )
 
 // 审计记录的 target_type 取值。v1 是用户与 API Token 两种：Token 动作

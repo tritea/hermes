@@ -42,10 +42,28 @@ type DatabaseConfig struct {
 // AuthConfig 是 Access Token 的签名密钥与有效期，以及高危操作二次验证
 // （票 26）的参数。
 type AuthConfig struct {
-	JWTSecret  string        `mapstructure:"jwt_secret"` // #nosec G117 -- 配置项本身就是机密
-	AccessTTL  time.Duration `mapstructure:"access_ttl"`
-	RefreshTTL time.Duration `mapstructure:"refresh_ttl"`
-	StepUp     StepUpConfig  `mapstructure:"step_up"`
+	JWTSecret   string            `mapstructure:"jwt_secret"` // #nosec G117 -- 配置项本身就是机密
+	AccessTTL   time.Duration     `mapstructure:"access_ttl"`
+	RefreshTTL  time.Duration     `mapstructure:"refresh_ttl"`
+	StepUp      StepUpConfig      `mapstructure:"step_up"`
+	RegionGuard RegionGuardConfig `mapstructure:"region_guard"`
+}
+
+// RegionGuardConfig 是异地登录地区守卫（票 25，security-design §5 C1）的
+// 参数。数据库文件不入库：部署者下载 ip2region xdb 后配置路径。未配置
+// 路径、加载失败或没有发信渠道时装配层安全降级为关闭并打 WARN，绝不把
+// 用户锁在门外。
+type RegionGuardConfig struct {
+	Enabled     bool   `mapstructure:"enabled"`
+	GeoIPDB     string `mapstructure:"geoip_db"`    // IPv4 xdb 路径
+	GeoIPDBV6   string `mapstructure:"geoip_db_v6"` // IPv6 xdb 路径，可选
+	Granularity string `mapstructure:"granularity"` // city（默认）| province
+	// 验证码参数与票 26 的 step_up 同一套语义：有效期、重发冷却、连续
+	// 失败上限与达到上限后的锁定时长。
+	CodeTTL        time.Duration `mapstructure:"code_ttl"`
+	ResendCooldown time.Duration `mapstructure:"resend_cooldown"`
+	MaxAttempts    int           `mapstructure:"max_attempts"`
+	LockDuration   time.Duration `mapstructure:"lock_duration"`
 }
 
 // StepUpConfig 是云厂商级高危操作邮箱二次验证的参数（票 26）。

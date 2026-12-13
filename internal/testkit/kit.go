@@ -22,6 +22,7 @@ import (
 	"git.podcode.net/podcode/hermes/internal/app"
 	"git.podcode.net/podcode/hermes/pkg/clock"
 	"git.podcode.net/podcode/hermes/pkg/config"
+	"git.podcode.net/podcode/hermes/pkg/geoip"
 	"git.podcode.net/podcode/hermes/pkg/migrate"
 	servicesagentserver "git.podcode.net/podcode/hermes/services/agentserver"
 	servicesuserfeed "git.podcode.net/podcode/hermes/services/userfeed"
@@ -55,6 +56,8 @@ type Options struct {
 	// ClientTimeout 覆盖客户端超时：挂起类用例要等假时钟推进到
 	// 等待窗口结束，默认的 10 秒不够。
 	ClientTimeout time.Duration
+	// GeoIP 注入内存解析器（票 25 的异地登录用例）：避免依赖真实 xdb 数据文件。
+	GeoIP geoip.Resolver
 }
 
 // New 起一个完整的测试服务：迁移应用到最新，装配与 cmd/serve 同一份。
@@ -101,6 +104,7 @@ func New(t *testing.T, opts ...Options) *Kit {
 		Log:   log,
 		Mail:  k.Mail, // 注入记录型假渠道：注册与找回的邮件都能断言
 		Push:  k.Push, // 注入记录型假推送渠道：通知载荷都能断言（票 13）
+		GeoIP: o.GeoIP,
 	})
 	require.NoError(t, err)
 

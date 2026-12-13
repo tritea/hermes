@@ -287,3 +287,49 @@ func TestUp00013_AddsStepUpGuardColumns(t *testing.T) {
 		Scan(&verifiedUntil))
 	assert.Nil(t, verifiedUntil, "旧登录没有解锁态")
 }
+
+// TestUp00014_AddsLoginRegionGuardColumns 迁移往返：版本 1 之后插入已有
+// 用户，再执行版本 14，验证可信地区与地区验证锁定列存在且旧行取到安全
+// 默认值（票 25）：地区为空（首次公网登录时记录），失败计数 0，锁定为空。
+func TestUp00014_AddsLoginRegionGuardColumns(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "mig14.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	require.NoError(t, SetDialect(goose.DialectSQLite3))
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00001(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	now := "2026-01-01T00:00:00Z"
+	_, err = db.Exec(`INSERT INTO users
+		(id, email, password_hash, role, status, created_at, updated_at)
+		VALUES ('u1', 'old@example.com', 'hash', 'user', 'active', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00014(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	for _, column := range []string{
+		"trusted_region", "trusted_region_label", "region_fail_count", "region_locked_until",
+	} {
+		var name string
+		require.NoError(t, db.QueryRow(
+			`SELECT name FROM pragma_table_info('users') WHERE name = ?`, column).Scan(&name))
+		assert.Equal(t, column, name, "users 缺少列 %s", column)
+	}
+
+	var region, label string
+	var failCount int
+	var lockedUntil any
+	require.NoError(t, db.QueryRow(`SELECT trusted_region, trusted_region_label, region_fail_count, region_locked_until
+		FROM users WHERE id = 'u1'`).Scan(&region, &label, &failCount, &lockedUntil))
+	assert.Empty(t, region, "旧用户首次公网登录时才会记录可信地区")
+	assert.Empty(t, label)
+	assert.Zero(t, failCount, "旧用户的地区验证失败计数默认 0")
+	assert.Nil(t, lockedUntil)
+}

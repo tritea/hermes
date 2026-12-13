@@ -21,5 +21,8 @@ const (
 	// 高危操作邮箱二次验证（票 26）：未解锁时 403，账号被锁定时 429。
 	CodeStepUpRequired = "step_up_required"
 	CodeStepUpLocked   = "step_up_locked"
-	CodeInternal       = "internal"
+	// 异地登录地区守卫（票 25）：异地登录未验证时 403，账号被锁定时 429。
+	CodeRegionVerificationRequired = "region_verification_required"
+	CodeRegionLocked               = "region_locked"
+	CodeInternal                   = "internal"
 )

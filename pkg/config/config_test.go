@@ -364,6 +364,11 @@ func TestValidate_RejectsInvalidValues(t *testing.T) {
 			wantKey: "hooks.instruction_ttl_hours",
 		},
 		{
+			name:    "region_granularity_unknown",
+			mutate:  func(c *config.Config) { c.Auth.RegionGuard.Granularity = "district" },
+			wantKey: "auth.region_guard.granularity",
+		},
+		{
 			name:    "driver_unknown",
 			mutate:  func(c *config.Config) { c.Database.Driver = "etcd" },
 			wantKey: "database.driver",
@@ -409,6 +414,9 @@ func TestValidate_AcceptsValidAndBoundaryValues(t *testing.T) {
 		{"registration_closed", func(c *config.Config) { c.Registration.Mode = "closed" }},
 		{"smtp_encryption_none", func(c *config.Config) { c.Mail.SMTP.Encryption = "none" }},
 		{"smtp_encryption_smtps", func(c *config.Config) { c.Mail.SMTP.Encryption = "smtps" }},
+		{"region_granularity_city", func(c *config.Config) { c.Auth.RegionGuard.Granularity = "city" }},
+		{"region_granularity_province", func(c *config.Config) { c.Auth.RegionGuard.Granularity = "province" }},
+		{"region_granularity_empty_defaults_to_city", func(c *config.Config) { c.Auth.RegionGuard.Granularity = "" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

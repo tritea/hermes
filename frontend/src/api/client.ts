@@ -28,6 +28,7 @@ function stepUpCancelled(error: ApiError): ApiError {
     error.code,
     '需要先完成邮箱安全验证才能继续',
     error.retryAfter,
+    error.meta,
   )
 }
 
@@ -38,13 +39,23 @@ export class ApiError extends Error {
   readonly status: number
   readonly code: string
   readonly retryAfter: number | null
+  // meta 是错误回应里的原始附加信息（api.md 第 2 节）：异地登录验证
+  // （票 25）的 challenge_token/from_region/to_region 从这里取。
+  readonly meta: Record<string, unknown> | null
 
-  constructor(status: number, code: string, message: string, retryAfter: number | null = null) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    retryAfter: number | null = null,
+    meta: Record<string, unknown> | null = null,
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.retryAfter = retryAfter
+    this.meta = meta
   }
 }
 
@@ -179,7 +190,7 @@ async function attempt<T>(options: RequestOptions<T>): Promise<AttemptResult<T>>
       status: res.status,
       data: null,
       meta: readMeta(env.meta),
-      error: new ApiError(res.status, code, message, readRetryAfter(env.meta)),
+      error: new ApiError(res.status, code, message, readRetryAfter(env.meta), readRawMeta(env.meta)),
     }
   }
   const data = options.schema.safeParse(env.data)
@@ -241,4 +252,13 @@ function readRetryAfter(meta: unknown): number | null {
 function readMeta(meta: unknown): PageMeta | null {
   const parsed = pageMetaSchema.safeParse(meta)
   return parsed.success ? parsed.data : null
+}
+
+// readRawMeta 原样保留错误回应的 meta：页面按稳定键读取（如异地登录的
+// challenge_token）。不是对象的 meta 按 null。
+function readRawMeta(meta: unknown): Record<string, unknown> | null {
+  if (meta !== null && typeof meta === 'object' && !Array.isArray(meta)) {
+    return meta as Record<string, unknown>
+  }
+  return null
 }

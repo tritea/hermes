@@ -7,6 +7,8 @@ import "time"
 const (
 	EmailCodePurposeVerifyEmail = "verify_email"
 	EmailCodePurposeStepUp      = "step_up"
+	// 异地登录验证（票 25）：与 step_up 共用一张表，按 purpose 隔离。
+	EmailCodePurposeLoginRegion = "login_region"
 )
 
 // EmailCode 是邮箱验证码（system-design 1.1 email_codes）。

@@ -34,6 +34,8 @@ const (
 	SessionRevokePasswordReset  = "password_reset"   // 重置密码：全部登录下线
 	SessionRevokeRefreshReuse   = "refresh_reuse"    // 重放检测：整个登录族下线
 	SessionRevokeUserDisabled   = "user_disabled"    // 管理员停用用户（票 14）
+	// 异地登录验证通过：可信地区被替换，其他设备全部下线（票 25）。
+	SessionRevokeRegionChanged = "region_changed"
 )
 
 // SessionSummary 是登录列表里的一条（api.md 第 5 节）：浏览器标识、IP、

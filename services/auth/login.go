@@ -48,6 +48,12 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (model.IssuedLogin, 
 	for _, key := range keys {
 		s.backoff.Reset(key)
 	}
+	// 地区检查必须在口令通过且账号 active 之后（票 25）：密码错误时绝不
+	// 触发验证码、也不泄露账号所在城市与锁定态。异地登录返回 403 并发送
+	// 邮箱验证码，此时尚未签发任何令牌。
+	if err := s.checkLoginRegion(ctx, user); err != nil {
+		return model.IssuedLogin{}, err
+	}
 	// 新设备判定在落本次登录记录之前做，否则这条新记录自己就会命中统计
 	// （api.md 第 5 节：登录时近 30 天没有相同浏览器标识就发提醒邮件）。
 	newDevice := s.IsNewDevice(ctx, user.ID)

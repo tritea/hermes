@@ -123,6 +123,15 @@ func (c *Config) validateAuth() []error {
 			"auth.jwt_secret 只有 %d 字节，至少 %d 字节；请用 openssl rand -base64 48 重新生成",
 			len(c.Auth.JWTSecret), MinJWTSecretBytes))
 	}
+	// 地区粒度的封闭词汇（票 25）：空值表示使用默认 city（直接构造的
+	// 测试配置可能不填），其余只接受 city / province。
+	switch c.Auth.RegionGuard.Granularity {
+	case "", "city", "province":
+	default:
+		errs = append(errs, fmt.Errorf(
+			"auth.region_guard.granularity 取值 %q 不合法：只支持 city 或 province",
+			c.Auth.RegionGuard.Granularity))
+	}
 	return errs
 }
 

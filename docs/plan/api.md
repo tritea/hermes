@@ -31,6 +31,8 @@
 | 403 | `invalid_setup_code` | 首次初始化的初始化码不正确 |
 | 403 | `step_up_required` | 当前登录还没有通过邮箱安全验证，高危操作被拦下 |
 | 429 | `step_up_locked` | 邮箱安全验证连续输错达到上限，高危功能被临时锁定，`meta.retry_after` 给出秒数 |
+| 403 | `region_verification_required` | 异地登录：口令正确但登录地区与可信地区不同，`meta` 带 `challenge_token`、`from_region`、`to_region`、`cooldown_seconds`、`expires_in` |
+| 429 | `region_locked` | 异地登录验证连续输错达到上限，登录被临时锁定，`meta.retry_after` 给出秒数 |
 | 404 | `not_found` | 资源不存在，或不属于当前用户 |
 | 409 | `request_not_pending` | 请求已经结束，不再接受决策 |
 | 409 | `already_initialized` | 服务已完成初始化，初始化接口不再可用 |
@@ -114,7 +116,9 @@
 | `POST /auth/register` | `{email, password}` | 202，恒定回应 `{}` |
 | `POST /auth/resend-code` | `{email}` | 202，恒定回应 `{}` |
 | `POST /auth/verify-email` | `{email, code}` | 200，`{access_token, refresh_token, user}`，验证后直接登录 |
-| `POST /auth/login` | `{email, password}` | 200，`{access_token, refresh_token, expires_in, user}`。近 30 天没有相同浏览器标识的登录时，发新设备提醒邮件 |
+| `POST /auth/login` | `{email, password}` | 200，`{access_token, refresh_token, expires_in, user}`。近 30 天没有相同浏览器标识的登录时，发新设备提醒邮件。口令正确但来自新的地区时返回 403 `region_verification_required`（不发令牌），见 5.2 |
+| `POST /auth/verify-region` | `{challenge_token, code}` | 200，同登录；验证通过后替换可信地区并让其他设备全部下线 |
+| `POST /auth/resend-region-code` | `{challenge_token}` | 202，恒定回应 `{}`；60 秒冷却，锁定期间 429 |
 | `POST /auth/refresh` | `{refresh_token}` | 200，同登录 |
 | `POST /auth/logout` | `{refresh_token}` | 204，吊销这一个登录 |
 | `GET /auth/me` | | `{user}` |
@@ -149,6 +153,18 @@
   - `POST /requests/{id}/decision`：**仅** `type=allow` 与 `type=answer`（批准权限/计划、回答提问后 AI 会继续执行）；`deny` 与 `handback` 永远免拦截。拒绝可以带附言或 `interrupt`，同样不拦。
 - **永远免拦截的止损通道**：所有只读接口、拒绝权限（`deny`）、打断/停止会话（`interrupt`/`stop`/`stop-all`）、退出登录，以及验证接口自身。
 - **安全降级**：`auth.step_up.enabled` 默认 true；没有可用 SMTP 时装配层把守卫关闭并打 WARN，不把用户锁在门外（status 返回 `required=false`）。
+
+### 5.2 异地登录地区守卫（票 25）
+
+每个账号只保留**一个可信地区**（默认城市级）：登录时先校验口令与账号状态，之后才比对本次登录 IP 的离线归属地。密码错误绝不触发地区检查，也不泄露账号所在城市或锁定态。
+
+- **地区解析**：本地离线 ip2region 数据库（`auth.region_guard.geoip_db`，IPv6 可选 `geoip_db_v6`），零外网请求。比对键按 `granularity` 构造：`city`（默认）= `国家|省份|城市`，`province` = `国家|省份`。库里查不到的公网地址按 `unknown` 处理。
+- **放行与记录**：内网/回环地址（`127/8`、`10/8`、`172.16/12`、`192.168/16`、`169.254/16`、`::1`、`fc00::/7`、链路本地）直接放行且**绝不覆盖**可信地区。首次公网登录记录该地区；同一地区直接放行。
+- **跨地区登录**：不发令牌，向账号邮箱发 6 位一次性验证码（复用 `email_codes`，`purpose=login_region`；`code_ttl` 默认 10 分钟、`resend_cooldown` 默认 60 秒），并返回 403 `region_verification_required`。挑战令牌是 HMAC 签名的短期令牌（10 分钟），绑定账号、目标地区与登录 IP，成功一次后失效；**验证码永远不会出现在响应里**。
+- **验证通过**（`POST /auth/verify-region`，同一事务）：消费验证码、清零失败计数与锁定、**直接替换**可信地区（`unknown` 不写入）、吊销该账号全部其他登录（`revoke_reason=region_changed`）、签发新的登录令牌。邮箱刚刚验证过，新登录同时获得 5.1 的高危操作解锁态，不再重复要码。会发“登录地区已变更，其他设备已下线”通知邮件。
+- **失败锁定**：账号级 `users.region_fail_count` 在 10 分钟滚动窗口内达到 `max_attempts`（默认 5）时，烧毁验证码、把 `users.region_locked_until` 置为“现在 + `lock_duration`”（默认 30 分钟）、发安全告警邮件，并返回 429 `region_locked` + `meta.retry_after`。锁定期间登录也返回 429；到期后自动恢复。计数与锁定状态落库，重启不丢失。
+- **安全降级**：`auth.region_guard.enabled` 默认 true。未配置 `geoip_db`、数据库加载失败，或没有可用 SMTP 时，装配层把守卫关闭并打 WARN——绝不把用户锁在门外。
+- **配置**：`auth.region_guard.{enabled, geoip_db, geoip_db_v6, granularity, code_ttl, resend_cooldown, max_attempts, lock_duration}`。
 
 ## 6. API Token 与 hook 配置
 

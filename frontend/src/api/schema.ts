@@ -120,6 +120,18 @@ export const stepUpStatusSchema = z.object({
 
 export type StepUpStatus = z.infer<typeof stepUpStatusSchema>
 
+// 异地登录验证挑战（票 25）：登录返回 403 region_verification_required 时
+// meta 里的信息。from_region 为空表示该账号还没有可信地区（首次异地登录）。
+export const regionChallengeMetaSchema = z.object({
+  challenge_token: z.string(),
+  from_region: z.string().default(''),
+  to_region: z.string().default(''),
+  cooldown_seconds: z.number().default(60),
+  expires_in: z.number().default(600),
+})
+
+export type RegionChallengeMeta = z.infer<typeof regionChallengeMetaSchema>
+
 // —— 首次初始化（票 01 契约） ——
 
 // SMTP 配置视图：status 只带出配置项，口令永远不回传（configured 表示

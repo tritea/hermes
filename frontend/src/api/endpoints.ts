@@ -101,6 +101,29 @@ export function login(input: LoginInput): Promise<IssuedLogin> {
   return request({ method: 'POST', path: '/auth/login', body: input, schema: issuedLoginSchema, anonymous: true }).then((r) => r.data)
 }
 
+// verifyRegion 用登录回应里的挑战令牌与邮箱验证码确认异地登录（票 25）。
+// 成功回应与普通登录同形，令牌按同一条路径入账。
+export function verifyRegion(challengeToken: string, code: string): Promise<IssuedLogin> {
+  return request({
+    method: 'POST',
+    path: '/auth/verify-region',
+    body: { challenge_token: challengeToken, code },
+    schema: issuedLoginSchema,
+    anonymous: true,
+  }).then((r) => r.data)
+}
+
+// resendRegionCode 重发异地登录验证码：60 秒冷却，锁定期间 429。
+export function resendRegionCode(challengeToken: string): Promise<void> {
+  return request({
+    method: 'POST',
+    path: '/auth/resend-region-code',
+    body: { challenge_token: challengeToken },
+    schema: emptyObjectSchema,
+    anonymous: true,
+  }).then(() => undefined)
+}
+
 export function forgotPassword(email: string): Promise<void> {
   return request({ method: 'POST', path: '/auth/forgot-password', body: { email }, schema: emptyObjectSchema, anonymous: true }).then(() => undefined)
 }

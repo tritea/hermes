@@ -33,6 +33,18 @@ type verifyReq struct {
 	Code  string `json:"code" binding:"required"`
 }
 
+// verifyRegionReq 是异地登录验证（票 25）的请求体：登录回应里的挑战令牌
+// 与邮箱验证码。
+type verifyRegionReq struct {
+	ChallengeToken string `json:"challenge_token" binding:"required"`
+	Code           string `json:"code" binding:"required"`
+}
+
+// resendRegionReq 是异地登录验证码重发的请求体：只带挑战令牌。
+type resendRegionReq struct {
+	ChallengeToken string `json:"challenge_token" binding:"required"`
+}
+
 // refreshTokenReq 是续期与退出的请求体：一个 refresh token。
 type refreshTokenReq struct {
 	RefreshToken string `json:"refresh_token" binding:"required"`
@@ -50,6 +62,10 @@ func registerAuthRoutes(api gin.IRouter, deps Deps) {
 	api.POST("/auth/resend-code", h.resendCode)
 	api.POST("/auth/verify-email", h.verifyEmail)
 	api.POST("/auth/login", h.login)
+	// 异地登录验证（票 25）：登录返回 403 region_verification_required 后，
+	// 这两个匿名端点用挑战令牌完成验证/重发。
+	api.POST("/auth/verify-region", h.verifyRegion)
+	api.POST("/auth/resend-region-code", h.resendRegionCode)
 	api.POST("/auth/forgot-password", h.forgotPassword)
 	api.POST("/auth/refresh", h.refresh)
 	api.POST("/auth/logout", h.logout)
@@ -158,7 +174,8 @@ func (h *authHandlers) verifyEmail(c *gin.Context) {
 // @Success     200  {object} httpx.Envelope{data=http.LoginResponse}
 // @Failure     400  {object} httpx.Envelope "validation_failed"
 // @Failure     401  {object} httpx.Envelope "invalid_credentials：邮箱或密码不正确；email_not_verified：邮箱尚未验证；account_disabled：账号已被停用"
-// @Failure     429  {object} httpx.Envelope "rate_limited：15 分钟内 5 次失败后开始延迟，meta.retry_after 给出秒数"
+// @Failure     403  {object} httpx.Envelope "region_verification_required：异地登录，meta 带 challenge_token/from_region/to_region/cooldown_seconds/expires_in"
+// @Failure     429  {object} httpx.Envelope "rate_limited / region_locked：meta.retry_after 给出秒数"
 // @Router      /api/v1/auth/login [post]
 func (h *authHandlers) login(c *gin.Context) {
 	var req loginReq
@@ -174,6 +191,56 @@ func (h *authHandlers) login(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, http.StatusOK, issuedPayload(issued, true))
+}
+
+// verifyRegion 用邮箱验证码确认异地登录。
+//
+// @Summary     确认异地登录
+// @Description 提交登录回应里的挑战令牌与 6 位邮箱验证码。通过后签发一对令牌、把可信地区替换为新地区，并让该账号在其他设备上的登录全部下线（新登录同时获得高危操作解锁态）。连续输错达到上限会锁定登录并返回 429 region_locked。
+// @Tags        认证
+// @Accept      json
+// @Produce     json
+// @Param       body body     http.VerifyRegionRequest true "挑战令牌与 6 位验证码"
+// @Success     200  {object} httpx.Envelope{data=http.LoginResponse}
+// @Failure     400  {object} httpx.Envelope "validation_failed：验证码不正确、已使用、已过期或挑战无效"
+// @Failure     401  {object} httpx.Envelope "account_disabled：账号已被停用"
+// @Failure     429  {object} httpx.Envelope "region_locked / rate_limited：meta.retry_after 给出秒数"
+// @Router      /api/v1/auth/verify-region [post]
+func (h *authHandlers) verifyRegion(c *gin.Context) {
+	var req verifyRegionReq
+	if !bindJSON(c, &req) {
+		return
+	}
+	issued, err := h.auth.VerifyRegion(c.Request.Context(), req.ChallengeToken, req.Code)
+	if err != nil {
+		writeServiceError(c, h.log, err)
+		return
+	}
+	httpx.OK(c, http.StatusOK, issuedPayload(issued, true))
+}
+
+// resendRegionCode 重发异地登录验证码。
+//
+// @Summary     重发异地登录验证码
+// @Description 用登录回应里的挑战令牌重发一封 6 位验证码。两次重发间隔 60 秒；锁定期间返回 429 region_locked。
+// @Tags        认证
+// @Accept      json
+// @Produce     json
+// @Param       body body     http.ResendRegionRequest true "挑战令牌"
+// @Success     202  {object} httpx.Envelope{data=http.EmptyResponse}
+// @Failure     400  {object} httpx.Envelope "validation_failed：挑战无效或已过期"
+// @Failure     429  {object} httpx.Envelope "region_locked / rate_limited：meta.retry_after 给出秒数"
+// @Router      /api/v1/auth/resend-region-code [post]
+func (h *authHandlers) resendRegionCode(c *gin.Context) {
+	var req resendRegionReq
+	if !bindJSON(c, &req) {
+		return
+	}
+	if err := h.auth.ResendRegionCode(c.Request.Context(), req.ChallengeToken); err != nil {
+		writeServiceError(c, h.log, err)
+		return
+	}
+	httpx.OK(c, http.StatusAccepted, struct{}{})
 }
 
 // issuedPayload 拼 login/refresh/verify-email 的发行回应。verify-email 不带

@@ -77,6 +77,16 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("auth.step_up.resend_cooldown", "60s")
 	v.SetDefault("auth.step_up.max_attempts", 5)
 	v.SetDefault("auth.step_up.lock_duration", "30m")
+	// auth.region_guard：异地登录地区守卫（票 25）。geoip_db 为空时装配层
+	// 安全降级为关闭（没有数据库文件不拦截登录）。
+	v.SetDefault("auth.region_guard.enabled", true)
+	v.SetDefault("auth.region_guard.geoip_db", "")
+	v.SetDefault("auth.region_guard.geoip_db_v6", "")
+	v.SetDefault("auth.region_guard.granularity", "city")
+	v.SetDefault("auth.region_guard.code_ttl", "10m")
+	v.SetDefault("auth.region_guard.resend_cooldown", "60s")
+	v.SetDefault("auth.region_guard.max_attempts", 5)
+	v.SetDefault("auth.region_guard.lock_duration", "30m")
 	// mail：必填项默认空值，Validate 报错
 	v.SetDefault("mail.smtp.host", "")
 	v.SetDefault("mail.smtp.port", 0)
