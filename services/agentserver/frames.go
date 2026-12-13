@@ -29,13 +29,17 @@ const (
 	FrameMessagesAppend = "messages.append"
 	// FrameMessagesDelta 实时流式增量（票 07，只增不改）：代理把 claude 的
 	// text_delta 折算上传；服务器不落库，只发总线透传给 web。
-	FrameMessagesDelta     = "messages.delta"
-	FramePing              = "ping"
-	FramePong              = "pong"
-	FrameError             = "error"
-	FrameSessionStart      = "session.start"
-	FrameSessionResume     = "session.resume"
-	FrameSessionStop       = "session.stop"
+	FrameMessagesDelta = "messages.delta"
+	FramePing          = "ping"
+	FramePong          = "pong"
+	FrameError         = "error"
+	FrameSessionStart  = "session.start"
+	FrameSessionResume = "session.resume"
+	FrameSessionStop   = "session.stop"
+	// FrameSessionInterrupt 打断当前生成（票 21，spec 决策 33，只增不改）：
+	// 代理只 Interrupt 不关 stdin——进程保留，会话回到可继续状态；与
+	// session.stop 的“打断+关 stdin=杀进程”区分（research 第 7 节）。
+	FrameSessionInterrupt  = "session.interrupt"
 	FrameMessageSend       = "message.send"
 	FrameSessionState      = "session.state"
 	FrameWhitelistAnnounce = "whitelist.announce"

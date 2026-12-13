@@ -35,6 +35,11 @@ type config struct {
 	// interruptMarker 非零时收到 interrupt 控制帧额外发一条 assistant
 	// 事件（deny_interrupt 的代理行为断言用）。
 	interruptMarker bool
+	// interruptAbort 置位时复刻真 CLI 的打断语义（票 21，research 第 7 节）：
+	// interrupt 打断进行中的轮——系统注入打断痕迹文本、result 改出
+	// error_during_execution，进程保持存活等下一条消息。缺省（0）保持旧
+	// 语义（interrupt 只回执、轮照常走完），deny_interrupt 用例不受影响。
+	interruptAbort bool
 	// permCrash 非零时在 can_use_tool 等待决策期间延时退出 1（模拟进程
 	// 在权限等待中崩溃——FAKE_CLAUDE_CRASH_MS 的退出点在收输入之前，
 	// 走不到握手）。
@@ -103,6 +108,9 @@ func envConfig() config {
 	}
 	if v := os.Getenv("FAKE_CLAUDE_INTERRUPT_MARKER"); v != "" && v != "0" {
 		c.interruptMarker = true
+	}
+	if v := os.Getenv("FAKE_CLAUDE_INTERRUPT_ABORT"); v != "" && v != "0" {
+		c.interruptAbort = true
 	}
 	if v := os.Getenv("FAKE_CLAUDE_PERM_CRASH_MS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
@@ -190,6 +198,10 @@ func main() {
 	// （主循环与握手协程并发写 stdout，不排序的话标记可能晚于轮边界，
 	// 测试快照会拿不到）。
 	interruptSeen := make(chan struct{})
+	// abortPending 是 INTERRUPT_ABORT 模式的打断标记（票 21）：interrupt 控
+	// 制帧置位，待发的 result 改走“被打断的轮”（emitInterrupted）；新轮开
+	// 始时复位——空闲期到达的迟到 interrupt 不能打断下一轮。
+	abortPending := false
 
 	// emitInit 出 init 与当下已排队消息的回显（阶段一）。票 20：历史回显
 	// （FAKE_CLAUDE_REPLAY_HIST）紧跟 init、先于真实回显——模拟续开时回放
@@ -283,6 +295,11 @@ func main() {
 						"role": "assistant", "content": []map[string]any{{"type": "text", "text": "INTERRUPT_RECEIVED"}},
 					}})
 				}
+				if cfg.interruptAbort {
+					mu.Lock()
+					abortPending = true
+					mu.Unlock()
+				}
 				select {
 				case <-interruptSeen:
 				default:
@@ -311,6 +328,8 @@ func main() {
 		startTurn := !inTurn
 		if startTurn {
 			inTurn = true
+			// 迟到的 interrupt（空闲期到达）不带进新一轮。
+			abortPending = false
 		}
 		mu.Unlock()
 		if startTurn {
@@ -325,7 +344,7 @@ func main() {
 				resultDelay = 10 * time.Millisecond
 			}
 			turn = time.AfterFunc(initDelay, func() {
-				// 阶段一出 init 与当下全部待发消息的回显，并清空队列；
+				// 阶段一出 init + 当下全部待发消息的回显，并清空队列；
 				// 此后到阶段二之间到达的消息是 steering，随阶段二回显。
 				mu.Lock()
 				initial := append([]string(nil), pending...)
@@ -337,7 +356,13 @@ func main() {
 					steered := append([]string(nil), pending...)
 					pending = nil
 					inTurn = false
+					aborted := abortPending
+					abortPending = false
 					mu.Unlock()
+					if aborted {
+						emitInterrupted(sid, steered)
+						return
+					}
 					emitResult(sid, steered)
 				})
 			})
@@ -349,6 +374,25 @@ func main() {
 		turn.Stop()
 	}
 	os.Exit(0)
+}
+
+// emitInterrupted 出“被打断的轮”（票 21，research 第 7 节实测形态）：排队
+// 消息照常回显，随后是系统注入的打断痕迹文本（无 isReplay），最后 result
+// subtype=error_during_execution、is_error=true——claude 中断当前动作并
+// 返回 result，进程保持存活等下一条消息（与真 CLI 的 Esc 同语义）。
+func emitInterrupted(sid string, texts []string) {
+	for _, t := range texts {
+		writeLine(replayUser(t))
+	}
+	writeLine(map[string]any{"type": "user", "session_id": sid, "message": map[string]any{
+		"role":    "user",
+		"content": []map[string]any{{"type": "text", "text": "[Request interrupted by user for tool use]"}},
+	}})
+	writeLine(map[string]any{
+		"type": "result", "subtype": "error_during_execution", "session_id": sid,
+		"is_error": true, "num_turns": len(texts), "duration_ms": 50, "result": nil,
+		"errors": []string{"[Request interrupted by user for tool use]"},
+	})
 }
 
 // fakeStreamMsgID 是 FAKE_CLAUDE_STREAM_TEXT 模式的固定流 id（message_start

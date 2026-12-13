@@ -383,6 +383,20 @@
     background: var(--surface-2);
     padding: var(--sp-1) var(--sp-2);
   }
+
+  // 停止键（票 21）：运行中替换发送键——方块停止图标（claude code 同款），
+  // 警示红底色传达“打断正在进行的动作”。
+  &__stop {
+    flex-shrink: 0;
+  }
+
+  &__stop-icon {
+    display: block;
+    width: 12px;
+    height: 12px;
+    border-radius: 2px;
+    background: currentColor;
+  }
 }
 
 // 打字光标闪烁；减弱动效偏好下退化为常显光标。

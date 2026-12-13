@@ -394,6 +394,17 @@ export function sendSessionMessage(sessionID: string, text: string): Promise<voi
   }).then(() => undefined)
 }
 
+// interruptSession 打断远程会话的当前生成（remote-agent 票 21，spec 决策 33）：
+// 进程保留——claude 停下当前动作并回 result，状态经轮次事件收敛回已完成，
+// 会话可继续；与“停止会话”（杀进程）不同路。幂等：已 idle 再点无害。
+export function interruptSession(sessionID: string): Promise<void> {
+  return request({
+    method: 'POST',
+    path: `/sessions/${sessionID}/interrupt`,
+    schema: voidSchema,
+  }).then(() => undefined)
+}
+
 // —— 远程代理面板（remote-agent 票 05，spec 3.11）——
 // 后端端点由后续票实现（路径/形状以此处注释为准）：代理面板与新建远程
 // 会话的四个接口都挂在 /agent 前缀下，与代理 WS 通道（ADR-0013）同一

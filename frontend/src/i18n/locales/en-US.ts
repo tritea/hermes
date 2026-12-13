@@ -313,6 +313,9 @@ export default {
     chatEchoDismiss: 'Dismiss',
     chatGenerating: 'Generating…',
     chatAutoResumed: 'Conversation continued — message delivered',
+    // In-chat stop button (remote-agent ticket 21, spec decision 33): interrupts the current generation (process stays alive), not "stop session".
+    chatStop: 'Stop generating',
+    chatStopFailed: 'Failed to stop',
     // Tool step rows (remote-agent ticket 11, spec decision 16): results are collapsed by default; toggle expands/collapses (button title and hint share the wording).
     chatStepExpand: 'Expand',
     chatStepCollapse: 'Collapse',

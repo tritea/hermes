@@ -197,6 +197,29 @@ func (s *Service) StopSession(ctx context.Context, userID, rowID string) error {
 	return nil
 }
 
+// InterruptSession 校验并转发 session.interrupt（票 21，spec 决策 33）：
+// 打断当前生成、进程保留。校验链与 SendMessage/StopSession 完全一致（属主
+// 404 / source=agent / 代理在线 409）；下发 interrupt 帧后即返回——claude
+// 中断当前动作并吐 result，代理照常上报 idle，状态经既有轮次事件收敛。
+// 幂等：claude 对空闲进程 Interrupt 无害（research 第 7 节），重复点击/已
+// idle 再点都安全；代理侧行无存活进程回 unknown_session 错误帧，服务器只
+// 记日志（与 stop 同口径）。
+func (s *Service) InterruptSession(ctx context.Context, userID, rowID string) error {
+	row, ok, err := s.loadAgentSession(ctx, userID, rowID)
+	if err != nil {
+		return err
+	}
+	if !ok || !s.registry.Online(row.APITokenID) {
+		return offlineErr()
+	}
+	s.registry.Send(row.APITokenID, Frame{
+		Type:            FrameSessionInterrupt,
+		ClaudeSessionID: row.SessionKey,
+		SessionRowID:    row.ID,
+	})
+	return nil
+}
+
 // SendMessage 校验并转发 message.send（票 04 发送端点的后端）：属主、
 // source=agent、代理在线，任一不满足按契约回 404/409。204 由传输层在
 // 无错误时返回；下发走注册表队列，代理不在线本来就是 409 前置拦截。

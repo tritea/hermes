@@ -27,6 +27,7 @@ func registerClaudeSessionRoutes(api gin.IRouter, deps Deps) {
 	g.GET("/sessions/:id/events", h.events)
 	g.GET("/sessions/:id/messages", h.messages)
 	g.POST("/sessions/:id/messages", h.sendMessage)
+	g.POST("/sessions/:id/interrupt", h.interruptSession)
 }
 
 type sessionViewHandlers struct {
@@ -221,6 +222,31 @@ func (h *sessionViewHandlers) sendMessage(c *gin.Context) {
 		return
 	}
 	if err := h.agents.SendMessage(c.Request.Context(), userIDOf(c), c.Param("id"), req.Text); err != nil {
+		writeServiceError(c, h.log, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// interruptSession 处理 POST /sessions/{id}/interrupt（票 21，spec 决策 33）：
+// 打断远程会话的当前生成——进程保留，claude 中断当前动作并回 result，状态
+// 随 idle 事件收敛；杀进程（结束会话）仍走会话详情的既有路径。校验链与
+// sendMessage 完全一致：登录用户、属主 404、source=agent 且代理在线 409
+// agent_offline；204 无正文。
+//
+// @Summary     打断远程会话当前生成
+// @Description 给属主一条远程会话（source=agent）打断当前生成（票 21，spec 决策 33）：校验链与发送端点完全一致（属主 404、非代理会话或代理离线 409 agent_offline），经代理通道下发 session.interrupt 帧——代理只 Interrupt 不关 stdin，进程保留、会话回到可继续状态；claude 吐出的 result 照常落库，状态经既有轮次事件收敛。幂等：已 idle 再点无害（claude 对空闲进程 Interrupt 无害）。
+// @Tags        会话
+// @Produce     json
+// @Security    BearerAuth
+// @Param       id   path     string true "会话行 ID"
+// @Success     204  {object} httpx.Envelope
+// @Failure     401  {object} httpx.Envelope "unauthorized"
+// @Failure     404  {object} httpx.Envelope "not_found：会话不存在或不属于当前用户"
+// @Failure     409  {object} httpx.Envelope "agent_offline：非代理会话，或代理离线"
+// @Router      /api/v1/sessions/{id}/interrupt [post]
+func (h *sessionViewHandlers) interruptSession(c *gin.Context) {
+	if err := h.agents.InterruptSession(c.Request.Context(), userIDOf(c), c.Param("id")); err != nil {
 		writeServiceError(c, h.log, err)
 		return
 	}

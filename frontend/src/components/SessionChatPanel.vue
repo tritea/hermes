@@ -27,11 +27,17 @@
 // ——痕迹拉取/消息拉取按会话行 ID 工作，hook 会话同样成立；唯一的来源
 // 差异是输入端（消息端点只认代理会话），以具名插槽把 composer 区域交给
 // 调用方替换（分叉续开卡），缺省内容不变。
+//
+// 停止键（remote-agent 票 21，spec 决策 33）：会话 running 时发送键位置
+// 切换为停止键（方块停止图标，claude code 同款）；点击 POST
+// /sessions/{id}/interrupt 只打断当前生成（进程保留），乐观清掉“正在
+// 生成”指示，等轮次状态事件收敛（running→false）后发送键恢复；失败
+// toast 可重试。非运行态不显示停止键。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { listSessionMessages, sendSessionMessage } from '@/api/endpoints'
+import { interruptSession, listSessionMessages, sendSessionMessage } from '@/api/endpoints'
 import type { AgentMessage, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import ChatPermissionCard from '@/components/ChatPermissionCard.vue'
@@ -452,6 +458,43 @@ function nextEchoID(): string {
   }
   return `echo-${echoCounter}-${Date.now()}`
 }
+
+// —— 停止生成（remote-agent 票 21，spec 决策 33）——
+
+// stopping 是 interrupt 请求的在途门（防重复提交）；stopRequested 是乐观
+// 收敛标记：点击即置位——“正在生成”指示立刻消失（不等状态事件），待
+// running prop 随状态事件收敛（轮次信号→详情刷新→state=idle）后复位，
+// 发送键随之恢复。服务端幂等（claude 对空闲进程 Interrupt 无害），收敛前
+// 的重复点击即使漏过门也无害。
+const stopping = ref(false)
+const stopRequested = ref(false)
+
+// stopGenerating 点停止键：POST interrupt 只打断当前生成（进程保留），
+// 与会话详情的“停止会话”（杀进程）不同路。失败 toast 并复位乐观标记
+// （指示恢复），停止键仍在，可重试。
+async function stopGenerating(): Promise<void> {
+  if (stopping.value || stopRequested.value) return
+  stopping.value = true
+  stopRequested.value = true
+  try {
+    await interruptSession(props.sessionID)
+  } catch (err) {
+    stopRequested.value = false
+    showToast(err instanceof ApiError ? err.message : t('sessions.chatStopFailed'))
+  } finally {
+    stopping.value = false
+  }
+}
+
+// running 任意方向变化都意味着状态已收敛：转 false（本条停止生效，轮次
+// 信号把会话带回已完成）或重新转 true（新一轮开始）都让乐观标记让位给
+// 真实状态。
+watch(
+  () => props.running,
+  () => {
+    stopRequested.value = false
+  },
+)
 </script>
 
 <template>
@@ -622,7 +665,7 @@ function nextEchoID(): string {
           {{ t('sessions.chatEnded') }}
         </span>
         <template v-else-if="running">
-          <span class="session-chat__generating" data-testid="chat-generating">
+          <span v-if="!stopRequested" class="session-chat__generating" data-testid="chat-generating">
             <span class="session-chat__generating-dots" aria-hidden="true">●</span>
             {{ t('sessions.chatGenerating') }}
           </span>
@@ -641,7 +684,26 @@ function nextEchoID(): string {
             :placeholder="t('sessions.chatPlaceholder')"
             data-testid="chat-input"
           />
+          <!-- 运行中：发送键位置切换为停止键（票 21，spec 决策 33）——方块
+               停止图标，claude code 同款交互。点击只打断当前生成（interrupt，
+               进程保留），与会话详情的“停止会话”（杀进程）不同路。在途
+               （stopping）禁用防重复提交；失败 toast 后可重试。 -->
           <van-button
+            v-if="running && !ended"
+            round
+            type="danger"
+            size="small"
+            class="session-chat__stop"
+            :disabled="stopping"
+            :aria-label="t('sessions.chatStop')"
+            :title="t('sessions.chatStop')"
+            data-testid="chat-stop"
+            @click="stopGenerating"
+          >
+            <span class="session-chat__stop-icon" aria-hidden="true"></span>
+          </van-button>
+          <van-button
+            v-else
             round
             type="primary"
             size="small"

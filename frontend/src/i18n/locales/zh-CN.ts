@@ -315,6 +315,10 @@ export default {
     chatEchoDismiss: '撤下',
     chatGenerating: '正在生成…',
     chatAutoResumed: '会话已续开，消息已送达',
+    // 对话内停止键（remote-agent 票 21，spec 决策 33）：打断当前生成（进程
+    // 保留），不是停止会话。
+    chatStop: '停止生成',
+    chatStopFailed: '停止失败',
     // 工具步骤行（remote-agent 票 11，spec 决策 16）：结果行默认折叠，
     // 点击展开/收起（按钮 title 与提示小字共用）。
     chatStepExpand: '展开',

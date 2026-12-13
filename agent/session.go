@@ -167,6 +167,10 @@ func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 		m.handleResume(frame)
 	case agentserver.FrameSessionStop:
 		m.handleStop(frame)
+	case agentserver.FrameSessionInterrupt:
+		// 票 21（spec 决策 33）：打断当前生成，进程保留——与 stop 的本质
+		// 区别就在这一分支不碰 stdin。
+		m.handleInterrupt(frame)
 	case agentserver.FrameMessageSend:
 		m.handleMessageSend(frame)
 	case agentserver.FramePing:
@@ -367,6 +371,27 @@ func (m *SessionManager) handleStop(frame agentserver.Frame) {
 	}
 	_ = sess.proc.Interrupt()
 	_ = sess.proc.CloseStdin()
+}
+
+// handleInterrupt 处理 session.interrupt（票 21，spec 决策 33）：只打断当
+// 前轮（Interrupt），**不 CloseStdin**——进程保留，claude 中断当前动作并
+// 吐 result（research 第 7 节），会话循环照常走轮边界：打断痕迹与 result
+// 摘要落库、状态收敛 idle、会话可继续。这是与 handleStop 的本质区别：
+// stop = Interrupt+CloseStdin（打断后进程在当前轮结束即退出，web 可
+// resume）；interrupt = claude code 的 Esc 等价（下一轮零启动成本）。
+// 幂等：claude 对空闲进程 Interrupt 无害（已 idle 再点安全）；行无存活
+// 进程回 unknown_session（服务器只记日志，与 stop 同口径）。
+func (m *SessionManager) handleInterrupt(frame agentserver.Frame) {
+	m.mu.Lock()
+	sess, ok := m.sessions[frame.SessionRowID]
+	m.mu.Unlock()
+	if !ok || sess.state == stateExited {
+		m.sessionError(frame, "unknown_session")
+		return
+	}
+	if err := sess.proc.Interrupt(); err != nil {
+		m.cfg.Log.Warn("failed to interrupt claude", "row_id", sess.rowID, "err", err)
+	}
 }
 
 // cwdAllowed 报告目录是否可用来 spawn（票 12，spec 增补 III 决策 17：
