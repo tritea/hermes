@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/contextx"
 	"git.podcode.net/podcode/hermes/services"
 )
 
@@ -97,6 +98,7 @@ func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage 
 		SessionRowID:    row.ID,
 		Cwd:             row.CWD,
 		Text:            firstMessage,
+		ClientIP:        contextx.IP(ctx),
 	}) {
 		// 在线检查与入队之间连接可能断开/队列满：按 409 返回，调用方据此
 		// 清理刚建的会话行（票 05b 的孤儿行处理）。
@@ -173,6 +175,7 @@ func (s *Service) sendResumeFrame(ctx context.Context, userID string, target *mo
 		Cwd:             sourceCWD,
 		Fork:            fork,
 		ImportHistory:   importHistory,
+		ClientIP:        contextx.IP(ctx),
 	}) {
 		// 与 StartSession 同一兜底：入队失败按 409，调用方标记目标行 ended。
 		return offlineErr()
@@ -193,6 +196,7 @@ func (s *Service) StopSession(ctx context.Context, userID, rowID string) error {
 		Type:            FrameSessionStop,
 		ClaudeSessionID: row.SessionKey,
 		SessionRowID:    row.ID,
+		ClientIP:        contextx.IP(ctx),
 	})
 	return nil
 }
@@ -216,6 +220,7 @@ func (s *Service) InterruptSession(ctx context.Context, userID, rowID string) er
 		Type:            FrameSessionInterrupt,
 		ClaudeSessionID: row.SessionKey,
 		SessionRowID:    row.ID,
+		ClientIP:        contextx.IP(ctx),
 	})
 	return nil
 }
@@ -247,6 +252,37 @@ func (s *Service) SendMessage(ctx context.Context, userID, rowID, text string) e
 		SessionRowID:    row.ID,
 		Cwd:             row.CWD,
 		Text:            trimmed,
+		ClientIP:        contextx.IP(ctx),
 	})
 	return nil
+}
+
+// StopAllSessions 停止属主名下全部活跃远程会话（票 23 C0“停止全部”）：
+// 列出 active（running/waiting/idle）且 source=agent 的会话行，对代理在线
+// 的逐一下发 session.stop，返回已下发的条数（代理离线的行无法送达，不
+// 计数也不报错——离线代理的行本来就在下线时被标 ended）。安全操作：不受
+// 限流约束，也不要求逐一属主校验（清单查询本身已按属主过滤）。
+func (s *Service) StopAllSessions(ctx context.Context, userID string) (int, error) {
+	if s.agentTokens == nil || s.sessionAdmin == nil {
+		return 0, internalErr()
+	}
+	rows, err := s.sessionAdmin.ListActiveAgentSessions(ctx, userID)
+	if err != nil {
+		return 0, fmt.Errorf("failed to list active agent sessions: %w", err)
+	}
+	stopped := 0
+	for _, row := range rows {
+		if !s.registry.Online(row.APITokenID) {
+			continue // 离线代理的行无法送达：不计入 stopped
+		}
+		if s.registry.Send(row.APITokenID, Frame{
+			Type:            FrameSessionStop,
+			ClaudeSessionID: row.SessionKey,
+			SessionRowID:    row.ID,
+			ClientIP:        contextx.IP(ctx),
+		}) {
+			stopped++
+		}
+	}
+	return stopped, nil
 }

@@ -18,6 +18,7 @@ import (
 	"git.podcode.net/podcode/hermes/pkg/clock"
 	"git.podcode.net/podcode/hermes/pkg/config"
 	"git.podcode.net/podcode/hermes/pkg/migrate"
+	"git.podcode.net/podcode/hermes/pkg/ratelimit"
 	cleanupstore "git.podcode.net/podcode/hermes/repository/cleanup"
 	servicesaccount "git.podcode.net/podcode/hermes/services/account"
 	servicesnotify "git.podcode.net/podcode/hermes/services/notify"
@@ -102,6 +103,9 @@ func Build(cfg *config.Config, db *gorm.DB, deps Deps) (*App, error) {
 		Events:           services.UserFeed,
 		Wake:             newBusWake(services.Realtime),
 		Realtime:         services.Realtime,
+		// 票 23 C0：远程动作的每用户令牌桶（建会话/续开/发消息共享）。
+		// RateLimitPerMinute <= 0 视为关闭（测试装配缺省关闭）。
+		AgentRateLimit: newAgentRateLimiter(deps.Clock, cfg.Agent),
 	})
 	if err != nil {
 		return nil, err
@@ -162,6 +166,16 @@ func (a *App) Close() error {
 		return fmt.Errorf("failed to close database: %w", err)
 	}
 	return nil
+}
+
+// newAgentRateLimiter 构造远程动作的每用户限流器（票 23 C0）：速率
+// rate_limit_per_minute、桶容量 rate_limit_burst（缺省取速率）；每分钟
+// <= 0 视为关闭（返回 nil，中间件直通）。测试装配把速率设 0 即关闭。
+func newAgentRateLimiter(clock clock.Clock, agent config.AgentConfig) *ratelimit.Limiter {
+	if agent.RateLimitPerMinute <= 0 {
+		return nil
+	}
+	return ratelimit.NewLimiterBurst(clock, agent.RateLimitPerMinute, time.Minute, agent.RateLimitBurst)
 }
 
 // readiness 实现 transports/http.Readiness：ping 数据库并确认迁移是最新。

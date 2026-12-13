@@ -139,8 +139,14 @@ func envConfig() config {
 	return c
 }
 
-// main 的 argv 里扫描 --session-id / --resume / --fork-session（与真 CLI
+// sessionIDFromArgs 在 argv 里扫描 --session-id / --resume / --fork-session（与真 CLI
 // 同名的参数决定 init 里的 session_id）。
+//
+// 票 23：argv 里出现 --strict-mcp-config / --mcp-config <path> / --settings
+// <path> / --tools <list> / --disallowedTools <list> 时假 claude 原样忽略
+// （上面的 switch 只认 --version/--resume/--session-id/--fork-session，新
+// 旗标与其取值不匹配任何分支，不会崩溃）——真 CLI 的收窄行为由 research
+// §12 实测钉住，假 claude 只需对新旗标保持沉默。
 func sessionIDFromArgs(args []string, base string) string {
 	hasResume, hasFork := false, false
 	resumeValue := ""
@@ -178,6 +184,12 @@ func main() {
 			fmt.Println(cfg.version)
 			return
 		}
+	}
+	// 票 23：环境转储模式（子进程环境净化的真子进程断言）——测试把
+	// FAKE_CLAUDE_DUMP_ENV_FILE 指到临时文件，假 claude 启动时把收到的
+	// 完整环境逐行写入，测试据此断言密钥类变量不可见、白名单变量可见。
+	if dump := os.Getenv("FAKE_CLAUDE_DUMP_ENV_FILE"); dump != "" {
+		_ = dumpEnv(dump)
 	}
 	sid := sessionIDFromArgs(args, cfg.sessionID)
 
@@ -551,6 +563,11 @@ func writeLine(v map[string]any) {
 		return
 	}
 	fmt.Println(string(raw))
+}
+
+// dumpEnv 把收到的完整环境逐行写入目标文件（票 23 的环境净化断言用）。
+func dumpEnv(path string) error {
+	return os.WriteFile(path, []byte(strings.Join(os.Environ(), "\n")), 0o600)
 }
 
 // newUUID 生成 v4 UUID（分叉续开的新会话 ID）。

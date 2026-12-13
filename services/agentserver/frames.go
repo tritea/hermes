@@ -165,9 +165,17 @@ type Frame struct {
 	// （name 是目录名，path 是完整路径——前端直接用作会话 cwd）。
 	Dirs []DirEntry `json:"dirs,omitempty"`
 	// Error 是错误帧的错误键（unknown_frame / invalid_frame / bad_frame /
-	// unknown_session / internal）；Received 回显收到的未知帧类型。
+	// unknown_session / internal / mode_off / agent_paused / rate_limited，
+	// 票 23）；Received 回显收到的未知帧类型。
 	Error    string `json:"error,omitempty"`
 	Received string `json:"received,omitempty"`
+	// 以下为票 23 的安全字段（只增不改）。Risk/RiskReasons 是代理在本机
+	// 判定的风险分级与原因（红色判定在本机，不依赖服务器标记，票 23；
+	// 服务器/UI 只展示）；ClientIP 是服务器在指令帧上透传的来源 IP（代理
+	// 的本机审计按它记录"谁发起"）。
+	Risk        string   `json:"risk,omitempty"`
+	RiskReasons []string `json:"risk_reasons,omitempty"`
+	ClientIP    string   `json:"client_ip,omitempty"`
 }
 
 // ResumableSession 是一条本地 transcript 的只读元数据（票 05b、ADR-0014）：

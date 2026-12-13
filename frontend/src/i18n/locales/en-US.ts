@@ -466,6 +466,13 @@ export default {
     // row sharing the same key.
     takenOverMark: 'Taken over',
     resumeFailed: 'Could not continue',
+    // Stop all remote conversations (ticket 23): one-shot action in the L1
+    // header behind a confirm; the toast reports how many were stopped.
+    stopAll: 'Stop all remote conversations',
+    stopAllTitle: 'Stop all remote conversations?',
+    stopAllWarn: 'This stops every remote conversation currently running on this computer. Continue?',
+    stopAllConfirm: 'Stop all',
+    stopAllDone: 'Stopped {n} remote conversations',
   },
   settings: {
     title: 'Settings',

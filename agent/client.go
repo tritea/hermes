@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -39,6 +40,10 @@ type ClientConfig struct {
 	Token     string // hermes_ 明文（首帧认证）
 	Clock     clock.Clock
 	Log       *slog.Logger
+	// ServerFingerprint 是服务器证书的 SHA-256 指纹（票 23，可选）：非空时
+	// 拨号只信任叶子证书指纹完全匹配的服务器（钉扎，替代 CA 链验证）——
+	// 冒充服务器/被替换证书的中间人在升级前即被拒。
+	ServerFingerprint string
 	// BackoffBase/BackoffCap 是重连退避的起点与封顶（0 用默认）。
 	BackoffBase time.Duration
 	BackoffCap  time.Duration
@@ -308,19 +313,64 @@ func (c *Client) connectOnce(ctx context.Context) (authed bool, err error) {
 	return authed, fmt.Errorf("read loop ended: %w", readErr)
 }
 
-// dial 拨号到代理通道端点：服务器地址归一成 ws(s)://…/api/v1/agent/ws。
+// dial 拨号到代理通道端点：先过通道门禁（明文 ws 仅限 loopback，票 23），
+// 服务器地址归一成 ws(s)://…/api/v1/agent/ws；配置了证书指纹时改用钉扎
+// 客户端（升级前校验叶子证书 SHA-256，票 23）。
 func (c *Client) dial(ctx context.Context) (*websocket.Conn, error) {
 	u, err := agentWSURL(c.cfg.ServerURL)
 	if err != nil {
 		return nil, err
 	}
+	// WHY 每次重连都重验：配置可能在重启间变化，校验是纯本地判定，成本
+	// 可忽略；拒绝发生在任何字节发出之前（升级前）。
+	if err := validateServerTransport(u); err != nil {
+		return nil, err
+	}
 	conn, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{
-		HTTPClient: &http.Client{Transport: &http.Transport{}}, // 不走系统代理
+		HTTPClient: c.httpTransport(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial %s: %w", u, err)
 	}
 	return conn, nil
+}
+
+// httpTransport 构造拨号用 HTTP 客户端（票 23）：默认不走系统代理；配置了
+// 证书指纹时启用钉扎——VerifyConnection 用叶子证书 SHA-256 比对配置指纹
+// （归一冒号/空白/大小写后），替代 CA 链验证。指纹钉扎比 CA 链更严：证书
+// 被任何 CA 签发但指纹不符的中间人一律拒绝。
+func (c *Client) httpTransport() *http.Client {
+	if strings.TrimSpace(c.cfg.ServerFingerprint) == "" {
+		return &http.Client{Transport: &http.Transport{}}
+	}
+	want := normalizeFingerprint(c.cfg.ServerFingerprint)
+	return &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{
+			// WHY InsecureSkipVerify：指纹钉扎本身就是验证——叶子证书的
+			// SHA-256 必须与部署者在本机配置里的指纹逐字节一致，任何 CA
+			// 签发的其他证书都过不了。#nosec G402
+			InsecureSkipVerify: true, // #nosec G402 -- 指纹钉扎替代 CA 链验证
+			VerifyConnection: func(cs tls.ConnectionState) error {
+				if len(cs.PeerCertificates) == 0 {
+					return errors.New("server presented no certificate")
+				}
+				got := sha256Hex(cs.PeerCertificates[0].Raw)
+				if got != want {
+					return fmt.Errorf("服务器证书指纹不匹配：期望 %s，实际 %s", shortFP(want), shortFP(got))
+				}
+				return nil
+			},
+		},
+	}}
+}
+
+// shortFP 取指纹前 12 位（日志/错误里的短形态）。测试辅助收口在
+// security.go，生产路径只用于可读性。
+func shortFP(fp string) string {
+	if len(fp) > 12 {
+		return fp[:12] + "…"
+	}
+	return fp
 }
 
 // agentWSURL 把 http(s)/ws(s) 的服务器地址归一成代理通道的 WS 地址。

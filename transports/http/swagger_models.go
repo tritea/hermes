@@ -626,6 +626,12 @@ type AgentSessionCreatedDoc struct {
 	ClaudeSessionID string `json:"claude_session_id" example:"3f1c2a9e-7d4b-4e2a-9f00-1a2b3c4d5e6f"`
 }
 
+// AgentStopAllDoc 是 POST /agent/sessions/stop-all 的回应（票 23）：stopped
+// 是成功送达停止指令的活跃远程会话数。
+type AgentStopAllDoc struct {
+	Stopped int `json:"stopped" example:"2"`
+}
+
 // AgentDirDoc 是 GET /agent/dirs 的一行（票 12）：白名单根下的一条直属
 // 子目录，path 是完整路径（前端直接用作新建会话的 folder）。
 type AgentDirDoc struct {

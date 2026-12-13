@@ -113,6 +113,12 @@ type AgentConfig struct {
 	MaxUnauthPerIP int `mapstructure:"max_unauth_per_ip"`
 	// ResumableTimeout 是 HTTP 等待代理回报可续开列表的上限（票 05b：10 秒）。
 	ResumableTimeout time.Duration `mapstructure:"resumable_timeout"`
+	// RateLimitPerMinute 是每用户对“建远程会话/续开/发消息”的限流速率
+	//（票 23 C0：令牌桶，每分钟补充；0 = 关闭，测试用）。默认 60。
+	RateLimitPerMinute int `mapstructure:"rate_limit_per_minute"`
+	// RateLimitBurst 是限流桶容量（票 23）：允许的短时突发；缺省取
+	// RateLimitPerMinute。停止全部等安全操作不限流（急停永远可达）。
+	RateLimitBurst int `mapstructure:"rate_limit_burst"`
 }
 
 // WebPushConfig 是浏览器推送的 VAPID 凭据，可选。

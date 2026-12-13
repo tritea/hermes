@@ -57,6 +57,8 @@ type agentFrame struct {
 	Resumables []agentResumable `json:"resumables,omitempty"`
 	// 票 12 的子目录列举字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
 	Dirs []agentDir `json:"dirs,omitempty"`
+	// 票 23 的安全字段（黑盒视角）：指令帧的来源 IP 透传。
+	ClientIP string `json:"client_ip,omitempty"`
 }
 
 // agentDir 是 dir.report 里一条直属子目录的黑盒视图（票 12）。

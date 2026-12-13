@@ -23,6 +23,7 @@ import {
   listClaudeSessions,
   listResumableSessions,
   resumeAgentSession,
+  stopAllAgentSessions,
 } from '@/api/endpoints'
 import type { AgentDir, AgentProxy, ResumableSession, SessionSummary } from '@/api/schema'
 import {
@@ -385,6 +386,35 @@ function openSession(id: string): void {
 function goAccess(): void {
   void router.push('/tokens')
 }
+
+// stopAll 停止全部远程对话（票 23）：L1 头部的一次性动作——确认弹窗写明
+// 影响范围，确认后调服务端批量停止；完成按条数提示并刷新会话列表。取消
+// 即返回，不发请求。
+const stoppingAll = ref(false)
+
+async function stopAll(): Promise<void> {
+  if (stoppingAll.value) return
+  try {
+    await showConfirmDialog({
+      title: t('agentPanel.stopAllTitle'),
+      message: t('agentPanel.stopAllWarn'),
+      confirmButtonText: t('agentPanel.stopAllConfirm'),
+      cancelButtonText: t('common.cancel'),
+    })
+  } catch {
+    return // 用户取消：弹窗 reject，什么都不做
+  }
+  stoppingAll.value = true
+  try {
+    const res = await stopAllAgentSessions()
+    showToast(t('agentPanel.stopAllDone', { n: res.stopped }))
+    void silentPullSessions()
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
+  } finally {
+    stoppingAll.value = false
+  }
+}
 </script>
 
 <template>
@@ -421,9 +451,20 @@ function goAccess(): void {
       <template v-if="level === 'proxies'">
         <header class="sessions-drilldown__head">
           <h2 class="sessions-drilldown__title">{{ t('agentPanel.title') }}</h2>
-          <van-button size="small" plain class="sessions-drilldown__refresh" data-testid="agent-refresh" @click="refreshDrilldown">
-            {{ t('common.refresh') }}
-          </van-button>
+          <div class="sessions-drilldown__actions">
+            <van-button
+              size="small"
+              plain
+              type="danger"
+              class="sessions-drilldown__stopall"
+              data-testid="agent-stop-all"
+              :disabled="stoppingAll"
+              @click="stopAll"
+            >{{ t('agentPanel.stopAll') }}</van-button>
+            <van-button size="small" plain class="sessions-drilldown__refresh" data-testid="agent-refresh" @click="refreshDrilldown">
+              {{ t('common.refresh') }}
+            </van-button>
+          </div>
         </header>
         <div class="sessions-drilldown__cards">
           <AgentProxyCard v-for="proxy in proxies" :key="proxy.agent_id" :proxy="proxy" @open="openProxy(proxy)" />
@@ -610,6 +651,13 @@ function goAccess(): void {
     font-weight: 600;
     color: var(--ink-1);
     margin: 0;
+  }
+
+  // 头部动作组（票 23）：停止全部（危险动作）与刷新并排。
+  &__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
   }
 
   &__cards {

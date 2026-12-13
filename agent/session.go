@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -42,6 +43,11 @@ type SessionConfig struct {
 	// 两侧的用例不靠真实等待。与 Clock 分立：守卫是取一次现在时刻的纯读，
 	// 用不到 Clock 的计时器能力。
 	Now func() time.Time
+	// Security 是本机安全策略（票 23）：零值由 NewSessionManager 统一落
+	// 默认（standard 档、默认 env 白名单、限额 60/h）。
+	Security SecurityConfig
+	// Audit 是本机审计（票 23）：nil = 不写文件（单测缺省），Record 是空操作。
+	Audit *AuditLog
 }
 
 // sessionState 是代理侧会话状态（agentserver 的封闭词汇）。
@@ -135,6 +141,12 @@ type SessionManager struct {
 	msgSeqCounter int64
 	// projectsRoot 是票 05b transcript 扫描的根（构造时解析一次）。
 	projectsRoot string
+	// msgTimes 是远程指令的滑动窗口（票 23）：session.start 与 message.send
+	// 的到达时刻，超窗修剪；max_messages_per_hour 超限回 rate_limited。
+	msgTimes []time.Time
+	// paused 是急停哨兵的本地缓存（票 23）：PauseCheck/WatchPause 察觉
+	// 哨兵出现时置位并打断运行中的会话。
+	paused bool
 }
 
 // NewSessionManager 构造会话管理器；MaxSessions 非正数回默认 3。
@@ -151,6 +163,9 @@ func NewSessionManager(cfg SessionConfig) *SessionManager {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	// 票 23：安全策略零值统一落默认（standard 档、默认 env 白名单、限额
+	// 60/h）；strict 在 Resolved 内强制红=禁止。
+	cfg.Security = cfg.Security.Resolved()
 	return &SessionManager{
 		sessions:     map[string]*managedSession{},
 		cfg:          cfg,
@@ -178,7 +193,18 @@ func (m *SessionManager) sessionError(frame agentserver.Frame, code string) {
 }
 
 // HandleCommand 处理服务器下发的一条指令帧（client 的读循环串行调用）。
+// 票 23：start/resume/send 三类远程指令先过本机策略入口门（mode=off 拒
+// 一切、急停哨兵激活回 agent_paused、滑动窗口超限回 rate_limited）；
+// stop/interrupt 是安全操作，永远放行（急停语义：随时能停）。
 func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
+	switch frame.Type {
+	case agentserver.FrameSessionStart, agentserver.FrameSessionResume, agentserver.FrameMessageSend:
+		// 票 23 入口门：拒绝时只回错误帧，处理器与审计都不再走。
+		if code := m.remoteGateCode(frame); code != "" {
+			m.sessionError(frame, code)
+			return
+		}
+	}
 	switch frame.Type {
 	case agentserver.FrameSessionStart:
 		m.handleStart(frame)
@@ -262,7 +288,10 @@ func (m *SessionManager) handleResume(frame agentserver.Frame) {
 		m.sessionError(frame, "invalid_frame")
 		return
 	}
-	if !frame.Fork && m.takeoverBlockedByActivity(frame.Cwd, frame.ClaudeSessionID) {
+	// 票 23：when_local_active 是票 22 守卫的开关——deny（默认）执行 mtime
+	// 检查；allow 显式放行（用户明确接受并发写风险，本机配置权威）。
+	guardEnabled := m.cfg.Security.WhenLocalActive != SecurityLocalAllow
+	if !frame.Fork && guardEnabled && m.takeoverBlockedByActivity(frame.Cwd, frame.ClaudeSessionID) {
 		m.cfg.Log.Warn("takeover rejected: transcript active recently",
 			"row_id", frame.SessionRowID, "claude_session_id", frame.ClaudeSessionID)
 		m.SendFrame(agentserver.Frame{
@@ -329,9 +358,30 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 	if !m.reserveSlot(frame) {
 		return errors.New("session_limit")
 	}
-	proc, err := spawnClaude(context.Background(), m.cfg.ClaudePath, frame.Cwd,
-		claudeArgs(kind, frame.ClaudeSessionID))
+	// 票 23 最小权限：工具面收窄（MCP 隔离 / settings ask/deny / observe
+	// 只读工具 / deny 裸名移除）+ 环境净化（env_allow 白名单）。临时 JSON
+	// 文件随进程退出删除。
+	sec, err := buildSecuritySpawn(m.cfg.Security)
 	if err != nil {
+		m.releaseSlot(frame.SessionRowID)
+		m.cfg.Log.Warn("failed to build security spawn args", "row_id", frame.SessionRowID, "err", err)
+		return errors.New("spawn_failed")
+	}
+	args := claudeArgs(kind, frame.ClaudeSessionID)
+	if sec != nil {
+		args = append(args, sec.args...)
+	}
+	env := buildClaudeEnv(os.Environ(), m.cfg.Security.EnvAllow)
+	spawnOpts := []ClaudeSpawnOption{WithEnv(env)}
+	if sec != nil && sec.tempDir != "" {
+		spawnOpts = append(spawnOpts, WithCleanup(sec.cleanup))
+	}
+	proc, err := spawnClaude(context.Background(), m.cfg.ClaudePath, frame.Cwd,
+		args, spawnOpts...)
+	if err != nil {
+		if sec != nil {
+			sec.cleanup()
+		}
 		m.releaseSlot(frame.SessionRowID)
 		m.cfg.Log.Warn("failed to spawn claude", "row_id", frame.SessionRowID, "kind", kind, "err", err)
 		return errors.New("spawn_failed")
@@ -431,7 +481,7 @@ func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
 }
 
 // handleStop 处理 session.stop：interrupt（research 第 7 节）并关 stdin；
-// 进程退出后由会话循环上报 exited。
+// 进程退出后由会话循环上报 exited。票 23：本机审计记录远程发起的停止。
 func (m *SessionManager) handleStop(frame agentserver.Frame) {
 	m.mu.Lock()
 	sess, ok := m.sessions[frame.SessionRowID]
@@ -440,6 +490,11 @@ func (m *SessionManager) handleStop(frame agentserver.Frame) {
 		m.sessionError(frame, "unknown_session")
 		return
 	}
+	m.cfg.Audit.Record(AuditEntry{
+		Action:       "session.stop",
+		SessionRowID: frame.SessionRowID,
+		ClientIP:     frame.ClientIP,
+	})
 	_ = sess.proc.Interrupt()
 	_ = sess.proc.CloseStdin()
 }
@@ -454,15 +509,25 @@ func (m *SessionManager) handleStop(frame agentserver.Frame) {
 // 进程回 unknown_session（服务器只记日志，与 stop 同口径）。
 func (m *SessionManager) handleInterrupt(frame agentserver.Frame) {
 	m.mu.Lock()
-	sess, ok := m.sessions[frame.SessionRowID]
+	sess, ok := m.sessions[rowIDOf(frame)]
 	m.mu.Unlock()
 	if !ok || sess.state == stateExited {
 		m.sessionError(frame, "unknown_session")
 		return
 	}
+	m.cfg.Audit.Record(AuditEntry{
+		Action:       "session.interrupt",
+		SessionRowID: rowIDOf(frame),
+		ClientIP:     frame.ClientIP,
+	})
 	if err := sess.proc.Interrupt(); err != nil {
 		m.cfg.Log.Warn("failed to interrupt claude", "row_id", sess.rowID, "err", err)
 	}
+}
+
+// rowIDOf 取指令帧的会话行 ID（审计取值的收口点，票 23）。
+func rowIDOf(frame agentserver.Frame) string {
+	return frame.SessionRowID
 }
 
 // cwdAllowed 报告目录是否可用来 spawn（票 12，spec 增补 III 决策 17：
@@ -768,6 +833,33 @@ func (m *SessionManager) relayPermission(sess *managedSession, ask permissionAsk
 		delete(sess.perms, ask.ToolUseID)
 		m.mu.Unlock()
 	}()
+	// 票 23 本机策略门：deny 规则 / observe 只读 / 红色档位命中即直接回
+	// 拒绝回执——不转发服务器（本机是策略权威，网页不可改本机硬策略）。
+	risk, reasons, denyMsg, denyReason := m.evaluateLocalPolicy(ask.ToolName, ask.Input)
+	if denyMsg != "" {
+		if err := sess.proc.RespondPermission(ask.RequestID, permissionReply{
+			Allow:   false,
+			Message: denyMsg,
+		}); err != nil {
+			m.cfg.Log.Warn("failed to write local deny control_response", "row_id", sess.rowID, "err", err)
+		}
+		m.cfg.Audit.Record(AuditEntry{
+			Action:       "policy.denied",
+			Tool:         ask.ToolName,
+			Risk:         risk,
+			Decision:     "deny",
+			Reason:       denyReason,
+			SessionRowID: sess.rowID,
+		})
+		return
+	}
+	// 放行：请求帧带本机判定的 risk / risk_reasons（服务器与网页只展示）。
+	m.cfg.Audit.Record(AuditEntry{
+		Action:       "permission.request",
+		SessionRowID: sess.rowID,
+		Tool:         ask.ToolName,
+		Risk:         risk,
+	})
 	m.SendFrame(agentserver.Frame{
 		Type:            agentserver.FramePermissionRequest,
 		SessionRowID:    rowID,
@@ -775,10 +867,20 @@ func (m *SessionManager) relayPermission(sess *managedSession, ask permissionAsk
 		ToolUseID:       ask.ToolUseID,
 		ToolName:        ask.ToolName,
 		ToolInput:       ask.Input,
+		Risk:            risk,
+		RiskReasons:     reasons,
 	})
 	select {
 	case decision := <-wait:
 		allow := decision.Decision == agentserver.PermissionDecisionAllow
+		m.cfg.Audit.Record(AuditEntry{
+			Action:       "permission.decision",
+			SessionRowID: sess.rowID,
+			ClientIP:     decision.ClientIP,
+			Tool:         ask.ToolName,
+			Decision:     decision.Decision,
+			Reason:       decisionReasonOf(decision),
+		})
 		err := sess.proc.RespondPermission(ask.RequestID, permissionReply{
 			Allow:        allow,
 			Message:      decision.Message,
@@ -906,5 +1008,171 @@ func (m *SessionManager) Shutdown(grace time.Duration) {
 		case <-deadline:
 			_ = p.Kill()
 		}
+	}
+}
+
+// —— 本机安全策略（票 23） ——
+
+// auditActionOf 把指令帧型折成审计动作封闭词汇（票 23）。
+func auditActionOf(frameType string) string {
+	switch frameType {
+	case agentserver.FrameSessionStart:
+		return "session.start"
+	case agentserver.FrameSessionResume:
+		return "session.resume"
+	case agentserver.FrameMessageSend:
+		return "message.send"
+	case agentserver.FrameSessionStop:
+		return "session.stop"
+	case agentserver.FrameSessionInterrupt:
+		return "session.interrupt"
+	default:
+		return frameType
+	}
+}
+
+// remoteGateIP 取指令帧上的来源 IP（服务器透传，票 23）。
+func remoteGateIP(frame agentserver.Frame) string {
+	return frame.ClientIP
+}
+
+// remoteGateCode 是远程指令的入口门（票 23）：mode=off 拒绝一切远程指令
+// （错误码 mode_off）；急停哨兵激活回 agent_paused；滑动窗口超限回
+// rate_limited。返回空串=放行（此时已计一次滑动窗口并落审计）。
+func (m *SessionManager) remoteGateCode(frame agentserver.Frame) string {
+	// 急停哨兵在每次指令到达时即时复核（1s 轮询之外的感知点）。取返回值
+	// 而不是读 m.paused：PauseCheck 内部持锁置位，这里的读若在锁外就是与
+	// WatchPause 轮询协程的数据竞争（-race 抓不到低频协程，但不成立就是
+	// 不成立）；返回值本身就是锁内算好的活跃布尔，零额外加锁。
+	paused := m.PauseCheck()
+	if m.cfg.Security.Mode == SecurityModeOff {
+		return "mode_off"
+	}
+	if paused {
+		return "agent_paused"
+	}
+	if !m.allowMessageRate() {
+		return "rate_limited"
+	}
+	m.cfg.Audit.Record(AuditEntry{
+		Action:       auditActionOf(frame.Type),
+		SessionRowID: frame.SessionRowID,
+		ClientIP:     remoteGateIP(frame),
+	})
+	return ""
+}
+
+// allowMessageRate 滑动窗口限额（票 23）：最近一小时内的 start/send 计数，
+// 超过 max_messages_per_hour 拒绝；负数关闭（测试逃生门）。调用方保证已
+// 持锁或单协程调用（HandleCommand 读循环串行）。
+func (m *SessionManager) allowMessageRate() bool {
+	if m.cfg.Security.MaxMessagesPerHour < 0 {
+		return true
+	}
+	now := m.cfg.Clock.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	keep := m.msgTimes[:0]
+	for _, ts := range m.msgTimes {
+		if now.Sub(ts) < time.Hour {
+			keep = append(keep, ts)
+		}
+	}
+	m.msgTimes = keep
+	if len(m.msgTimes) >= m.cfg.Security.MaxMessagesPerHour {
+		return false
+	}
+	m.msgTimes = append(m.msgTimes, now)
+	return true
+}
+
+// PauseCheck 复核急停哨兵（票 23）：哨兵新出现（false→true）时打断全部
+// 运行中的会话并落审计；哨兵清除即解除（不发任何东西——被打断的会话由
+// claude 吐 result 收尾，状态照常收敛）。
+func (m *SessionManager) PauseCheck() bool {
+	active := PauseActive(m.cfg.Security.PauseFile)
+	m.mu.Lock()
+	was := m.paused
+	m.paused = active
+	var procs []*claudeProcess
+	if active && !was {
+		for _, sess := range m.sessions {
+			if sess.proc != nil && sess.state != stateExited {
+				procs = collectPauseProcs(procs, sess)
+			}
+		}
+		m.cfg.Audit.Record(AuditEntry{
+			Action: "pause.activated",
+			Reason: "pause_file",
+		})
+	}
+	m.mu.Unlock()
+	for _, p := range procs {
+		if err := p.Interrupt(); err != nil {
+			m.cfg.Log.Warn("failed to interrupt claude on pause", "err", err)
+		}
+	}
+	return active
+}
+
+// collectPauseProcs 收集一次打断所需的进程引用（不可变式追加，避免在
+// 管理器锁内调用进程方法）。
+func collectPauseProcs(procs []*claudeProcess, sess *managedSession) []*claudeProcess {
+	return append(procs, sess.proc)
+}
+
+// WatchPause 轻量轮询急停哨兵（票 23）：默认 1s，ctx 取消即退出。察觉
+// 哨兵出现时 PauseCheck 已打断会话，这里只负责周期复核。
+func (m *SessionManager) WatchPause(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = time.Second
+	}
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			m.PauseCheck()
+		}
+	}
+}
+
+// evaluateLocalPolicy 是一次工具调用的本机策略判定（票 23）：返回
+// (risk, reasons, denyMessage, denyReason)。denyMessage 非空=本机直接拒绝
+// （不转发服务器）：
+//  1. deny 规则（工具名全量或命令/输入子串）→ “被本机安全策略拒绝”
+//  2. observe 模式且工具非只读 → “当前为只读模式”
+//  3. 红色且（strict 或 red=deny）→ “本机策略禁止高风险操作”
+//
+// 顺序即权威顺序：deny 规则是显式清单，优先于档位判定。
+func (m *SessionManager) evaluateLocalPolicy(toolName string, input json.RawMessage) (string, []string, string, string) {
+	sec := m.cfg.Security
+	for _, rule := range sec.Deny {
+		if denyHit(rule, toolName, input) {
+			return RiskRed, []string{"deny_rule"}, "被本机安全策略拒绝", "deny_rule"
+		}
+	}
+	risk, reasons := ClassifyRisk(toolName, input, m.cfg.Folders, sec.MCP)
+	if sec.Mode == SecurityModeObserve && !readOnlyTools[toolName] {
+		return risk, reasons, "当前为只读模式", "observe_readonly"
+	}
+	if risk == RiskRed && (sec.Mode == SecurityModeStrict || sec.Red == SecurityRedDeny) {
+		return risk, reasons, "本机策略禁止高风险操作", "red_denied"
+	}
+	return risk, reasons, "", ""
+}
+
+// decisionReasonOf 折一条决策的审计原因（票 23）：附言/打断标记进 reason，
+// 便于“回到电脑看我不在时发生了什么”。
+func decisionReasonOf(decision agentserver.Frame) string {
+	switch {
+	case decision.Interrupt:
+		return "deny_interrupt"
+	case decision.Message != "":
+		return decision.Message
+	default:
+		return decision.Decision
 	}
 }

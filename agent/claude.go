@@ -282,6 +282,9 @@ type claudeProcess struct {
 	waitMu  sync.Mutex
 	exitErr error
 	writeMu sync.Mutex // stdin 的写串行化：会话循环与 interrupt 可能并发写
+	// cleanup 是进程退出后的清理回调（票 23）：临时安全文件目录随进程
+	// 消亡——Windows argv 转义优先用文件传 JSON，退出即删，不留盘上残留。
+	cleanup func()
 }
 
 // eventPermissionRequest 是 can_use_tool 控制帧折算后的代理内部事件类型
@@ -307,14 +310,44 @@ func baseClaudeArgs() []string {
 	}
 }
 
+// claudeSpawnConfig 是 spawn 的附加项（票 23）：env 是子进程完整环境
+// （已按 env_allow 白名单净化）；cleanup 在进程退出后执行（临时安全文件
+// 清理）。零值 = 旧行为（os.Environ() 全量继承）。
+type claudeSpawnConfig struct {
+	env     []string
+	cleanup func()
+}
+
+// ClaudeSpawnOption 定制一次 spawn（票 23）。
+type ClaudeSpawnOption func(*claudeSpawnConfig)
+
+// WithEnv 覆盖子进程环境（票 23：按 env_allow 白名单净化的环境）。
+func WithEnv(env []string) ClaudeSpawnOption {
+	return func(c *claudeSpawnConfig) { c.env = env }
+}
+
+// WithCleanup 注册进程退出后的清理回调（票 23：临时安全文件目录）。
+func WithCleanup(fn func()) ClaudeSpawnOption {
+	return func(c *claudeSpawnConfig) { c.cleanup = fn }
+}
+
 // spawnClaude 按 research 附录 A 的参数启动子进程：cwd 即工作目录；
-// DISABLE_AUTOUPDATER 固定环境（长会话中途版本漂移会让协议失控）。
-func spawnClaude(ctx context.Context, claudePath, dir string, extraArgs []string) (*claudeProcess, error) {
+// options 可覆盖环境与注册退出清理（票 23）。缺省环境 = os.Environ() +
+// DISABLE_AUTOUPDATER（旧行为，直接调用的测试不受影响）。
+func spawnClaude(ctx context.Context, claudePath, dir string, extraArgs []string, opts ...ClaudeSpawnOption) (*claudeProcess, error) {
+	var oc claudeSpawnConfig
+	for _, opt := range opts {
+		opt(&oc)
+	}
 	args := baseClaudeArgs()
 	args = append(args, extraArgs...)
 	cmd := exec.CommandContext(ctx, claudePath, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "DISABLE_AUTOUPDATER=1")
+	if oc.env != nil {
+		cmd.Env = oc.env
+	} else {
+		cmd.Env = append(os.Environ(), "DISABLE_AUTOUPDATER=1")
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create claude stdin pipe: %w", err)
@@ -327,10 +360,11 @@ func spawnClaude(ctx context.Context, claudePath, dir string, extraArgs []string
 		return nil, fmt.Errorf("failed to start claude: %w", err)
 	}
 	p := &claudeProcess{
-		cmd:    cmd,
-		stdin:  stdin,
-		events: make(chan claudeEvent, 64),
-		done:   make(chan struct{}),
+		cmd:     cmd,
+		stdin:   stdin,
+		events:  make(chan claudeEvent, 64),
+		done:    make(chan struct{}),
+		cleanup: oc.cleanup,
 	}
 	go p.readEvents(stdout)
 	go p.awaitExit()
@@ -388,13 +422,18 @@ func (p *claudeProcess) readEvents(stdout io.Reader) {
 	}
 }
 
-// awaitExit 等进程退出并记录退出错误；之后关闭 Events 的生产端。
+// awaitExit 等进程退出并记录退出错误；之后关闭 Events 的生产端，并执行
+// 注册的清理回调（票 23：临时安全文件目录随进程消亡）。
 func (p *claudeProcess) awaitExit() {
 	err := p.cmd.Wait()
 	p.waitMu.Lock()
 	p.exitErr = err
+	cleanup := p.cleanup
 	p.waitMu.Unlock()
 	close(p.done)
+	if cleanup != nil {
+		cleanup()
+	}
 }
 
 // Events 返回事件流；进程退出后通道关闭（会话循环据此感知退出）。

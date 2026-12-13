@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
 )
@@ -29,7 +32,8 @@ func main() {
 }
 
 // run 是进程主体：解析 flags → 装配 → 版本门禁 → 连接循环 → 优雅关闭。
-// 返回进程退出码。
+// 返回进程退出码。票 23：--pause/--resume 是本地急停开关（不需要
+// --server/--token），运行中的代理经哨兵文件即时察觉（入口门 + 1s 轮询）。
 func run() int {
 	var (
 		flagServer      = flag.String("server", "", "Hermes 服务器地址（https://host 或 wss://host）")
@@ -38,11 +42,19 @@ func run() int {
 		flagMaxSessions = flag.Int("max-sessions", 0, "并发会话上限（默认 3）")
 		flagClaudePath  = flag.String("claude-path", "", "claude 可执行文件（默认 PATH 里的 claude）")
 		flagConfig      = flag.String("config", "", "可选 YAML 配置文件路径（flags 优先）")
+		flagPause       = flag.Bool("pause", false, "本地急停：创建哨兵后退出，运行中的代理立即拒绝远程指令并打断会话")
+		flagResume      = flag.Bool("resume", false, "解除本地急停：删除哨兵后退出")
+		flagPauseFile   = flag.String("pause-file", "", "急停哨兵路径（默认 ~/.hermes-agent/paused，config 的 security.pause_file 次之）")
 	)
 	flag.Var(&folders, "folder", "白名单目录，可重复（权威配置，spec 3 决策 6）")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	// 急停开关（票 23）：不需要 server/token，短路的独立分支。
+	if *flagPause || *flagResume {
+		return runPauseSwitch(*flagPause, *flagPauseFile, *flagConfig, logger)
+	}
 
 	cfg, err := loadConfig(*flagConfig, Config{
 		Server:      *flagServer,
@@ -73,9 +85,32 @@ func run() int {
 	}
 	fmt.Printf("claude version: %s\n", versionLine)
 
+	// 本机审计（票 23）：CLI 缺省 ~/.hermes-agent/audit.jsonl；配置显式
+	// 给了路径（含测试的空串语义由单测自管）以配置为准。
+	auditPath := cfg.Security.AuditLog
+	if auditPath == "" {
+		auditPath = DefaultAuditLogPath()
+	}
+	audit, err := OpenAuditLog(auditPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "无法打开本机审计文件："+err.Error())
+		return 1
+	}
+	defer audit.Close()
+
+	// 急停哨兵路径：flag > YAML > 缺省（票 23）。
+	pauseFile := *flagPauseFile
+	if pauseFile == "" {
+		pauseFile = cfg.Security.PauseFile
+	}
+	if pauseFile == "" {
+		pauseFile = DefaultPauseFile()
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// 急停轮询（票 23）：哨兵出现即打断会话并进入拒绝态。
 	manager := NewSessionManager(SessionConfig{
 		Folders:     cfg.Folders,
 		MaxSessions: cfg.MaxSessions,
@@ -83,12 +118,18 @@ func run() int {
 		Upstream:    nil, // 下面接 client
 		Clock:       systemClock{},
 		Log:         logger,
+		Security:    cfg.Security,
+		Audit:       audit,
 	})
+	manager.cfg.Security.PauseFile = pauseFile
+	go manager.WatchPause(ctx, time.Second)
+
 	client := NewClient(ClientConfig{
-		ServerURL: cfg.Server,
-		Token:     cfg.Token,
-		Log:       logger,
-		OnFrame:   manager.HandleCommand,
+		ServerURL:         cfg.Server,
+		Token:             cfg.Token,
+		Log:               logger,
+		ServerFingerprint: cfg.Security.ServerFingerprint,
+		OnFrame:           manager.HandleCommand,
 	})
 	manager.cfg.Upstream = client
 
@@ -116,6 +157,38 @@ func run() int {
 	case <-time.After(shutdownGrace):
 	}
 	manager.Shutdown(shutdownGrace)
+	return 0
+}
+
+// runPauseSwitch 处理 --pause / --resume（票 23）：管理急停哨兵后退出，
+// 不需要 --server/--token（急停永远可达，哪怕代理没在跑）。哨兵路径
+// flag > YAML 的 security.pause_file > 缺省 ~/.hermes-agent/paused。
+func runPauseSwitch(pause bool, flagPauseFile, configPath string, log *slog.Logger) int {
+	path := flagPauseFile
+	if path == "" && configPath != "" {
+		if raw, err := os.ReadFile(configPath); err == nil {
+			var cfg Config
+			if err := yaml.Unmarshal(bytes.TrimPrefix(raw, []byte("\xEF\xBB\xBF")), &cfg); err == nil && cfg.Security.PauseFile != "" {
+				path = cfg.Security.PauseFile
+			}
+		}
+	}
+	if path == "" {
+		path = DefaultPauseFile()
+	}
+	if pause {
+		if err := CreatePauseFile(path); err != nil {
+			fmt.Fprintln(os.Stderr, "急停失败："+err.Error())
+			return 1
+		}
+		fmt.Printf("已进入急停：本机代理将拒绝远程指令并打断运行中的对话（哨兵 %s）\n", path)
+		return 0
+	}
+	if err := RemovePauseFile(path); err != nil {
+		fmt.Fprintln(os.Stderr, "解除急停失败："+err.Error())
+		return 1
+	}
+	fmt.Printf("已解除急停（哨兵 %s 已删除）\n", path)
 	return 0
 }
 

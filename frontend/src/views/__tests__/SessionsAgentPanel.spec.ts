@@ -12,6 +12,8 @@
 //                                          个钻取区不渲染（降级模式随迁）
 //   [data-testid="agent-refresh"]          手动刷新按钮（L1 头部，在线状态
 //                                          暂不接事件）
+//   [data-testid="agent-stop-all"]         停止全部远程对话按钮（票 23，L1
+//                                          头部，确认弹窗后批量停止）
 //   [data-testid="agent-proxy-row"]        L1 代理卡片（离线卡 disabled）
 //   [data-testid="proxy-card-name"]        代理名（name 缺省回退 agent_id）
 //   [data-testid="agent-proxy-state"]      在线状态徽标（在线/离线）
@@ -81,6 +83,7 @@ vi.mock('@/api/endpoints', () => ({
   listResumableSessions: vi.fn(),
   listAgentDirs: vi.fn(),
   resumeAgentSession: vi.fn(),
+  stopAllAgentSessions: vi.fn(),
 }))
 
 const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)
@@ -89,6 +92,7 @@ const createAgentSession = vi.mocked(endpoints.createAgentSession)
 const listResumableSessions = vi.mocked(endpoints.listResumableSessions)
 const listAgentDirs = vi.mocked(endpoints.listAgentDirs)
 const resumeAgentSession = vi.mocked(endpoints.resumeAgentSession)
+const stopAllAgentSessions = vi.mocked(endpoints.stopAllAgentSessions)
 
 // vue-router：创建/续开后的跳转与会话行进详情都走 push。
 vi.mock('vue-router', () => ({
@@ -192,6 +196,8 @@ beforeEach(() => {
   listResumableSessions.mockReset()
   listAgentDirs.mockReset()
   resumeAgentSession.mockReset()
+  stopAllAgentSessions.mockReset()
+  stopAllAgentSessions.mockResolvedValue({ stopped: 0 })
   listClaudeSessions.mockResolvedValue([])
   listAgentProxies.mockResolvedValue([proxyRow()])
   createAgentSession.mockResolvedValue({ claude_session_id: 'cs-new' })
@@ -409,6 +415,52 @@ describe('新建远程会话（票 05 迁移；预填代理与根，票 17）', 
 
     expect(toastTexts().some((text) => text.includes('代理离线，等代理上线再试')), '要展示服务端错误消息').toBe(true)
     expect(pushMock, '失败不跳转').not.toHaveBeenCalled()
+  })
+})
+
+// 停止全部远程对话（票 23）：L1 头部的一次性危险动作——确认弹窗写明影响
+// 范围，取消不发请求；确认后调用端点并按条数 toast。
+describe('停止全部远程对话（票 23）', () => {
+  async function mountL1(): Promise<VueWrapper> {
+    const wrapper = mountPage()
+    await flush()
+    return wrapper
+  }
+
+  it('点击后先弹确认：取消不发请求，确认才调用并展示条数 toast', async () => {
+    showConfirmDialogMock.mockReset()
+    stopAllAgentSessions.mockResolvedValue({ stopped: 2 })
+    const wrapper = await mountL1()
+
+    // 用户取消：弹窗 reject，什么都不发。
+    showConfirmDialogMock.mockRejectedValueOnce(new Error('cancel'))
+    await wrapper.find('[data-testid="agent-stop-all"]').trigger('click')
+    await flush()
+    expect(showConfirmDialogMock).toHaveBeenCalledTimes(1)
+    const warn = showConfirmDialogMock.mock.calls[0]![0].message as string
+    expect(warn).toContain('停止')
+    expect(warn).toContain('全部')
+    expect(stopAllAgentSessions, '取消不发请求').not.toHaveBeenCalled()
+    expect(pushMock, '停止不跳转').not.toHaveBeenCalled()
+
+    // 用户确认：调用端点，toast 报告已停止条数。
+    showConfirmDialogMock.mockResolvedValueOnce('confirm')
+    await wrapper.find('[data-testid="agent-stop-all"]').trigger('click')
+    await flush(8)
+    expect(stopAllAgentSessions).toHaveBeenCalledTimes(1)
+    expect(toastTexts().some((text) => text.includes('已停止 2 个远程对话')), '按条数提示').toBe(true)
+  })
+
+  it('端点失败：toast 服务端消息，不误报成功', async () => {
+    showConfirmDialogMock.mockReset()
+    stopAllAgentSessions.mockRejectedValue(new ApiError(500, 'internal', '停止失败，稍后再试'))
+    const wrapper = await mountL1()
+
+    showConfirmDialogMock.mockResolvedValueOnce('confirm')
+    await wrapper.find('[data-testid="agent-stop-all"]').trigger('click')
+    await flush(8)
+    expect(stopAllAgentSessions).toHaveBeenCalledTimes(1)
+    expect(toastTexts().some((text) => text.includes('停止失败，稍后再试')), '失败要可见').toBe(true)
   })
 })
 

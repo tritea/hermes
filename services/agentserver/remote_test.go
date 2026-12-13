@@ -126,6 +126,12 @@ func (f *fakeSessionRepo) CountRunningSessionsByTokens(_ context.Context, _ stri
 	return map[string]int64{}, nil
 }
 
+// ListActiveAgentSessions 返回该属主名下 purpose=agent Token 的全部未结束
+// 会话行（票 23 停止全部的清单来源；假实现不筛状态——用例自己播种）。
+func (f *fakeSessionRepo) ListActiveAgentSessions(_ context.Context, userID string) ([]model.ClaudeSession, error) {
+	return nil, nil
+}
+
 func (f *fakeSessionRepo) AgentSessionKeysOwned(_ context.Context, _ string, _ []string) (map[string]bool, error) {
 	return map[string]bool{}, nil
 }

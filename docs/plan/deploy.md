@@ -32,3 +32,50 @@
 - `/swagger/*any` 默认不挂载（`server.docs_enabled`，默认 false）。公开部署保持关闭；要看文档用 `api.md` 或在管理网段临时开启。
 - `/healthz`、`/readyz` 无需认证，内容只有状态——可以放行监控探针，不必隐藏。
 - 其余接口全部要求 Bearer 凭证；API Token（`hermes_` 前缀）只能上报 hook 接收接口，Access Token 不能。
+
+## 5. 远程代理安全配置（票 23）
+
+远程代理（hermes-agent）是"被网页驱动、能在这台电脑上执行命令"的进程，安全目标：**即使服务器与网页登录同时被盗，这台电脑也不能被用来做超出本机策略的事**。以下配置全部在**代理所在电脑的本机文件**里（flags 或 YAML），网页与服务器都改不了（完整速查版在仓库根 `DEPLOY.md` §7，那份不进 git——以本节为准提交）。
+
+### security 配置段（代理 YAML）
+
+```yaml
+security:
+  mode: standard          # off=拒绝一切远程指令 | observe=只读 | standard | strict(红色一律禁止)
+  always_ask: [Bash, Edit, Write, WebFetch] # 这些工具即使本机允许规则放行也强制审批
+  deny: []                # 工具名或 Bash(命令模式)，直接拒绝不询问
+  red: ask                # ask=红色走审批 | deny=红色一律禁止（strict 强制 deny）
+  server_fingerprint: ""  # 服务器证书 SHA-256（冒号/大小写不敏感）；非空则钉扎校验
+  env_allow: []           # 子进程环境白名单；空=内置安全基线（OS + Claude 运行/认证必需项）
+  mcp: []                 # 远程会话可用的 MCP 服务器；空=远程会话不加载任何 MCP
+  max_sessions: 3         # 并发会话上限（顶层 max_sessions 未写时生效）
+  max_messages_per_hour: 60 # 远程指令滑动窗口限额；负数关闭
+  when_local_active: deny # 本机 Claude 仍有活动时拒绝接管（deny=守卫开，allow=关）
+  audit_log: ""           # 本机审计 JSONL 路径；空=默认 ~/.hermes-agent/audit.jsonl
+  pause_file: ""          # 急停哨兵路径；空=默认 ~/.hermes-agent/paused
+```
+
+### 通道：TLS 与证书指纹
+
+- 代理连**非本机回环地址**（不是 `localhost`/`127.0.0.1`/`::1`）一律要求 `wss://`，明文 `ws://` 直接拒绝；本机回环保留明文（本地开发）。
+- 公网自签/私有 CA 部署建议配 `server_fingerprint`：填服务器证书的 SHA-256 指纹后，代理只信任这张证书（任何 CA 签发的其他证书一律拒绝）。取指纹：`openssl s_client -connect host:443 </dev/null 2>/dev/null | openssl x509 -fingerprint -sha256 -noout`。
+
+### 子进程最小权限
+
+远程会话的 claude 子进程环境按 `env_allow` 白名单传递（默认基线见 `research/cli-capabilities.md` §12.3），`AWS_*`、`GITHUB_TOKEN`、`DATABASE_URL` 等用户密钥**不再继承**；代理固定注入 `DISABLE_AUTOUPDATER=1` 与 `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`（让 claude 自己派生的命令也二次剥离凭据）。
+
+MCP 隔离：`mcp` 为空（默认）时远程会话带 `--strict-mcp-config --mcp-config <空文件>` 启动，不加载本机任何 MCP 服务器（含插件）。**企业部署注意**：工作站若下发了企业级 `managed-mcp.json`，`--strict-mcp-config` 可能导致 claude 启动即退出——这类机器请显式列出 `mcp` 允许清单或暂缓升级代理。
+
+### 急停与审计
+
+```bash
+hermes-agent --pause    # 一键急停：运行中的代理立即拒绝远程指令并打断全部对话
+hermes-agent --resume   # 解除急停
+```
+
+急停不需要 `--server`/`--token`，代理没在跑也能预先布防；代理以入口门 + 1 秒轮询察觉哨兵文件。每次远程发起的动作（建会话/发消息/续开/打断/停止/权限请求与决策/本机策略拒绝/急停）都追加写入本机审计文件 `~/.hermes-agent/audit.jsonl`（仅追加、0600），来源 IP 由服务器透传。
+
+### 服务器侧限流与"停止全部"
+
+- 每用户对"新建远程会话 / 续开 / 发消息"限流（令牌桶，默认每分钟 60 次、突发 20），超限回 `429 rate_limited`；服务器 YAML 用 `agent.rate_limit_per_minute` / `agent.rate_limit_burst` 调整（0 = 关闭）。打断与"停止全部"是安全操作，不限流。
+- 网页会话页有"停止全部远程对话"按钮：一次性给名下全部活跃远程会话下发停止。

@@ -86,6 +86,10 @@ func newTestManager(t *testing.T, mutate func(*SessionConfig)) (*SessionManager,
 		Upstream:    up,
 		Clock:       systemClock{},
 		Log:         testLogger(t),
+		// 票 23：测试环境的 env 白名单放行假 claude 的行为开关（
+		// FAKE_CLAUDE_* 全部透传）；生产默认基线由 SecurityConfig.Resolved
+		// 统一兜底，此处不经过。
+		Security: SecurityConfig{EnvAllow: []string{"*"}},
 		// 票 05b：transcript 扫描根固定到临时目录，绝不读写真实 HOME。
 		ProjectsRoot: t.TempDir(),
 	}

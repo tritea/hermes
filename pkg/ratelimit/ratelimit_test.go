@@ -27,6 +27,19 @@ func TestLimiter_AllowsBurstThenDenies(t *testing.T) {
 	assert.Equal(t, 12*time.Minute, after, "每小时 5 个令牌时，下一个在 12 分钟后")
 }
 
+// TestLimiter_BurstCapsCapacity 独立桶容量（票 23）：补充速率 60/分、桶
+// 容量 20 时，第 21 次立即拒绝——突发上限不随速率水涨船高。
+func TestLimiter_BurstCapsCapacity(t *testing.T) {
+	fake := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	l := ratelimit.NewLimiterBurst(fake, 60, time.Minute, 20)
+	for i := 0; i < 20; i++ {
+		ok, _ := l.Allow("agent:user:u1")
+		require.True(t, ok, "第 %d 次应放行（桶容量 20）", i+1)
+	}
+	ok, _ := l.Allow("agent:user:u1")
+	assert.False(t, ok, "第 21 次应拒绝：容量 20 < 速率 60")
+}
+
 func TestLimiter_KeysAreIndependent(t *testing.T) {
 	l := ratelimit.NewLimiter(clock.NewFake(time.Unix(0, 0).UTC()), 1, time.Minute)
 	ok, _ := l.Allow("a")

@@ -25,12 +25,39 @@ func registerAgentRoutes(api gin.IRouter, deps Deps) {
 	h := &agentHandlers{agents: deps.Agents, log: deps.Log}
 	api.GET("/agent/ws", h.ws)
 
+	limit := agentRateLimit(agentRateLimitOf(deps))
 	g := api.Group("", requireAuth(deps))
 	g.GET("/agent/proxies", h.listProxies)
-	g.POST("/agent/sessions", h.createSession)
 	g.GET("/agent/resumable", h.listResumable)
 	g.GET("/agent/dirs", h.listDirs)
-	g.POST("/agent/sessions/resume", h.resumeSession)
+	g.POST("/agent/sessions/stop-all", h.stopAllSessions) // 安全操作：不限流
+
+	// 票 23 C0：建会话/续开是"发起动作"，挂每用户限流；GET 是读，不占预算。
+	c := g.Group("", limit)
+	c.POST("/agent/sessions", h.createSession)
+	c.POST("/agent/sessions/resume", h.resumeSession)
+}
+
+// stopAllSessions 处理 POST /agent/sessions/stop-all（票 23 C0“停止全部”）：
+// 属主名下全部活跃远程会话逐一下发 session.stop（代理在线的才计数），
+// 200 {stopped: N}。安全操作：不受限流约束（不在限流组里）。
+//
+// @Summary     停止全部远程会话
+// @Description 一次性停止当前用户名下全部活跃（running/waiting/idle）远程会话（票 23）：逐一下发 session.stop（代理在线的才计数；离线代理的行已由下线回调标 ended）。回应 {stopped: N}。安全操作：不受限流约束，随时可达。
+// @Tags        代理
+// @Produce     json
+// @Security    BearerAuth
+// @Success     200 {object} http.AgentStopAllDoc
+// @Failure     401 {object} httpx.Envelope "unauthorized"
+// @Failure     500 {object} httpx.Envelope "internal"
+// @Router      /api/v1/agent/sessions/stop-all [post]
+func (h *agentHandlers) stopAllSessions(c *gin.Context) {
+	stopped, err := h.agents.StopAllSessions(c.Request.Context(), userIDOf(c))
+	if err != nil {
+		writeServiceError(c, h.log, err)
+		return
+	}
+	httpx.OK(c, http.StatusOK, gin.H{"stopped": stopped})
 }
 
 type agentHandlers struct {

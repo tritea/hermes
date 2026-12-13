@@ -21,12 +21,14 @@ import (
 // registerClaudeSessionRoutes 挂会话视图接口。
 func registerClaudeSessionRoutes(api gin.IRouter, deps Deps) {
 	h := &sessionViewHandlers{sessions: deps.Sessions, agents: deps.Agents, log: deps.Log}
+	limit := agentRateLimit(agentRateLimitOf(deps))
 	g := api.Group("", requestMeta(), requireAuth(deps))
 	g.GET("/sessions", h.list)
 	g.GET("/sessions/:id", h.detail)
 	g.GET("/sessions/:id/events", h.events)
 	g.GET("/sessions/:id/messages", h.messages)
-	g.POST("/sessions/:id/messages", h.sendMessage)
+	// 票 23 C0：发消息是"发起动作"，挂每用户限流；打断是安全操作，不限流。
+	g.POST("/sessions/:id/messages", limit, h.sendMessage)
 	g.POST("/sessions/:id/interrupt", h.interruptSession)
 }
 

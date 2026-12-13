@@ -105,6 +105,8 @@ func newRelayManager(t *testing.T, decide func(agentserver.Frame) agentserver.Fr
 		Upstream:    up,
 		Clock:       systemClock{},
 		Log:         testLogger(t),
+		// 票 23：测试环境透传假 claude 行为开关（见 agent_test.go 的 WHY）。
+		Security: SecurityConfig{EnvAllow: []string{"*"}},
 	}
 	m := NewSessionManager(cfg)
 	up.mgr = m

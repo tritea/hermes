@@ -19,11 +19,12 @@ const (
 
 // Config 是 hermes-agent 的运行配置。
 type Config struct {
-	Server      string   `yaml:"server"`       // 服务器地址（http(s) 或 ws(s)）
-	Token       string   `yaml:"token"`        // 代理 Token 明文（hermes_…）
-	Folders     []string `yaml:"folders"`      // 白名单目录（可重复/--folder）
-	MaxSessions int      `yaml:"max_sessions"` // 并发会话上限
-	ClaudePath  string   `yaml:"claude_path"`  // claude 可执行文件
+	Server      string         `yaml:"server"`       // 服务器地址（http(s) 或 ws(s)）
+	Token       string         `yaml:"token"`        // 代理 Token 明文（hermes_…）
+	Folders     []string       `yaml:"folders"`      // 白名单目录（可重复/--folder）
+	MaxSessions int            `yaml:"max_sessions"` // 并发会话上限
+	ClaudePath  string         `yaml:"claude_path"`  // claude 可执行文件
+	Security    SecurityConfig `yaml:"security"`     // 本机安全策略（票 23，网页不可改）
 }
 
 // loadConfig 装配配置：默认值 → YAML（可选）→ flags 覆盖。flags 用零值
@@ -48,6 +49,16 @@ func loadConfig(path string, overrides Config) (Config, error) {
 	}
 	if cfg.ClaudePath == "" {
 		cfg.ClaudePath = DefaultClaudePath
+	}
+	// 封闭词汇校验（票 23）：mode/red/when_local_active 出词汇即拒绝启动。
+	if err := validateSecurity(cfg.Security); err != nil {
+		return cfg, err
+	}
+	// security.max_sessions 在顶层未显式覆盖时生效（票 23）：flags > 顶层
+	// YAML > security.max_sessions > 默认 3。顶层为 0 说明没写（YAML 里
+	// max_sessions 与 security.max_sessions 都空），此时 security 段兜底。
+	if overrides.MaxSessions == 0 && cfg.Security.MaxSessions > 0 {
+		cfg.MaxSessions = cfg.Security.MaxSessions
 	}
 	if overrides.Server != "" {
 		cfg.Server = overrides.Server

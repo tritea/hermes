@@ -463,6 +463,13 @@ export default {
     // 各自演进；这是 hooks 行上的弱标注——远程对话以同键的远程对话行为准。
     takenOverMark: '已接管',
     resumeFailed: '没能接着聊',
+    // 停止全部远程对话（票 23）：L1 头部的一次性动作，确认后下发；
+    // 完成后按条数提示并刷新会话列表。
+    stopAll: '停止全部远程对话',
+    stopAllTitle: '停止全部远程对话？',
+    stopAllWarn: '将停止这台电脑上全部进行中的远程对话。确定继续吗？',
+    stopAllConfirm: '全部停止',
+    stopAllDone: '已停止 {n} 个远程对话',
   },
   settings: {
     title: '设置',

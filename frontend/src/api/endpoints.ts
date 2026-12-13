@@ -495,6 +495,17 @@ export function resumeAgentSession(input: AgentResumeInput): Promise<AgentSessio
   }).then((r) => r.data)
 }
 
+// stopAllAgentSessions 停止全部远程对话（票 23）：服务端给当前用户名下
+// 全部活跃远程对话下发停止（在线的才计入）；回应 stopped 是已送达条数。
+// 安全操作：服务端不限流，随时可达。
+export function stopAllAgentSessions(): Promise<{ stopped: number }> {
+  return request({
+    method: 'POST',
+    path: '/agent/sessions/stop-all',
+    schema: z.object({ stopped: z.number() }),
+  }).then((r) => r.data)
+}
+
 // —— 提醒（api.md 第 7 节，票 13 落地） ——
 
 export function listNotices(page: number, limit: number): Promise<NoticeItem[]> {

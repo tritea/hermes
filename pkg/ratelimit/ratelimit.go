@@ -16,10 +16,12 @@ import (
 // 键由调用方拼装。IP 一类的键取不到时上层用空串拼键（pkg/contextx 的约定），
 // 所有未知来源因此共用同一个桶：限流退化为全局节流，不会报错。
 type Limiter struct {
-	mu        sync.Mutex
-	buckets   map[string]*bucket
-	events    int
-	per       time.Duration
+	mu      sync.Mutex
+	buckets map[string]*bucket
+	events  int
+	per     time.Duration
+	// burst 是桶容量（票 23）：默认等于 events（NewLimiter 语义不变）。
+	burst     int
 	clock     clock.Clock
 	lastSweep time.Time
 }
@@ -42,10 +44,22 @@ func NewLimiter(clock clock.Clock, events int, per time.Duration) *Limiter {
 	return &Limiter{
 		buckets:   make(map[string]*bucket),
 		events:    events,
+		burst:     events, // 默认桶容量=单周期速率（旧行为；NewLimiterBurst 才分开）
 		per:       per,
 		clock:     clock,
 		lastSweep: clock.Now(),
 	}
+}
+
+// NewLimiterBurst 返回补充速率 events/per、桶容量 burst 的限流器（票 23）：
+// burst < 1 回退 events；burst > events 也合法（桶可以比单周期速率大）。
+func NewLimiterBurst(clock clock.Clock, events int, per time.Duration, burst int) *Limiter {
+	if burst < 1 {
+		burst = events
+	}
+	l := NewLimiter(clock, events, per)
+	l.burst = burst
+	return l
 }
 
 // Allow 报告 key 现在是否放行；不放行时返回距下一个令牌的时长
@@ -57,7 +71,7 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	now := l.clock.Now()
 	b := l.buckets[key]
 	if b == nil {
-		b = &bucket{tokens: float64(l.events), last: now}
+		b = &bucket{tokens: float64(l.burst), last: now}
 		l.buckets[key] = b
 	}
 	l.refill(b, now)
@@ -70,13 +84,13 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	return false, secondsCeil(time.Duration(need * float64(time.Second)))
 }
 
-// refill 按经过的时间补充令牌，上限是桶容量。调用方必须已持有 l.mu。
+// refill 按经过的时间补充令牌，上限是桶容量（burst，票 23）。调用方必须已持有 l.mu。
 func (l *Limiter) refill(b *bucket, now time.Time) {
 	elapsed := now.Sub(b.last).Seconds()
 	if elapsed <= 0 {
 		return
 	}
-	b.tokens = min64(float64(l.events), b.tokens+elapsed*(float64(l.events)/l.per.Seconds()))
+	b.tokens = min64(float64(l.burst), b.tokens+elapsed*(float64(l.events)/l.per.Seconds()))
 	b.last = now
 }
 

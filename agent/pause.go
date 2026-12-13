@@ -1,0 +1,64 @@
+// 本地急停（票 23，security-design §5 A 层）：本机哨兵文件一建，代理拒绝
+// 一切远程指令（start/resume/send 回 agent_paused）并打断运行中的会话；
+// 哨兵一删恢复放行。`hermes-agent --pause` / `--resume` 管理哨兵——急停
+// 永远免拦截（设计原则 5：随时一键停）。
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// agentConfigDirName 是本机状态目录名（审计与急停哨兵的缺省根）。
+const agentConfigDirName = ".hermes-agent"
+
+// DefaultPauseFile 是急停哨兵的缺省路径（CLI 默认）。
+func DefaultPauseFile() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".hermes-agent", "paused")
+	}
+	return filepath.Join(home, agentConfigDirName, "paused")
+}
+
+// DefaultAuditLogPath 是本机审计文件的缺省路径（CLI 默认）。
+func DefaultAuditLogPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".hermes-agent", "audit.jsonl")
+	}
+	return filepath.Join(home, agentConfigDirName, "audit.jsonl")
+}
+
+// CreatePauseFile 创建急停哨兵文件（父目录一并建；0600）。
+func CreatePauseFile(path string) error {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("failed to create pause dir: %w", err)
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("failed to create pause file %s: %w", path, err)
+	}
+	return f.Close()
+}
+
+// RemovePauseFile 清除急停哨兵；文件不存在不算错误（幂等）。
+func RemovePauseFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to remove pause file %s: %w", path, err)
+	}
+	return nil
+}
+
+// PauseActive 报告急停是否激活（哨兵存在即激活；空路径=未配置=不激活）。
+func PauseActive(path string) bool {
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}

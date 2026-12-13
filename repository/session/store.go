@@ -427,6 +427,24 @@ func (s *Store) UpdateAgentSessionState(ctx context.Context, userID, rowID, sess
 	return nil
 }
 
+// ListActiveAgentSessions 列出属主名下全部活跃（running/waiting/idle）且
+// 来源为代理 Token（join api_tokens.purpose='agent'）的会话行（票 23
+// “停止全部”的清单来源）。只返回代理通道需要的列；属主条件内建。
+func (s *Store) ListActiveAgentSessions(ctx context.Context, userID string) ([]model.ClaudeSession, error) {
+	var rows []model.ClaudeSession
+	err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("claude_sessions.user_id = ? AND claude_sessions.state IN ? AND claude_sessions.ended_at IS NULL",
+			userID, []string{model.ClaudeSessionStateRunning, model.ClaudeSessionStateWaiting, model.ClaudeSessionStateIdle}).
+		Joins("JOIN api_tokens ON api_tokens.id = claude_sessions.api_token_id AND api_tokens.user_id = ? AND api_tokens.purpose = ?",
+			userID, model.APITokenPurposeAgent).
+		Order("claude_sessions.created_at ASC").
+		Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list active agent sessions: %w", err)
+	}
+	return rows, nil
+}
+
 // EndActiveSessionsByToken 把一个代理 Token 名下未结束的会话标记结束
 // （票 02：代理连接下线时 web 显示离线）。只动 running/waiting 且未记
 // 结束的行——idle 的行不动（会话还在等下一条消息，代理重启后可 resume），

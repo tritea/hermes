@@ -42,6 +42,9 @@ type AgentSessionAdmin interface {
 	CountRunningSessionsByTokens(ctx context.Context, userID string, tokenIDs []string) (map[string]int64, error)
 	// AgentSessionKeysOwned 批量报告哪些会话键属于 purpose=agent Token。
 	AgentSessionKeysOwned(ctx context.Context, userID string, keys []string) (map[string]bool, error)
+	// ListActiveAgentSessions 列出属主名下全部活跃（running/waiting/idle）
+	// 且来源为代理 Token 的会话行（票 23 “停止全部”的清单来源）。
+	ListActiveAgentSessions(ctx context.Context, userID string) ([]model.ClaudeSession, error)
 }
 
 // AgentProxy 是代理面板的一行（api.md 第 7 节 GET /agent/proxies）：
