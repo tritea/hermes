@@ -5,6 +5,9 @@
 // 正确路径是 --fork-session 分叉成代理托管的新会话、原会话不动。组件只
 // 负责形态与上抛 fork 事件：目标代理的选取（pickForkAgent）、fork 调用与
 // 成功后的路由跳转都在父层（ChatWorkspaceView）编排。
+// 票 19 方案 C（spec 决策 31）：卡上补次级动作“接管原对话”（原地续开、
+// 单线历史）——主按钮仍是默认安全档分叉；接管的确认弹窗与调用都在父层，
+// 组件只上抛 takeover 事件。
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ForkTargetState } from '@/components/chatWorkspaceModel'
@@ -15,7 +18,7 @@ const props = withDefaults(defineProps<{ state?: ForkTargetState; busy?: boolean
   state: 'ready',
   busy: false,
 })
-const emit = defineEmits<{ fork: [] }>()
+const emit = defineEmits<{ fork: []; takeover: [] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -29,10 +32,15 @@ const hintKey = computed(() => {
 })
 
 // click 带守卫：测试环境的事件派发会绕过原生 disabled 的激活限制，组件
-// 自己拦一道，禁用态绝不发 fork。
+// 自己拦一道，禁用态绝不发 fork / takeover。
 function click(): void {
   if (disabled.value) return
   emit('fork')
+}
+
+function takeover(): void {
+  if (disabled.value) return
+  emit('takeover')
 }
 </script>
 
@@ -51,6 +59,18 @@ function click(): void {
       @click="click"
     >
       {{ t('chatFork.action') }}
+    </van-button>
+    <!-- 次级动作（票 19 方案 C）：接管原对话——确认弹窗在父层；busy/不可点
+         形态与主按钮同一把锁。 -->
+    <van-button
+      size="small"
+      plain
+      class="chat-fork__takeover"
+      :disabled="disabled"
+      data-testid="chat-fork-takeover"
+      @click="takeover"
+    >
+      {{ t('chatFork.takeover') }}
     </van-button>
     <p v-if="hintKey !== null" class="chat-fork__hint" data-testid="chat-fork-hint">{{ t(hintKey) }}</p>
   </section>
@@ -87,6 +107,14 @@ function click(): void {
     width: min(320px, 100%);
     margin-top: var(--sp-1);
     font-weight: 600;
+  }
+
+  // 次级动作（票 19 方案 C）：接管原对话——小号弱化按钮压在主按钮下，
+  // 视觉上明确“不是主路径”。
+  &__takeover {
+    width: min(320px, 100%);
+    font-size: var(--fs-12);
+    color: var(--ink-3);
   }
 
   &__hint {

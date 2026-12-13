@@ -608,11 +608,16 @@ type AgentCreateRequestDoc struct {
 	Text    string `json:"text" example:"帮我看一下构建日志" maxLength:"9000"`
 }
 
-// AgentResumeRequestDoc 是 POST /agent/sessions/resume 的请求体（票 05b）。
+// AgentResumeRequestDoc 是 POST /agent/sessions/resume 的请求体（票 05b；
+// 票 19 增补 folder 与 mode）。
 type AgentResumeRequestDoc struct {
 	AgentID   string `json:"agent_id" example:"a1b2c3d4e5f6"`
 	SessionID string `json:"session_id" example:"0f8fad5b-d9cb-469f-a165-70867728950e"`
 	Fork      bool   `json:"fork"`
+	// Folder 是 transcript 所在目录（票 19）：源行不存在时服务端用它补 cwd。
+	Folder string `json:"folder" example:"C:/work/demo"`
+	// Mode 是续开模式（票 19 方案 C）：fork（默认）| takeover。
+	Mode string `json:"mode" example:"fork"`
 }
 
 // AgentSessionCreatedDoc 是新建/续开的回应：值实际是会话行 ID（前端按它

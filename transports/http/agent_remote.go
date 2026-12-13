@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"git.podcode.net/podcode/hermes/pkg/httpx"
+	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
 )
 
 // agentCreateReq 是 POST /agent/sessions 的请求体（前端契约 AgentCreateInput）。
@@ -20,11 +21,16 @@ type agentCreateReq struct {
 	Text    string `json:"text"`
 }
 
-// agentResumeReq 是 POST /agent/sessions/resume 的请求体。
+// agentResumeReq 是 POST /agent/sessions/resume 的请求体。Folder 是可选的
+// transcript 所在目录（票 19，来自可续开扫描结果）：源行不存在时服务端用
+// 它补 cwd。Mode 是续开模式（票 19 方案 C）：fork（分叉，默认）| takeover
+// （原地接管）；缺省按旧 fork 布尔回退归一。
 type agentResumeReq struct {
 	AgentID   string `json:"agent_id"`
 	SessionID string `json:"session_id"`
 	Fork      bool   `json:"fork"`
+	Folder    string `json:"folder"`
+	Mode      string `json:"mode"`
 }
 
 // listProxies 处理 GET /agent/proxies（api.md 第 7 节）：当前用户全部有效
@@ -170,17 +176,18 @@ func (h *agentHandlers) listDirs(c *gin.Context) {
 	httpx.OK(c, http.StatusOK, items)
 }
 
-// resumeSession 处理 POST /agent/sessions/resume：fork=false 原地续开代理
-// 托管会话，fork=true 分叉续开终端交互会话（ADR-0014）。
+// resumeSession 处理 POST /agent/sessions/resume：mode=fork 分叉续开终端
+// 交互会话（ADR-0014），mode=takeover 原地接管（票 19 方案 C）。
 //
 // @Summary     续开远程会话
-// @Description 续开一条本地 Claude 会话（ADR-0014）：body {agent_id, session_id, fork}。fork=false 时按 (当前用户, 该代理 Token, session_id) 找会话行，state 为 running 返回 409 conflict；fork=true 时源行允许是 hook 记录的终端会话（必须是当前用户的，否则 404），服务端新建代理托管的目标行并下发 --fork-session。回应 {claude_session_id} 是会话行 ID（分叉时是新行 ID），前端据此跳转。
+// @Description 续开一条本地 Claude 会话（ADR-0014；票 19/方案 C）：body {agent_id, session_id, fork, folder?, mode?}。mode=fork（默认分叉档）：源行允许是 hook 记录的终端会话（必须属于当前用户，否则 404），服务端新建代理托管的目标行并下发 --fork-session；源行不存在时用 folder（可续开扫描的归属目录）补 cwd——folder 须过该代理白名单子树校验（否则 409 agent_offline），仍缺则 404 既有文案。mode=takeover（原地接管，单线历史）：代理托管行原地续开（running 409 conflict）；终端会话接管建 session_key=源会话键的目标行；无行+folder+takeover 的目标行 session_key 直接用源会话键。mode 缺省按旧 fork 布尔回退（fork=true 视同 fork、false 视同 takeover），未知值 400 validation_failed。回应 {claude_session_id} 是会话行 ID（分叉/接管时是新行 ID，代理托管行原地续开时是原行 ID），前端据此跳转。
 // @Tags        代理
 // @Accept      json
 // @Produce     json
 // @Security    BearerAuth
-// @Param       body body     http.AgentResumeRequestDoc true "代理、会话键与分叉标记"
+// @Param       body body     http.AgentResumeRequestDoc true "代理、会话键与续开模式"
 // @Success     200  {object} http.AgentSessionCreatedDoc
+// @Failure     400  {object} httpx.Envelope "validation_failed：mode 不是 fork/takeover"
 // @Failure     401  {object} httpx.Envelope "unauthorized"
 // @Failure     404  {object} httpx.Envelope "not_found：代理或会话不属于当前用户，或终端会话未被 Hermes 记录"
 // @Failure     409  {object} httpx.Envelope "conflict：会话正在运行；agent_offline：代理离线或目录不在白名单内"
@@ -190,8 +197,21 @@ func (h *agentHandlers) resumeSession(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
+	// mode 归一（票 19 方案 C）：mode 字段优先于旧 fork 布尔；缺省按旧布尔
+	// 回退——fork=true 视同 mode=fork（分叉），fork=false 视同 takeover
+	// （旧原地续开与接管同一 frame.fork=false 语义）。旧客户端只发 fork
+	// 布尔的行为完全不变；mode 显式给值时以 mode 为准。未知值由服务层
+	// 400（validation_failed）。
+	mode := req.Mode
+	if mode == "" {
+		if req.Fork {
+			mode = agentserver.ResumeModeFork
+		} else {
+			mode = agentserver.ResumeModeTakeover
+		}
+	}
 	rowID, err := h.agents.ResumeRemoteSession(c.Request.Context(), userIDOf(c),
-		req.AgentID, req.SessionID, req.Fork)
+		req.AgentID, req.SessionID, req.Folder, mode)
 	if err != nil {
 		writeServiceError(c, h.log, err)
 		return

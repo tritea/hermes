@@ -30,13 +30,15 @@ vi.mock('@/api/endpoints', () => ({
   resumeAgentSession: vi.fn(),
 }))
 
-// vant 只替身 showToast（jsdom 里 toast 异步挂载，节点断言不稳）：组件
-// 全量照旧装配，UI 渲染不受影响，报错路径断言落在调用上。
+// vant 只替身 showToast 与 showConfirmDialog（jsdom 里两者都异步挂载，节点
+// 断言不稳；后者是接管确认弹窗，票 19 方案 C）：组件全量照旧装配，UI 渲染
+// 不受影响，报错/确认路径断言落在调用上。
 const showToastMock = vi.hoisted(() => vi.fn())
+const showConfirmDialogMock = vi.hoisted(() => vi.fn())
 
 vi.mock('vant', async () => {
   const actual = await vi.importActual<typeof import('vant')>('vant')
-  return { ...actual, showToast: showToastMock }
+  return { ...actual, showToast: showToastMock, showConfirmDialog: showConfirmDialogMock }
 })
 
 const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)
@@ -663,9 +665,32 @@ describe('会话界面统一：hook 会话同布局 + 分叉续开（票 15）',
     await flush()
 
     expect(resumeAgentSession).toHaveBeenCalledTimes(1)
-    expect(resumeAgentSession).toHaveBeenCalledWith('agent-1', 'hook-claude-key', true)
+    expect(resumeAgentSession).toHaveBeenCalledWith({ agent_id: 'agent-1', session_id: 'hook-claude-key', fork: true })
     expect(replaceMock).toHaveBeenCalledWith('/chat/sess-forked')
     expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  it('接管原对话（票 19 方案 C）：确认弹窗后才以 mode=takeover 调用，取消不发请求', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail())
+    const wrapper = mountWorkspace()
+    await flush()
+
+    // 用户取消：弹窗 reject，不发请求、不跳转。
+    showConfirmDialogMock.mockRejectedValueOnce(new Error('cancel'))
+    await wrapper.find('[data-testid="chat-fork-takeover"]').trigger('click')
+    await flush()
+    expect(showConfirmDialogMock).toHaveBeenCalledTimes(1)
+    // 弹窗文案醒目写明并发写风险（票 19 方案 C 验收）。
+    expect(showConfirmDialogMock.mock.calls[0]![0]).toMatchObject({ message: expect.stringContaining('同时') })
+    expect(resumeAgentSession).not.toHaveBeenCalled()
+
+    // 用户确认：以 mode=takeover 调用（原地 --resume，单线），成功 replace。
+    showConfirmDialogMock.mockResolvedValueOnce('confirm')
+    await wrapper.find('[data-testid="chat-fork-takeover"]').trigger('click')
+    await flush()
+    expect(resumeAgentSession).toHaveBeenLastCalledWith({ agent_id: 'agent-1', session_id: 'hook-claude-key', mode: 'takeover' })
+    expect(replaceMock).toHaveBeenLastCalledWith('/chat/sess-forked')
   })
 
   it('分叉失败：toast 服务端消息，停在原会话', async () => {
@@ -709,7 +734,7 @@ describe('会话界面统一：hook 会话同布局 + 分叉续开（票 15）',
 
     await wrapper.find('[data-testid="chat-fork-action"]').trigger('click')
     await flush()
-    expect(resumeAgentSession).toHaveBeenCalledWith('agent-a', 'hook-claude-key', true)
+    expect(resumeAgentSession).toHaveBeenCalledWith({ agent_id: 'agent-a', session_id: 'hook-claude-key', fork: true })
 
     // 目录谁的子树都不是：无法确定目标，按钮禁用。
     getClaudeSession.mockResolvedValue(hookDetail({ id: 'sess-b', cwd: 'E:/misc' }))

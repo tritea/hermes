@@ -243,11 +243,11 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 | `POST /agent/sessions` | `{agent_id, folder, text}` | 200 `{claude_session_id}`。校验归属（404）、文本（去空白后必填且 ≤9000 字符）、代理在线与目录白名单（409 `agent_offline`）。服务端预分配 UUID 会话键并落会话行，经代理通道下发 `session.start`；下发失败把新行标 `ended` 并回 409，不留孤儿行 |
 | `GET /agent/resumable` | `?agent_id=&folder=` | `[{session_id, display_name, summary, created_at, interactive, folder}]`。校验归属（404）、在线与白名单（409 `agent_offline`），经 WS 下发 `resumable.query` 并等待 `resumable.report`（扫描范围为 folder 子树，票 13）；等待上限 10 秒，超时回 504 `agent_offline`（代理未响应）。`created_at`/`folder` 可能为空串（旧代理缺 `folder`） |
 | `GET /agent/dirs` | `?agent_id=&folder=` | `[{name, path}]`（票 12）。校验链与可续开查询完全一致（归属 404、在线 409 `agent_offline`），但 `folder` 必须恰好是上报白名单根之一（子树内但非根的目录 409——列举的语义就是“根下第一层”，根判定用子树语义的上界）。经 WS 下发 `dir.list` 并等待 `dir.report`（等待上限与可续开查询一致），超时回 504 `agent_offline`；迟到/未知报告按 `request_id` 丢弃，等待表项在超时与投递两条路径都清理 |
-| `POST /agent/sessions/resume` | `{agent_id, session_id, fork}` | 200 `{claude_session_id}`。`fork=false` 原地续开代理托管会话（按属主 + 该代理 Token + `session_key` 找行，找不到 404；`state=running` 回 409 `conflict`）；`fork=true` 分叉续开终端交互会话（源行允许绑定 hooks Token，只要求属于当前用户；未被 Hermes 记录 404）——新建目标行后下发带 `fork` 的 `session.resume`。下发失败同样标目标行 `ended` 并回 409 |
+| `POST /agent/sessions/resume` | `{agent_id, session_id, fork, folder?, mode?}` | 200 `{claude_session_id}`。续开模式两档（票 19/方案 C，spec 决策 31）：`mode=fork`（默认）分叉续开——源行允许绑定 hooks Token（只要求属于当前用户）；源行不存在（可续开扫描出的“从未被 Hermes 记录”的终端会话，票 19）时用 `folder`（扫描结果的归属目录）补 cwd，folder 须过该代理白名单子树校验（否则 409 `agent_offline`），缺 folder 且无源行 404 既有文案——新建目标行（占临时 UUID）后下发带 `fork` 的 `session.resume`，分叉出的新键经 `session.state` 落回。`mode=takeover` 原地接管（frame.fork=false，单线历史）：代理托管行原地续开（按属主 + 该代理 Token + `session_key` 找行；`state=running` 回 409 `conflict`）；终端会话接管建 `session_key=源会话键` 的新目标行（无行+folder+takeover 同路，目标行键直接用源会话键）。`mode` 缺省按旧 `fork` 布尔回退归一（`fork=true` 视同 `mode=fork`、`false` 视同 `mode=takeover`），未知值 400 `validation_failed`。下发失败同样标目标行 `ended` 并回 409 |
 
 **回应键名是前端已提交的契约**：`claude_session_id` 的值实际是**会话行 ID**（分叉时是新行 ID），前端按它拼 `/sessions/{id}` 跳转；不要按字段名把它当成 claude 的 UUID 会话键。
 
-`interactive=true` 表示终端交互会话，续开必须分叉（ADR-0014）；`false` 表示代理托管会话，可原地 `--resume`（会话键不变）。
+`interactive=true` 表示终端交互会话，续开默认分叉（ADR-0014）；`false` 表示代理托管会话，可原地 `--resume`（会话键不变）。两档语义见上表（票 19 方案 C）：分叉=新会话键、与原会话互不同步（安全默认）；接管=原地续用源会话键、单线历史，接管后用户须保证电脑上不再并行续开同一会话（web 侧确认弹窗醒目写明该风险）。
 
 ## 8. 会话与指令
 
@@ -265,7 +265,7 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 
 会话条目（列表与详情同形）带短标识三元组（票 02，spec 4.1）：`display_name` 是展示名——标题优先（用户在 Claude Code 里 `/rename` 过才有），没有标题回退项目名；`short_key` 是会话标识的末 4 位（主会话取 `session_key`、子代理行取 `agent_id`，转小写，不足 4 位取全长）；`sub_agent` 标记子代理行（子代理是独立的会话行）。短标识只给人对照，分组与跳转一律用会话行 ID。
 
-条目与详情另带 `session_key`（票 15，spec 决策 21）：claude 会话键。web 工作台对所有来源的会话开放（`/chat/{行ID}`，票 15 起不再按来源 gate）：代理会话直接收发；hook 会话的消息流呈现过程痕迹（`GET /requests?session_id={行ID}&kind=permission&status=done`），composer 位置是“分叉续开”卡——按 `session_key` 调 `POST /agent/sessions/resume`（fork=true，ADR-0014：终端会话原地续开有并发写风险，一律分叉成代理托管的新会话），成功后跳 `/chat/{新行ID}`。
+条目与详情另带 `session_key`（票 15，spec 决策 21）：claude 会话键。web 工作台对所有来源的会话开放（`/chat/{行ID}`，票 15 起不再按来源 gate）：代理会话直接收发；hook 会话的消息流呈现过程痕迹（`GET /requests?session_id={行ID}&kind=permission&status=done`），composer 位置是“分叉续开”卡——主按钮按 `session_key` 调 `POST /agent/sessions/resume`（fork=true，ADR-0014：终端会话原地续开有并发写风险，默认分叉成代理托管的新会话），成功后跳 `/chat/{新行ID}`；票 19 方案 C 起卡上另有次级动作“接管原对话”（确认弹窗醒目写明并发写风险后以 `mode=takeover` 调用，服务端建 `session_key=源会话键` 的单线目标行）。
 
 条目与详情另带 `source`（票 02）：`agent`（远程代理会话）或 `hook`（本机上报，缺省）。票 15 起它只用于列表的“远程”标记与工作台 composer 形态（代理会话=输入框，hook 会话=分叉续开卡），不再 gate 对话入口；详情页没有对话页签，头部“打开对话”跳 `/chat/{行ID}`（spec 决策 22）。条目与详情另带 `pending_requests`（票 06，spec 4.4）：该会话、该属主仍处 `pending` 的请求行数——不含终态、不含他人、不含值守等待中的提醒（那是“可以继续”，不是“必须处理”），没有就是 0。`state` 是读视图层校正后的值：有 pending 请求就是 `waiting`；`ended_at` 非空就是 `ended`；存的是 `waiting` 但已无 pending 就是 `running`；其余照存值。校正只影响回应，不改库里的状态机，也不发 `session.updated`。`state` 查询参数仍按存值过滤。
 

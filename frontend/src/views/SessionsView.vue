@@ -14,7 +14,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { showToast } from 'vant'
+import { showConfirmDialog, showToast } from 'vant'
 import { ApiError } from '@/api/client'
 import {
   createAgentSession,
@@ -317,8 +317,10 @@ async function create(): Promise<void> {
   }
 }
 
-// resume 续开（L3 上半）：fork 按 interactive 判定（ADR-0014），跳返回会
-// 话（分叉后是新 ID）的对话工作台；进行中的一次续开锁住其它按钮。
+// resume 续开（L3 上半）：主按钮=分叉档（fork 按 interactive 判定，
+// ADR-0014），跳返回会话（分叉后是新 ID）的对话工作台；进行中的一次续开
+// 锁住其它按钮。folder 带上条目归属目录（票 19）：源对话没有 Hermes 行时
+// 服务端用它补 cwd——可续开列表里的终端对话必须真的能续。
 const resumable = ref<ResumableSession[]>([])
 const resumingId = ref('')
 
@@ -326,7 +328,43 @@ async function resume(item: ResumableSession): Promise<void> {
   if (resumingId.value !== '' || selectedProxy.value === undefined) return
   resumingId.value = item.session_id
   try {
-    const created = await resumeAgentSession(selectedProxy.value.agent_id, item.session_id, isForkResume(item))
+    const created = await resumeAgentSession({
+      agent_id: selectedProxy.value.agent_id,
+      session_id: item.session_id,
+      fork: isForkResume(item),
+      folder: item.folder ?? '',
+    })
+    router.push(`/chat/${resumeTargetId(created.claude_session_id, item.session_id)}`)
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('agentPanel.resumeFailed'))
+  } finally {
+    resumingId.value = ''
+  }
+}
+
+// takeover 接管原对话（票 19 方案 C，spec 决策 31）：次级动作，确认弹窗
+// 醒目写明并发写风险，确认后才以 mode=takeover 调用（服务端下发原地
+// --resume，单线历史）。取消即返回，不发请求。
+async function takeover(item: ResumableSession): Promise<void> {
+  if (resumingId.value !== '' || selectedProxy.value === undefined) return
+  try {
+    await showConfirmDialog({
+      title: t('agentPanel.takeoverTitle'),
+      message: t('agentPanel.takeoverWarn'),
+      confirmButtonText: t('agentPanel.takeoverConfirm'),
+      cancelButtonText: t('common.cancel'),
+    })
+  } catch {
+    return // 用户取消：弹窗 reject，什么都不做
+  }
+  resumingId.value = item.session_id
+  try {
+    const created = await resumeAgentSession({
+      agent_id: selectedProxy.value.agent_id,
+      session_id: item.session_id,
+      folder: item.folder ?? '',
+      mode: 'takeover',
+    })
     router.push(`/chat/${resumeTargetId(created.claude_session_id, item.session_id)}`)
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('agentPanel.resumeFailed'))
@@ -436,7 +474,13 @@ function goAccess(): void {
            围说明，下半活跃代理会话（分组照旧，行语义随迁）。 -->
       <template v-else>
         <p class="sessions-drilldown__note" data-testid="sessions-subtree-note">{{ t('sessions.subtreeNote') }}</p>
-        <AgentResumableList :items="resumable" :resuming="resumingId !== ''" :agent-name="proxyName" @resume="resume" />
+        <AgentResumableList
+          :items="resumable"
+          :resuming="resumingId !== ''"
+          :agent-name="proxyName"
+          @resume="resume"
+          @takeover="takeover"
+        />
         <h3 class="sessions-drilldown__active" data-testid="sessions-active-title">{{ t('sessions.activeSessions') }}</h3>
         <ChatSessionList v-if="activeSessions.length > 0" :sessions="activeSessions" :currentID="''" @select="openSession" />
         <p v-else class="sessions-drilldown__none">{{ t('sessions.empty') }}</p>

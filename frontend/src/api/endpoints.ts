@@ -455,14 +455,31 @@ export function listAgentDirs(agentId: string, folder: string): Promise<AgentDir
   }).then((r) => r.data)
 }
 
-// resumeAgentSession 续开一个可续开会话：fork=true 时服务端下发
-// session.resume 带 --fork-session（交互会话），false 原地 --resume（代理
-// 托管会话）。回应带实际会话行 ID（分叉后是新 ID），前端按它跳转。
-export function resumeAgentSession(agentId: string, sessionId: string, fork: boolean): Promise<AgentSessionCreated> {
+// AgentResumeMode 续开模式（票 19 方案 C）：'fork' 分叉成新对话（默认安全
+// 档，与原对话互不同步）；'takeover' 原地接管原对话（单线历史——接管后必须
+// 保证这台电脑上不再同时续开，两个程序写同一份记录可能损坏）。
+export type AgentResumeMode = 'fork' | 'takeover'
+
+// AgentResumeInput 续开请求体（POST /agent/sessions/resume）：folder 是可续
+// 开条目归属的本地目录（票 19，来自扫描结果）——源对话没有 Hermes 行时服务
+// 端用它补 cwd，有行的对话该字段被忽略。mode 显式指定续开模式；缺省按旧
+// fork 布尔回退归一（fork=true 分叉 / false 原地接管）。
+export interface AgentResumeInput {
+  agent_id: string
+  session_id: string
+  fork?: boolean
+  folder?: string
+  mode?: AgentResumeMode
+}
+
+// resumeAgentSession 续开一个可续开会话：默认分叉（服务端下发 session.resume
+// 带 --fork-session）；mode='takeover' 原地接管（单线）。回应带实际会话行
+// ID（分叉后是新 ID），前端按它跳转。
+export function resumeAgentSession(input: AgentResumeInput): Promise<AgentSessionCreated> {
   return request({
     method: 'POST',
     path: '/agent/sessions/resume',
-    body: { agent_id: agentId, session_id: sessionId, fork },
+    body: input,
     schema: agentSessionCreatedSchema,
   }).then((r) => r.data)
 }

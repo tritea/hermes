@@ -404,6 +404,8 @@ export default {
     title: 'Continue this conversation remotely',
     desc: 'This conversation was started on this computer. The button below has the remote assistant copy it into a new conversation, and you chat here from then on; the original stays untouched.',
     action: 'Continue this conversation remotely',
+    // Secondary action (ticket 19 plan C): take over the original conversation in place.
+    takeover: 'Take over original conversation',
     offline: 'The remote assistant is offline — continuing waits until it is back online',
     ambiguous: 'More than one assistant is online and the target is unclear. Confirm on the computer first',
   },
@@ -442,6 +444,14 @@ export default {
     resumable: 'Continue a conversation',
     resume: 'Continue this conversation',
     resumableEmpty: 'Nothing to continue here',
+    // Take over the original conversation (ticket 19 plan C): secondary action
+    // per resumable row; the confirm dialog spells out the concurrent-write
+    // risk and the call only fires after the user confirms.
+    takeover: 'Take over original conversation',
+    takeoverTitle: 'Take over this conversation?',
+    takeoverWarn:
+      'After taking over, do not continue this conversation on this computer at the same time: two programs writing to the same transcript can corrupt it. Take over now?',
+    takeoverConfirm: 'Take over anyway',
     // Local terminal conversations continue as a brand-new conversation (ADR-0014).
     forkMark: 'Starts a new conversation',
     resumeFailed: 'Could not continue',

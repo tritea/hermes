@@ -3,7 +3,9 @@
 // 目录下本地 transcripts 的扫描结果。interactive=true 的条目是本地终端
 // 交互会话——续开将 --fork-session 分叉出新会话 ID，行上带“将分叉”标记；
 // 代理托管的会话原地续开，无标记。纯展示组件：数据与续开动作由调用方
-// 提供（票 17 起是 /sessions 页的 L3 钻取层）。
+// 提供（票 17 起是 /sessions 页的 L3 钻取层）。票 19 方案 C：行上两档
+// 动作——主按钮=分叉（默认安全档），次级=“接管原对话”（确认弹窗由
+// 调用方编排，组件只上抛事件）。
 //
 // 行可读性（票 16，spec 决策 24）：标题用首条消息摘要（人话），整段 UUID
 // 不再上标题；副行是“短标识 · 相对时间”，归属目录只留末段（完整路径在
@@ -27,7 +29,7 @@ const props = defineProps<{
   agentName: string
 }>()
 
-const emit = defineEmits<{ resume: [item: ResumableSession] }>()
+const emit = defineEmits<{ resume: [item: ResumableSession]; takeover: [item: ResumableSession] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -102,14 +104,25 @@ const rows = computed(() => props.items.map(toRow))
           :title="row.folderTitle"
         >{{ groupLabel(row.folder) }}</p>
       </div>
-      <van-button
-        size="small"
-        plain
-        type="primary"
-        :disabled="props.resuming"
-        data-testid="agent-resume"
-        @click="emit('resume', row.item)"
-      >{{ t('agentPanel.resume') }}</van-button>
+      <!-- 续开两档（票 19 方案 C，spec 决策 31）：主按钮=分叉档（默认安全），
+           次级动作=接管原对话——确认弹窗在调用方（父层编排），这里只上抛。 -->
+      <div class="agent-resumable__actions">
+        <van-button
+          size="small"
+          plain
+          type="primary"
+          :disabled="props.resuming"
+          data-testid="agent-resume"
+          @click="emit('resume', row.item)"
+        >{{ t('agentPanel.resume') }}</van-button>
+        <van-button
+          size="small"
+          plain
+          :disabled="props.resuming"
+          data-testid="agent-takeover"
+          @click="emit('takeover', row.item)"
+        >{{ t('agentPanel.takeover') }}</van-button>
+      </div>
     </div>
   </div>
 </template>
@@ -232,6 +245,15 @@ const rows = computed(() => props.items.map(toRow))
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  // 续开两档的动作组（票 19 方案 C）：主次按钮竖排贴右，窄行不挤压标题。
+  &__actions {
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-1);
   }
 }
 </style>

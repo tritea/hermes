@@ -310,6 +310,175 @@ func TestAgentResumeSession_ForkCreatesTargetRow(t *testing.T) {
 	assert.Equal(t, "not_found", env.Error.Code)
 }
 
+// 票 19：无 Hermes 行的终端 transcript 会话（可续开列表的常客）必须真的能
+// 续——fork=true 且请求带 folder（可续开扫描结果的归属目录）时，服务器以
+// 请求里的 session_id 为源 claude 会话键、folder 为 cwd 建目标行并下发
+// session.resume，不再要求源行存在。folder 不在白名单子树 409；缺 folder
+// 维持既有 404 文案；有源行的分叉续开行为不变（回归在上方 Fork 用例）。
+func TestAgentResumeSession_ForkWithoutRecordResumesFromFolder(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "fork-folder@example.com")
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	// 无行 + folder：直接续开成功，代理拿到源 sid 与 folder。
+	st, env := k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "unrecorded-sid", "fork": true, "folder": remoteFolder,
+	})
+	require.Equal(t, http.StatusOK, st, "无行+folder 应分叉成功：%+v", env.Error)
+	var created struct {
+		ClaudeSessionID string `json:"claude_session_id"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &created))
+	require.NotEmpty(t, created.ClaudeSessionID)
+
+	f, err := readAgentFrame(t, ws)
+	require.NoError(t, err)
+	assert.Equal(t, "session.resume", f.Type)
+	assert.Equal(t, "unrecorded-sid", f.ClaudeSessionID, "源会话键就是请求里的 session_id")
+	assert.True(t, f.Fork)
+	assert.Equal(t, remoteFolder, f.Cwd, "源目录就是请求里的 folder")
+	assert.Equal(t, created.ClaudeSessionID, f.SessionRowID)
+
+	var target model.ClaudeSession
+	require.NoError(t, k.DB.Where("id = ?", created.ClaudeSessionID).First(&target).Error)
+	assert.Equal(t, userID, target.UserID)
+	assert.Equal(t, tokenID, target.APITokenID)
+	assert.Equal(t, remoteFolder, target.CWD, "目标行 cwd=folder（跨目录 resume 失败）")
+	assert.Equal(t, "demo", target.ProjectName)
+	assert.Equal(t, model.ClaudeSessionStateRunning, target.State)
+	assert.NotEqual(t, "unrecorded-sid", target.SessionKey, "目标行先占临时 UUID，分叉新键由 session.state 落回")
+	_, err = uuid.Parse(target.SessionKey)
+	require.NoError(t, err)
+
+	// folder 不在白名单子树：409，不下发帧。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "unrecorded-sid", "fork": true, "folder": `C:/elsewhere`,
+	})
+	require.Equal(t, http.StatusConflict, st)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, "agent_offline", env.Error.Code)
+
+	// 缺 folder：无行路径没有 cwd 可用 → 404 既有文案（not_found）。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "unrecorded-sid", "fork": true,
+	})
+	require.Equal(t, http.StatusNotFound, st)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, "not_found", env.Error.Code)
+
+	// 拒绝路径不得留下任何行：成功用例的目标行之外一条都没有。
+	var count int64
+	require.NoError(t, k.DB.Model(&model.ClaudeSession{}).Where("api_token_id = ?", tokenID).Count(&count).Error)
+	assert.Equal(t, int64(1), count, "只有成功用例的目标行")
+}
+
+// 票 19 方案 C：接管模式（mode=takeover）全链路——代理托管行原地续开（回
+// 原行 ID）；hook 终端行接管建 session_key=源键的新行；无行+folder+takeover
+// 建单线行；mode 显式给值时覆盖旧 fork 布尔；未知值 400；缺省（只发 fork
+// 布尔）行为不变（上方两用例即缺省路径）。
+func TestAgentResumeSession_TakeoverModes(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "takeover@example.com")
+	// 代理托管行（已结束，可原地接管）与 hook 记录的终端行。
+	seedAgentTokenSession(t, k, userID, "row-owned", "owned-sid", tokenID)
+	require.NoError(t, k.DB.Model(&model.ClaudeSession{}).Where("id = ?", "row-owned").
+		Update("state", model.ClaudeSessionStateEnded).Error)
+	hookPlain := k.CreateAPIToken("本机 hook")
+	hookTokenID := agentTokenRowID(t, k, hookPlain[len("hermes_"):][:12])
+	seedAgentTokenSession(t, k, userID, "row-hook", "hook-sid", hookTokenID)
+	require.NoError(t, k.DB.Model(&model.ClaudeSession{}).Where("id = ?", "row-hook").
+		Update("state", model.ClaudeSessionStateEnded).Error)
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	// 有行+takeover（代理托管行）：原地续开回原行 ID，帧 fork=false。
+	st, env := k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "owned-sid", "mode": "takeover",
+	})
+	require.Equal(t, http.StatusOK, st, "代理托管行接管应 200：%+v", env.Error)
+	var created struct {
+		ClaudeSessionID string `json:"claude_session_id"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &created))
+	assert.Equal(t, "row-owned", created.ClaudeSessionID, "原地接管回原行 ID")
+
+	f, err := readAgentFrame(t, ws)
+	require.NoError(t, err)
+	assert.Equal(t, "session.resume", f.Type)
+	assert.Equal(t, "owned-sid", f.ClaudeSessionID)
+	assert.False(t, f.Fork, "接管帧不带 fork")
+	assert.Equal(t, "row-owned", f.SessionRowID)
+	assert.Equal(t, remoteFolder, f.Cwd)
+
+	// 有行+takeover（hook 终端行）：建 session_key=源键的新目标行，帧 fork=false。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "hook-sid", "mode": "takeover",
+	})
+	require.Equal(t, http.StatusOK, st, "hook 终端行接管应 200：%+v", env.Error)
+	require.NoError(t, json.Unmarshal(env.Data, &created))
+	require.NotEqual(t, "row-hook", created.ClaudeSessionID, "终端接管新建代理托管的目标行")
+
+	f, err = readAgentFrame(t, ws)
+	require.NoError(t, err)
+	assert.Equal(t, "session.resume", f.Type)
+	assert.Equal(t, "hook-sid", f.ClaudeSessionID)
+	assert.False(t, f.Fork, "接管帧不带 fork")
+	assert.Equal(t, created.ClaudeSessionID, f.SessionRowID)
+
+	var target model.ClaudeSession
+	require.NoError(t, k.DB.Where("id = ?", created.ClaudeSessionID).First(&target).Error)
+	assert.Equal(t, tokenID, target.APITokenID)
+	assert.Equal(t, "hook-sid", target.SessionKey, "接管单线：目标行 session_key=源键")
+	assert.Equal(t, remoteFolder, target.CWD, "cwd 沿用源行（跨目录 resume 失败）")
+
+	// 无行+folder+takeover：目标行 session_key=源键，cwd=folder，帧 fork=false。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "ghost-sid", "mode": "takeover", "folder": remoteFolder,
+	})
+	require.Equal(t, http.StatusOK, st, "无行+folder+takeover 应 200：%+v", env.Error)
+	require.NoError(t, json.Unmarshal(env.Data, &created))
+	require.NotEmpty(t, created.ClaudeSessionID)
+
+	f, err = readAgentFrame(t, ws)
+	require.NoError(t, err)
+	assert.Equal(t, "session.resume", f.Type)
+	assert.Equal(t, "ghost-sid", f.ClaudeSessionID, "源会话键就是请求里的 session_id")
+	assert.False(t, f.Fork, "接管帧不带 fork")
+	assert.Equal(t, created.ClaudeSessionID, f.SessionRowID)
+	assert.Equal(t, remoteFolder, f.Cwd, "源目录就是请求里的 folder")
+
+	var ghost model.ClaudeSession
+	require.NoError(t, k.DB.Where("id = ?", created.ClaudeSessionID).First(&ghost).Error)
+	assert.Equal(t, "ghost-sid", ghost.SessionKey, "接管单线：无行路径目标行 session_key=源键")
+	assert.Equal(t, remoteFolder, ghost.CWD)
+
+	// mode 显式给值时覆盖旧 fork 布尔：fork=true + mode=takeover 仍原地接管
+	// （用另一条无行 sid，上一条 ghost-sid 已被接管成 running 行 → 409 冲突，
+	// 这本身就是接管的并发写保护在起作用）。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "ghost2-sid", "fork": true, "mode": "takeover", "folder": remoteFolder,
+	})
+	require.Equal(t, http.StatusOK, st, "mode 优先用例应 200：%+v", env.Error)
+	f, err = readAgentFrame(t, ws)
+	require.NoError(t, err)
+	assert.False(t, f.Fork, "mode 优先于旧 fork 布尔")
+
+	// mode 未知值 400 validation_failed。
+	st, env = k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/resume", access, map[string]any{
+		"agent_id": publicID, "session_id": "ghost3-sid", "mode": "wat",
+	})
+	require.Equal(t, http.StatusBadRequest, st)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, "validation_failed", env.Error.Code)
+}
+
 // 可续开查询：HTTP 等待 WS 往返；interactive 由服务端按“是否存在 purpose=agent
 // Token 名下的同键会话行”计算，不采信代理上报。
 func TestAgentResumable_QueryReportAndInteractive(t *testing.T) {

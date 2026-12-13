@@ -17,7 +17,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { showToast } from 'vant'
+import { showConfirmDialog, showToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { getClaudeSession, listAgentProxies, listClaudeSessions, resumeAgentSession } from '@/api/endpoints'
 import { requestSummarySchema } from '@/api/schema'
@@ -138,14 +138,44 @@ const forking = ref(false)
 
 // forkSession 执行分叉续开：成功后 replace 到分叉出的新会话行（不留在返
 // 回链里——旧会话没有“返回”价值，新行即代理托管会话）；失败 toast 服务
-// 端消息（离线/白名单外都是它的权威语义），停在原会话可重试。
+// 端消息（离线/白名单外都是它的权威语义），停在原会话可重试。hook 会话有
+// 行，服务端从行上取 cwd，无需 folder。
 async function forkSession(): Promise<void> {
   const target = forkTarget.value
   const detail = session.value
   if (target.state !== 'ready' || target.agentId === '' || detail === null || forking.value) return
   forking.value = true
   try {
-    const created = await resumeAgentSession(target.agentId, detail.session_key ?? '', true)
+    const created = await resumeAgentSession({ agent_id: target.agentId, session_id: detail.session_key ?? '', fork: true })
+    await router.replace(`/chat/${resumeTargetId(created.claude_session_id, sessionID.value)}`)
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('agentPanel.resumeFailed'))
+  } finally {
+    forking.value = false
+  }
+}
+
+// takeoverSession 接管原会话（票 19 方案 C，spec 决策 31）：分叉卡的次级
+// 动作——确认弹窗醒目写明并发写风险，确认后才以 mode=takeover 调用（原地
+// --resume，单线历史）；成功后 replace 到接管目标行（服务端建的新行，键
+// =源会话键）。取消即返回，不发请求。
+async function takeoverSession(): Promise<void> {
+  const target = forkTarget.value
+  const detail = session.value
+  if (target.state !== 'ready' || target.agentId === '' || detail === null || forking.value) return
+  try {
+    await showConfirmDialog({
+      title: t('agentPanel.takeoverTitle'),
+      message: t('agentPanel.takeoverWarn'),
+      confirmButtonText: t('agentPanel.takeoverConfirm'),
+      cancelButtonText: t('common.cancel'),
+    })
+  } catch {
+    return // 用户取消：弹窗 reject，什么都不做
+  }
+  forking.value = true
+  try {
+    const created = await resumeAgentSession({ agent_id: target.agentId, session_id: detail.session_key ?? '', mode: 'takeover' })
     await router.replace(`/chat/${resumeTargetId(created.claude_session_id, sessionID.value)}`)
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('agentPanel.resumeFailed'))
@@ -415,7 +445,7 @@ watch(
             @pending-change="onPendingChange"
           >
             <template v-if="!isAgentSession" #composer>
-              <ChatForkCard :state="forkTarget.state" :busy="forking" @fork="forkSession" />
+              <ChatForkCard :state="forkTarget.state" :busy="forking" @fork="forkSession" @takeover="takeoverSession" />
             </template>
           </SessionChatPanel>
         </template>

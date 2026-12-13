@@ -189,12 +189,25 @@ func (s *Service) CreateSession(ctx context.Context, userID, agentID, folder, te
 	return row.ID, nil
 }
 
-// ResumeRemoteSession 续开一条本地会话（票 05b，ADR-0014）：
-//   - fork=false：代理托管的会话原地 --resume（会话键不变）；running 时 409，
-//     避免两个进程写同一 transcript。
-//   - fork=true：终端交互会话分叉续开；源行允许绑定 hooks Token（只要求属于
-//     当前用户），新建代理托管的目标行，分叉出的新会话键经 session.state 落回。
-func (s *Service) ResumeRemoteSession(ctx context.Context, userID, agentID, sessionID string, fork bool) (string, error) {
+// 续开模式（票 19 方案 C，spec 决策 31）：fork 分叉出新会话键（默认安全
+// 档，与原会话互不同步）；takeover 原地接管（frame.fork=false，单线历史，
+// 用户须保证电脑上不再并行续开同一会话）。
+const (
+	ResumeModeFork     = "fork"
+	ResumeModeTakeover = "takeover"
+)
+
+// ResumeRemoteSession 续开一条本地会话（票 05b，ADR-0014；票 19 增补
+// folder，方案 C 增补 mode 两档）：
+//   - mode=fork（默认）：终端交互会话分叉续开；源行允许绑定 hooks Token
+//     （只要求属于当前用户），新建代理托管的目标行，分叉出的新会话键经
+//     session.state 落回。源行不存在（可续开列表里“从未被 Hermes 记录”的
+//     终端会话）时改用请求带的 folder——分叉只依赖本机 transcript 与 cwd，
+//     两者都真实存在，无需任何 Hermes 行。
+//   - mode=takeover：原地接管（frame.fork=false，单线历史）。代理托管行
+//     原地续开（旧 fork=false 的语义，running 时 409）；终端会话接管建
+//     session_key=源会话键的目标行（单线，不再有分叉新键落回）。
+func (s *Service) ResumeRemoteSession(ctx context.Context, userID, agentID, sessionID, folder, mode string) (string, error) {
 	tok, err := s.agentToken(ctx, userID, agentID)
 	if err != nil {
 		return "", err
@@ -205,36 +218,35 @@ func (s *Service) ResumeRemoteSession(ctx context.Context, userID, agentID, sess
 	if s.sessionAdmin == nil || s.sessions == nil {
 		return "", internalErr()
 	}
-	if fork {
-		return s.forkRemoteSession(ctx, userID, tok.ID, sessionID)
+	if mode == "" {
+		mode = ResumeModeFork // 防御旧调用方：传输层已归一，这里兜底默认分叉
 	}
-	row, err := s.sessionAdmin.GetOwnedSessionByAgentKey(ctx, userID, tok.ID, sessionID)
-	if err != nil {
-		if errors.Is(err, model.ErrNotFound) {
-			return "", notFoundErr()
-		}
-		return "", fmt.Errorf("failed to load resumable agent session: %w", err)
+	switch mode {
+	case ResumeModeFork:
+		return s.forkRemoteSession(ctx, userID, tok.ID, sessionID, folder)
+	case ResumeModeTakeover:
+		return s.takeoverRemoteSession(ctx, userID, tok.ID, sessionID, folder)
+	default:
+		return "", services.ValidationError([]model.FieldIssue{{Field: "mode", Rule: "oneof"}})
 	}
-	if row.State == model.ClaudeSessionStateRunning {
-		return "", resumeConflictErr()
-	}
-	if err := s.ResumeSession(ctx, userID, row.ID, row.ID, false); err != nil {
-		// 下发失败（离线/队列满/白名单失效）：行标 ended，下一次可重试。
-		s.endOrphanSession(ctx, userID, row.ID)
-		return "", err
-	}
-	return row.ID, nil
 }
 
 // forkRemoteSession 是分叉续开的分支：源行按会话键反查（不限 Token），
-// 目标行绑当前代理 Token。新建失败与下发失败都要清理目标行。
-func (s *Service) forkRemoteSession(ctx context.Context, userID, tokenID, sessionID string) (string, error) {
+// 目标行绑当前代理 Token。票 19：源行不存在时 folder 是唯一能替代源行
+// cwd 的信息——缺失维持既有 404 文案。新建失败与下发失败都要清理目标行。
+func (s *Service) forkRemoteSession(ctx context.Context, userID, tokenID, sessionID, folder string) (string, error) {
 	source, err := s.sessionAdmin.GetOwnedSessionBySessionKey(ctx, userID, sessionID)
 	if err != nil {
-		if errors.Is(err, model.ErrNotFound) {
+		if !errors.Is(err, model.ErrNotFound) {
+			return "", fmt.Errorf("failed to load fork source session: %w", err)
+		}
+		if strings.TrimSpace(folder) == "" {
 			return "", notRecordedErr()
 		}
-		return "", fmt.Errorf("failed to load fork source session: %w", err)
+		if err := s.precheckWhitelist(tokenID, folder); err != nil {
+			return "", err
+		}
+		return s.createResumeRow(ctx, userID, tokenID, sessionID, folder, true)
 	}
 	now := s.clock.Now()
 	target := &model.ClaudeSession{
@@ -253,6 +265,100 @@ func (s *Service) forkRemoteSession(ctx context.Context, userID, tokenID, sessio
 		return "", fmt.Errorf("failed to create fork target session: %w", err)
 	}
 	if err := s.ResumeSession(ctx, userID, source.ID, target.ID, true); err != nil {
+		s.endOrphanSession(ctx, userID, target.ID)
+		return "", err
+	}
+	return target.ID, nil
+}
+
+// takeoverRemoteSession 是接管续开的分支（票 19 方案 C）：原地 --resume
+// <源会话键>（frame.fork=false，单线历史）。优先按 (属主, 本代理, 会话键)
+// 找代理托管行——找到就是它原地续开（旧 fork=false 的语义不变）；没有
+// 代理托管行时接管终端会话：源行（hook 记录，跨 Token 只要求属主）提供
+// cwd，无行时用请求 folder。
+func (s *Service) takeoverRemoteSession(ctx context.Context, userID, tokenID, sessionID, folder string) (string, error) {
+	row, err := s.sessionAdmin.GetOwnedSessionByAgentKey(ctx, userID, tokenID, sessionID)
+	if err != nil && !errors.Is(err, model.ErrNotFound) {
+		return "", fmt.Errorf("failed to load takeover agent session: %w", err)
+	}
+	if err == nil {
+		if row.State == model.ClaudeSessionStateRunning {
+			return "", resumeConflictErr()
+		}
+		if err := s.ResumeSession(ctx, userID, row.ID, row.ID, false); err != nil {
+			// 下发失败（离线/队列满/白名单失效）：行标 ended，下一次可重试。
+			s.endOrphanSession(ctx, userID, row.ID)
+			return "", err
+		}
+		return row.ID, nil
+	}
+	source, err := s.sessionAdmin.GetOwnedSessionBySessionKey(ctx, userID, sessionID)
+	if err != nil {
+		if !errors.Is(err, model.ErrNotFound) {
+			return "", fmt.Errorf("failed to load takeover source session: %w", err)
+		}
+		if strings.TrimSpace(folder) == "" {
+			return "", notRecordedErr()
+		}
+		if err := s.precheckWhitelist(tokenID, folder); err != nil {
+			return "", err
+		}
+		return s.createResumeRow(ctx, userID, tokenID, sessionID, folder, false)
+	}
+	if source.State == model.ClaudeSessionStateRunning {
+		// 源行还活着（终端 claude 正在跑）：原地接管=两个进程写同一
+		// transcript（ADR-0014 的核心边界），与代理托管行的 409 同一语义。
+		return "", resumeConflictErr()
+	}
+	// cwd 来自源行（跨目录 resume 失败：必须沿用源目录）；拒绝发生在落行前。
+	if err := s.precheckWhitelist(tokenID, source.CWD); err != nil {
+		return "", err
+	}
+	return s.createResumeRow(ctx, userID, tokenID, sessionID, source.CWD, false)
+}
+
+// precheckWhitelist 在落行之前校验目录在代理当前连接上报的白名单子树里
+// （票 19）：无行/终端路径的目标行先建后清不如一开始就不建——409 与既有
+// 白名单错误同一语义（folderNotAllowedErr）。
+func (s *Service) precheckWhitelist(tokenID, cwd string) error {
+	ann, err := s.whitelistOf(tokenID)
+	if err != nil {
+		return err
+	}
+	if !UnderWhitelist(cwd, ann.Folders) {
+		return folderNotAllowedErr()
+	}
+	return nil
+}
+
+// createResumeRow 建续开目标行并出 resume 帧（票 19）：行绑当前代理
+// Token，cwd 是源目录（跨目录 resume 失败：必须沿用源目录）。fork=true
+// 占临时 UUID（分叉出的新键经 session.state 落回）；takeover（fork=false）
+// 的 session_key 直接用源会话键——单线：claude --resume 原地续用同一键，
+// 不再有新键落回。调用方已做白名单预检；sendResumeFrame 内的复查是同一
+// 判定的兜底（两次检查之间代理可能离线/白名单失效）。
+func (s *Service) createResumeRow(ctx context.Context, userID, tokenID, sourceKey, cwd string, fork bool) (string, error) {
+	key := uuid.NewString()
+	if !fork {
+		key = sourceKey
+	}
+	now := s.clock.Now()
+	target := &model.ClaudeSession{
+		ID:          uuid.NewString(),
+		UserID:      userID,
+		APITokenID:  tokenID,
+		SessionKey:  key,
+		AgentID:     "",
+		CWD:         cwd,
+		ProjectName: model.ProjectNameFromCWD(cwd),
+		State:       model.ClaudeSessionStateRunning,
+		FirstSeenAt: now,
+		CreatedAt:   now,
+	}
+	if err := s.sessionAdmin.CreateClaudeSession(ctx, target); err != nil {
+		return "", fmt.Errorf("failed to create resume target session: %w", err)
+	}
+	if err := s.sendResumeFrame(target, sourceKey, cwd, fork); err != nil {
 		s.endOrphanSession(ctx, userID, target.ID)
 		return "", err
 	}

@@ -64,6 +64,16 @@ import { ApiError } from '@/api/client'
 
 const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
 
+// vant 只替身 showConfirmDialog（接管原对话的确认弹窗，票 19 方案 C）：
+// 弹窗是异步挂载的节点，断言落在调用参数与后续请求上；其余导出全量照旧，
+// UI 渲染不受影响。
+const showConfirmDialogMock = vi.hoisted(() => vi.fn())
+
+vi.mock('vant', async () => {
+  const actual = await vi.importActual<typeof import('vant')>('vant')
+  return { ...actual, showConfirmDialog: showConfirmDialogMock }
+})
+
 vi.mock('@/api/endpoints', () => ({
   listClaudeSessions: vi.fn(),
   listAgentProxies: vi.fn(),
@@ -555,10 +565,10 @@ describe('L3 会话列表（票 17，spec 决策 26）', () => {
     expect(item.text()).not.toContain('�')
   })
 
-  it('继续按钮按 interactive 传 fork，跳返回会话的对话页签', async () => {
+  it('继续按钮按 interactive 传 fork、带 folder（票 19），跳返回会话的对话页签', async () => {
     listResumableSessions.mockResolvedValue([
-      resumableRow({ session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d', interactive: true }),
-      resumableRow({ session_id: '99aabbcc-1122-4334-8556-a7b8c9d0e1f2', interactive: false }),
+      resumableRow({ session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d', interactive: true, folder: '/x/hermes/sub' }),
+      resumableRow({ session_id: '99aabbcc-1122-4334-8556-a7b8c9d0e1f2', interactive: false, folder: '/x/hermes' }),
     ])
     const wrapper = mountPage()
     await flush()
@@ -567,12 +577,54 @@ describe('L3 会话列表（票 17，spec 决策 26）', () => {
     const buttons = wrapper.findAll('[data-testid="agent-resume"]')
     await buttons[0]!.trigger('click')
     await flush()
-    expect(resumeAgentSession).toHaveBeenLastCalledWith('ag-1', 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d', true)
+    // 票 19：folder 带条目归属目录——源对话没有 Hermes 行时服务端用它补 cwd。
+    expect(resumeAgentSession).toHaveBeenLastCalledWith({
+      agent_id: 'ag-1',
+      session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d',
+      fork: true,
+      folder: '/x/hermes/sub',
+    })
     expect(pushMock).toHaveBeenLastCalledWith('/chat/cs-res')
 
     await buttons[1]!.trigger('click')
     await flush()
-    expect(resumeAgentSession).toHaveBeenLastCalledWith('ag-1', '99aabbcc-1122-4334-8556-a7b8c9d0e1f2', false)
+    expect(resumeAgentSession).toHaveBeenLastCalledWith({
+      agent_id: 'ag-1',
+      session_id: '99aabbcc-1122-4334-8556-a7b8c9d0e1f2',
+      fork: false,
+      folder: '/x/hermes',
+    })
+  })
+
+  it('接管按钮（票 19 方案 C）：确认弹窗后才以 mode=takeover 调用，取消不发请求', async () => {
+    showConfirmDialogMock.mockReset()
+    listResumableSessions.mockResolvedValue([
+      resumableRow({ session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d', interactive: true, folder: '/x/hermes/sub' }),
+    ])
+    const wrapper = mountPage()
+    await flush()
+    await drillToL3(wrapper)
+
+    // 用户取消：弹窗 reject，不发请求、不跳转。
+    showConfirmDialogMock.mockRejectedValueOnce(new Error('cancel'))
+    await wrapper.find('[data-testid="agent-takeover"]').trigger('click')
+    await flush()
+    expect(showConfirmDialogMock).toHaveBeenCalledTimes(1)
+    // 弹窗文案醒目写明并发写风险（票 19 方案 C 验收）。
+    expect(showConfirmDialogMock.mock.calls[0]![0]).toMatchObject({ message: expect.stringContaining('同时') })
+    expect(resumeAgentSession).not.toHaveBeenCalled()
+
+    // 用户确认：以 mode=takeover 调用（服务端下发原地 --resume）。
+    showConfirmDialogMock.mockResolvedValueOnce('confirm')
+    await wrapper.find('[data-testid="agent-takeover"]').trigger('click')
+    await flush()
+    expect(resumeAgentSession).toHaveBeenLastCalledWith({
+      agent_id: 'ag-1',
+      session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d',
+      folder: '/x/hermes/sub',
+      mode: 'takeover',
+    })
+    expect(pushMock).toHaveBeenLastCalledWith('/chat/cs-res')
   })
 
   it('下半=该子树的活跃代理会话（分组照旧）：子树外与 hook 会话不出现，远程 chip 随迁', async () => {

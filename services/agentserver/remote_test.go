@@ -1,0 +1,329 @@
+// ResumeRemoteSession 源解析分支的纯逻辑用例（票 19）：分叉续开先按会话键
+// 反查源行——有行走既有路径（cwd 来自源行）；无行（可续开列表里“从未被
+// Hermes 记录”的终端会话）且请求带 folder 时，以请求里的 session_id 为源
+// claude 会话键、folder 为 cwd 建目标行；缺 folder 维持 404 未记录文案；
+// folder 越白名单 409。全部用内存假依赖，不碰网络与数据库。
+package agentserver_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/clock"
+	"git.podcode.net/podcode/hermes/services/agentserver"
+)
+
+// fakeAgentTokens 是代理 Token 行反查的假实现（AgentTokenReader）：
+// 单行表，属主与 public_id 不匹配一律 ErrNotFound。
+type fakeAgentTokens struct {
+	mu  sync.Mutex
+	tok *model.APIToken
+}
+
+func (f *fakeAgentTokens) GetAgentTokenByPublicID(_ context.Context, userID, publicID string, _ time.Time) (*model.APIToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tok == nil || f.tok.UserID != userID || f.tok.PublicID != publicID {
+		return nil, model.ErrNotFound
+	}
+	out := *f.tok
+	return &out, nil
+}
+
+func (f *fakeAgentTokens) ListValidAgentTokensByUser(_ context.Context, _ string, _ time.Time) ([]model.APIToken, error) {
+	return nil, nil
+}
+
+// fakeSessionRepo 同时扮演会话行的读取（AgentSessionReader）与管理
+// （AgentSessionAdmin）：真实装配里两者是同一个仓储，假实现也保持一份
+// 状态——CreateClaudeSession 落下的行立刻能被 ResumeSession 的目标行读取
+// 读到，分叉链路才能在内存里走通。
+type fakeSessionRepo struct {
+	mu       sync.Mutex
+	rows     map[string]model.ClaudeSession // 按行 ID
+	purposes map[string]string              // 按 Token 行 ID 存用途
+	created  []model.ClaudeSession          // CreateClaudeSession 的落行记录
+}
+
+func newFakeSessionRepo() *fakeSessionRepo {
+	return &fakeSessionRepo{rows: map[string]model.ClaudeSession{}, purposes: map[string]string{}}
+}
+
+// seed 播种一行既有会话（带其 Token 的用途）。
+func (f *fakeSessionRepo) seed(row model.ClaudeSession, purpose string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rows[row.ID] = row
+	f.purposes[row.APITokenID] = purpose
+}
+
+// createdRows 返回落行记录的副本（调用方改动不进仓储，不可变约定）。
+func (f *fakeSessionRepo) createdRows() []model.ClaudeSession {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]model.ClaudeSession(nil), f.created...)
+}
+
+func (f *fakeSessionRepo) GetOwnedSession(_ context.Context, userID, rowID string) (*model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row, ok := f.rows[rowID]
+	if !ok || row.UserID != userID {
+		return nil, model.ErrNotFound
+	}
+	return &row, nil
+}
+
+func (f *fakeSessionRepo) TokenPurposeByID(_ context.Context, _ string, tokenID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p, ok := f.purposes[tokenID]; ok {
+		return p, nil
+	}
+	return model.APITokenPurposeHooks, nil
+}
+
+func (f *fakeSessionRepo) CreateClaudeSession(_ context.Context, sess *model.ClaudeSession) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rows[sess.ID] = *sess
+	f.created = append(f.created, *sess)
+	return nil
+}
+
+func (f *fakeSessionRepo) GetOwnedSessionByAgentKey(_ context.Context, userID, tokenID, sessionKey string) (*model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, row := range f.rows {
+		if row.UserID == userID && row.APITokenID == tokenID && row.SessionKey == sessionKey {
+			out := row
+			return &out, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (f *fakeSessionRepo) GetOwnedSessionBySessionKey(_ context.Context, userID, sessionKey string) (*model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, row := range f.rows {
+		if row.UserID == userID && row.SessionKey == sessionKey {
+			out := row
+			return &out, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (f *fakeSessionRepo) CountRunningSessionsByTokens(_ context.Context, _ string, _ []string) (map[string]int64, error) {
+	return map[string]int64{}, nil
+}
+
+func (f *fakeSessionRepo) AgentSessionKeysOwned(_ context.Context, _ string, _ []string) (map[string]bool, error) {
+	return map[string]bool{}, nil
+}
+
+// remoteHarness 在 harness 上补远程入口（票 05b）的依赖：Token 反查假实现
+// 与既是读取又是管理的会话行假仓储；目标行的 Token 用途预置为 agent。
+type remoteHarness struct {
+	*harness
+	repo *fakeSessionRepo
+}
+
+func newRemoteHarness(t *testing.T) *remoteHarness {
+	t.Helper()
+	repo := newFakeSessionRepo()
+	repo.purposes[agentToken.ID] = model.APITokenPurposeAgent
+	tok := agentToken
+	tokens := &fakeTokens{byPlain: map[string]model.APIToken{}}
+	store := &fakeStore{seqs: map[string]int64{}}
+	feed := &fakeFeed{}
+	svc := agentserver.New(agentserver.Config{
+		Clock:          clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Tokens:         tokens,
+		Store:          store,
+		Feed:           feed,
+		Tx:             &fakeTx{},
+		Sessions:       repo,
+		States:         &fakeStates{},
+		AgentTokens:    &fakeAgentTokens{tok: &tok},
+		SessionAdmin:   repo,
+		AuthTimeout:    2 * time.Second,
+		MaxUnauthPerIP: 2,
+	})
+	return &remoteHarness{
+		harness: &harness{svc: svc, conn: newFakeConn(), tokens: tokens, store: store, feed: feed},
+		repo:    repo,
+	}
+}
+
+// announce 经连接上报白名单（与 commandHarness 同一帧路径）。
+func (h *remoteHarness) announce(t *testing.T, folders ...string) {
+	t.Helper()
+	h.conn.push(agentserver.Frame{Type: agentserver.FrameWhitelistAnnounce, Seq: 1,
+		Folders: folders, ClaudeVersion: "2.1.91"})
+	require.Eventually(t, func() bool {
+		_, ok := h.svc.Announced(agentToken.ID)
+		return ok
+	}, time.Second, 5*time.Millisecond, "白名单上报应已登记")
+}
+
+// ResumeRemoteSession 的源解析分支（票 19 + 方案 C）：表驱动覆盖分叉与接管
+// 两档 ×（有行 / 无行+folder / 无行缺 folder / 无行+folder 越白名单）。
+// 分叉（mode=fork）落临时 UUID 目标行、帧 fork=true；接管（mode=takeover）
+// 代理托管行原地续开（不落新行）、终端会话建 session_key=源键的目标行、
+// 帧 fork=false。拒绝路径不落行不下发帧。
+func TestResumeRemoteSession_ForkSourceResolution(t *testing.T) {
+	const (
+		termKey = "term-sess"
+		ghost   = "ghost-sid"
+		folder  = `C:/work/demo`
+		outSide = `C:/elsewhere`
+	)
+
+	cases := []struct {
+		name         string
+		mode         string // 请求的续开模式
+		withSource   bool   // 播种 hook 记录的终端源行（键 term-sess）
+		withAgentRow bool   // 播种本代理托管的行（键 term-sess 或 busy-sid）
+		folder       string // 请求里的 folder
+		sid          string // 请求的会话键
+		wantStatus   int
+		wantCode     string
+		wantRows     int    // CreateClaudeSession 次数
+		wantFrame    bool   // 是否下发 session.resume
+		wantFork     bool   // 期望帧的 fork 标记
+		wantSrcKey   string // 期望帧的源 claude 会话键
+		wantCwd      string // 期望帧与目标行的 cwd
+		wantRowKey   string // 期望目标行 session_key（""=断言临时 UUID 可解析）
+		wantSameRow  string // 非 "" 时：原地续开应复用该行 ID（不落新行）
+	}{
+		{
+			name: "fork+有行：走既有路径，cwd 来自源行",
+			mode: agentserver.ResumeModeFork, withSource: true, sid: termKey,
+			wantStatus: 200, wantRows: 1, wantFrame: true, wantFork: true,
+			wantSrcKey: termKey, wantCwd: folder, wantRowKey: "",
+		},
+		{
+			name: "fork+无行+folder：以请求 sid 为源键、folder 为 cwd",
+			mode: agentserver.ResumeModeFork, folder: folder, sid: ghost,
+			wantStatus: 200, wantRows: 1, wantFrame: true, wantFork: true,
+			wantSrcKey: ghost, wantCwd: folder, wantRowKey: "",
+		},
+		{
+			name: "fork+无行缺 folder：维持 404 未记录文案，不落行不下发",
+			mode: agentserver.ResumeModeFork, folder: "", sid: ghost,
+			wantStatus: 404, wantCode: model.CodeNotFound, wantRows: 0, wantFrame: false,
+		},
+		{
+			name: "fork+无行+folder 越白名单：409 不落行",
+			mode: agentserver.ResumeModeFork, folder: outSide, sid: ghost,
+			wantStatus: 409, wantCode: model.CodeAgentOffline, wantRows: 0, wantFrame: false,
+		},
+		{
+			name: "takeover+代理托管行：原地续开复用原行，帧 fork=false",
+			mode: agentserver.ResumeModeTakeover, withAgentRow: true, sid: termKey,
+			wantStatus: 200, wantRows: 0, wantFrame: true, wantFork: false,
+			wantSrcKey: termKey, wantCwd: folder, wantSameRow: "row-agent",
+		},
+		{
+			name: "takeover+代理托管行 running：409 conflict",
+			mode: agentserver.ResumeModeTakeover, withAgentRow: true, sid: "busy-sid",
+			wantStatus: 409, wantCode: model.CodeConflict, wantRows: 0, wantFrame: false,
+		},
+		{
+			name: "takeover+hook 源行：建 session_key=源键的新行，帧 fork=false",
+			mode: agentserver.ResumeModeTakeover, withSource: true, sid: termKey,
+			wantStatus: 200, wantRows: 1, wantFrame: true, wantFork: false,
+			wantSrcKey: termKey, wantCwd: folder, wantRowKey: termKey,
+		},
+		{
+			name: "takeover+无行+folder：目标行 session_key=源键，帧 fork=false",
+			mode: agentserver.ResumeModeTakeover, folder: folder, sid: ghost,
+			wantStatus: 200, wantRows: 1, wantFrame: true, wantFork: false,
+			wantSrcKey: ghost, wantCwd: folder, wantRowKey: ghost,
+		},
+		{
+			name: "takeover+无行缺 folder：404 未记录文案，不落行不下发",
+			mode: agentserver.ResumeModeTakeover, folder: "", sid: ghost,
+			wantStatus: 404, wantCode: model.CodeNotFound, wantRows: 0, wantFrame: false,
+		},
+		{
+			name: "takeover+无行+folder 越白名单：409 不落行",
+			mode: agentserver.ResumeModeTakeover, folder: outSide, sid: ghost,
+			wantStatus: 409, wantCode: model.CodeAgentOffline, wantRows: 0, wantFrame: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRemoteHarness(t)
+			if tc.withSource {
+				h.repo.seed(model.ClaudeSession{
+					ID: "row-term", UserID: agentToken.UserID, APITokenID: "tok-hooks",
+					SessionKey: termKey, CWD: folder, State: model.ClaudeSessionStateEnded,
+				}, model.APITokenPurposeHooks)
+			}
+			if tc.withAgentRow {
+				state := model.ClaudeSessionStateIdle
+				if tc.sid == "busy-sid" {
+					state = model.ClaudeSessionStateRunning
+				}
+				h.repo.seed(model.ClaudeSession{
+					ID: "row-agent", UserID: agentToken.UserID, APITokenID: agentToken.ID,
+					SessionKey: tc.sid, CWD: folder, State: state,
+				}, model.APITokenPurposeAgent)
+			}
+			h.connect(t)
+			h.announce(t, `C:/work/demo`)
+
+			targetID, err := h.svc.ResumeRemoteSession(context.Background(),
+				agentToken.UserID, agentToken.PublicID, tc.sid, tc.folder, tc.mode)
+
+			if tc.wantStatus != 200 {
+				require.Error(t, err)
+				assert.Equal(t, tc.wantStatus, statusOfErr(t, err))
+				assert.Equal(t, tc.wantCode, codeOfErr(t, err))
+				assert.Empty(t, targetID)
+				// 拒绝路径不下发业务帧：留出异步写帧的窗口再断言不出现。
+				time.Sleep(50 * time.Millisecond)
+				assert.Len(t, h.conn.snapshot(), 1, "拒绝路径不下发业务帧（只有 auth_ok）")
+				return
+			}
+			require.NoError(t, err)
+			rows := h.repo.createdRows()
+			assert.Len(t, rows, tc.wantRows, "落行次数不符")
+			// 出帧是异步写：等满 auth_ok + session.resume 再断言内容。
+			frames := h.conn.awaitFrames(t, 2)
+			require.Len(t, frames, 2, "auth_ok + session.resume")
+			f := frames[len(frames)-1]
+			assert.Equal(t, agentserver.FrameSessionResume, f.Type)
+			assert.Equal(t, tc.wantFork, f.Fork, "帧的 fork 标记按模式分档")
+			assert.Equal(t, tc.wantSrcKey, f.ClaudeSessionID, "帧的源会话键按分支取源行或请求值")
+			assert.Equal(t, tc.wantCwd, f.Cwd)
+			if tc.wantSameRow != "" {
+				assert.Equal(t, tc.wantSameRow, targetID, "原地接管复用原行 ID")
+				assert.Equal(t, tc.wantSameRow, f.SessionRowID, "帧指向原行")
+				return
+			}
+			assert.Equal(t, rows[0].ID, f.SessionRowID, "帧指向新建的目标行")
+			assert.Equal(t, targetID, rows[0].ID, "回应与落行同一行 ID")
+			assert.Equal(t, tc.wantCwd, rows[0].CWD, "目标行 cwd 与帧同源")
+			assert.Equal(t, model.ClaudeSessionStateRunning, rows[0].State)
+			assert.Equal(t, agentToken.ID, rows[0].APITokenID, "目标行绑当前代理 Token")
+			if tc.wantRowKey == "" {
+				_, parseErr := uuid.Parse(rows[0].SessionKey)
+				require.NoError(t, parseErr, "分叉目标行先占临时 UUID")
+			} else {
+				assert.Equal(t, tc.wantRowKey, rows[0].SessionKey, "接管单线：目标行 session_key=源键")
+			}
+		})
+	}
+}

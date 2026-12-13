@@ -109,6 +109,8 @@ func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage 
 // source 与 target 是同一行；分叉续开（fork=true，ADR-0014）时 source 是
 // 被分叉的行（允许 hook 会话——终端会话分叉续开是核心诉求），target 是
 // 代理托管的新行，分叉出的新会话 ID 经 session.state 落到 target 行。
+// 票 19 起出帧路径收口到 sendResumeFrame：有行（本函数）与无行
+// （forkWithoutRecord）两条分支对代理来说完全同形。
 func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, targetRowID string, fork bool) error {
 	if targetRowID == "" {
 		targetRowID = sourceRowID
@@ -118,7 +120,7 @@ func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, target
 	if err != nil {
 		return err
 	}
-	if !ok || !s.registry.Online(target.APITokenID) {
+	if !ok {
 		return offlineErr()
 	}
 	// 源行：只校验属主（分叉源允许 hook 会话）；原地续开时就是目标行。
@@ -132,18 +134,29 @@ func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, target
 			return fmt.Errorf("failed to load fork source session: %w", err)
 		}
 	}
+	return s.sendResumeFrame(target, source.SessionKey, source.CWD, fork)
+}
+
+// sendResumeFrame 校验目标代理在线与源目录白名单后转发 session.resume：
+// sourceKey/sourceCWD 是源 claude 会话键与源目录（跨目录 resume 失败：必须
+// 沿用源目录）。有行路径（ResumeSession）与无行路径（票 19 的
+// forkWithoutRecord）共用这一条出帧路径——对代理来说两条分支完全同形。
+func (s *Service) sendResumeFrame(target *model.ClaudeSession, sourceKey, sourceCWD string, fork bool) error {
+	if !s.registry.Online(target.APITokenID) {
+		return offlineErr()
+	}
 	got, err := s.whitelistOf(target.APITokenID)
 	if err != nil {
 		return err
 	}
-	if !UnderWhitelist(source.CWD, got.Folders) {
+	if !UnderWhitelist(sourceCWD, got.Folders) {
 		return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
 	}
 	if !s.registry.Send(target.APITokenID, Frame{
 		Type:            FrameSessionResume,
-		ClaudeSessionID: source.SessionKey,
+		ClaudeSessionID: sourceKey,
 		SessionRowID:    target.ID,
-		Cwd:             source.CWD,
+		Cwd:             sourceCWD,
 		Fork:            fork,
 	}) {
 		// 与 StartSession 同一兜底：入队失败按 409，调用方标记目标行 ended。
