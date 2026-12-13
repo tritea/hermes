@@ -40,6 +40,13 @@ func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame,
 		// 子目录列举的回报（票 12）：只投递给等待中的 HTTP 请求；对不上
 		// request_id 的迟到报告只记日志（水位照常推进）。
 		return s.handleDirReport(tok, frame, watermark)
+	case FramePairResult:
+		// 配对回执（票 24）：投递给等待中的配对端点；迟到/未知丢弃（水
+		// 位照常推进）。
+		return s.handlePairResult(tok, frame, watermark)
+	case FrameDevicesReport:
+		// 已配对设备清单（票 24）：按 Token 登记展示；撤销只能在本机。
+		return s.handleDevicesReport(tok, frame, watermark)
 	case FramePong, FramePing, FrameError:
 		// ping：代理的保活（票 02 起代理定时发），静默处理。
 		// error：代理对服务器指令的回执，服务器侧只记日志，不回应——
@@ -47,6 +54,11 @@ func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame,
 		if frame.Type == FrameError {
 			s.log.Warn("agent reported error frame",
 				"token_id", tok.ID, "error", frame.Error, "received", frame.Received)
+			// 票 24：验签/防重放失败是安全事件——尽力而为发一条安全提醒
+			// （未接线时只记日志，不拖垮通道）。
+			if frame.Error == ErrInvalidSignatureAgent || frame.Error == ErrInvalidApprovalAgent {
+				s.alertSecurity(ctx, tok.UserID, frame)
+			}
 		}
 		// WHY 推进水位：代理的出站写循环给每一帧盖连接内自增 seq，保活帧
 		// 与错误回执也消耗序号（agent/client.go 的 clientSeq）。这里不推进

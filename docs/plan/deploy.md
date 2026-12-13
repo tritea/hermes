@@ -51,8 +51,13 @@ security:
   max_sessions: 3         # 并发会话上限（顶层 max_sessions 未写时生效）
   max_messages_per_hour: 60 # 远程指令滑动窗口限额；负数关闭
   when_local_active: deny # 本机 Claude 仍有活动时拒绝接管（deny=守卫开，allow=关）
+  require_signed: all     # 票 24 签名门禁：all（默认，全拦截）| write_and_approve | red_only | off
   audit_log: ""           # 本机审计 JSONL 路径；空=默认 ~/.hermes-agent/audit.jsonl
   pause_file: ""          # 急停哨兵路径；空=默认 ~/.hermes-agent/paused
+  # 票 24 的本机文件（默认都放在 ~/.hermes-agent/）：
+  identity_file: ""       # 本机身份密钥（0600，缺文件自动生成）
+  paired_devices_file: "" # 已配对设备清单（0600）
+  pair_session_file: ""   # 一次性配对会话（0600）
 ```
 
 ### 通道：TLS 与证书指纹
@@ -74,6 +79,14 @@ hermes-agent --resume   # 解除急停
 ```
 
 急停不需要 `--server`/`--token`，代理没在跑也能预先布防；代理以入口门 + 1 秒轮询察觉哨兵文件。每次远程发起的动作（建会话/发消息/续开/打断/停止/权限请求与决策/本机策略拒绝/急停）都追加写入本机审计文件 `~/.hermes-agent/audit.jsonl`（仅追加、0600），来源 IP 由服务器透传。
+
+### 设备配对与签名门禁（票 24）
+
+- `require_signed` 默认 `all`：**未配对任何设备时，远程助手拒绝一切控制指令与权限批准**（错误帧 `pairing_required`），网页提示去电脑配对——这是安全默认。档位含义：`all` 全部指令+全部批准；`write_and_approve` 全部批准、允许未配对设备发只读聊天；`red_only` 仅红色批准；`off` 不要求（仅本机测试/显式降级）。
+- 配对只能在电脑与网页之间完成，**配对码绝不上传服务器**：电脑运行 `hermes-agent --pair` 打印配对串（`hermes-pair:v1:<指纹>:<配对码>`，5 分钟有效、5 次失败锁定），网页“设置 → 设备配对与安全”粘贴后完成双向 HMAC 校验。服务器只转发信封，不存任何密钥。
+- 设备管理在本机：`hermes-agent --devices` 列出已配对设备，`hermes-agent --revoke-device <id>` 撤销（运行中的代理每次校验重读清单，**立即生效、无需重启**）；网页上的设备清单只读。
+- **浏览器 WebCrypto 要求安全上下文**：`crypto.subtle` 只在 `https://` 或 `localhost` 可用。局域网手机访问必须配置 HTTPS（自签证书 / Caddy / Tailscale），明文 `http://192.168.x.x` 无法配对也无法签名——网页会明确提示改用 HTTPS。
+- 失败留痕：指令/批准验签失败时代理记本机审计（`invalid_signature` / `invalid_approval`），并把错误帧回给服务器；服务器记警告并尽力而为给用户发一条安全提醒。
 
 ### 服务器侧限流与"停止全部"
 

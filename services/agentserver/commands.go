@@ -77,7 +77,7 @@ func (s *Service) whitelistOf(tokenID string) (AnnouncedWhitelist, error) {
 // StartSession 校验并转发 session.start：属主、source=agent、代理在线、
 // 目录在白名单里，全部通过才下发。firstMessage 是 web 新建会话的首条消息
 // （代理写入 stdin，经 --replay-user-messages 回流落库，票 05 装配入口）。
-func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage string) error {
+func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage string, auth ...*CommandAuth) error {
 	row, ok, err := s.loadAgentSession(ctx, userID, rowID)
 	if err != nil {
 		return err
@@ -98,6 +98,7 @@ func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage 
 		SessionRowID:    row.ID,
 		Cwd:             row.CWD,
 		Text:            firstMessage,
+		Auth:            firstAuth(auth),
 		ClientIP:        contextx.IP(ctx),
 	}) {
 		// 在线检查与入队之间连接可能断开/队列满：按 409 返回，调用方据此
@@ -113,7 +114,7 @@ func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage 
 // 代理托管的新行，分叉出的新会话 ID 经 session.state 落到 target 行。
 // 票 19 起出帧路径收口到 sendResumeFrame：有行（本函数）与无行
 // （forkWithoutRecord）两条分支对代理来说完全同形。
-func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, targetRowID string, fork bool) error {
+func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, targetRowID string, fork bool, auth ...*CommandAuth) error {
 	if targetRowID == "" {
 		targetRowID = sourceRowID
 	}
@@ -136,7 +137,7 @@ func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, target
 			return fmt.Errorf("failed to load fork source session: %w", err)
 		}
 	}
-	return s.sendResumeFrame(ctx, userID, target, source.SessionKey, source.CWD, fork)
+	return s.sendResumeFrame(ctx, userID, target, source.SessionKey, source.CWD, fork, auth...)
 }
 
 // sendResumeFrame 校验目标代理在线与源目录白名单后转发 session.resume：
@@ -147,7 +148,7 @@ func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, target
 // 本机的 transcript 里，代理据此回填；行上已有消息（回填过或聊过）不再
 // 置位，重复 resume 不产生重复回填。查询失败降级为不带标记（续开本身不
 // 该被一个可降级的增强挡住），只记日志排障。
-func (s *Service) sendResumeFrame(ctx context.Context, userID string, target *model.ClaudeSession, sourceKey, sourceCWD string, fork bool) error {
+func (s *Service) sendResumeFrame(ctx context.Context, userID string, target *model.ClaudeSession, sourceKey, sourceCWD string, fork bool, auth ...*CommandAuth) error {
 	if !s.registry.Online(target.APITokenID) {
 		return offlineErr()
 	}
@@ -175,6 +176,7 @@ func (s *Service) sendResumeFrame(ctx context.Context, userID string, target *mo
 		Cwd:             sourceCWD,
 		Fork:            fork,
 		ImportHistory:   importHistory,
+		Auth:            firstAuth(auth),
 		ClientIP:        contextx.IP(ctx),
 	}) {
 		// 与 StartSession 同一兜底：入队失败按 409，调用方标记目标行 ended。
@@ -231,13 +233,16 @@ func (s *Service) InterruptSession(ctx context.Context, userID, rowID string) er
 // 票 10 场景 C：帧恒带 cwd（会话行的权威工作目录）——代理对无存活进程
 // 的行据此原地 --resume 再投递（自动续开），消息不再凭空消失；白名单由
 // 代理按本地权威二次校验（spec 3 决策 6）。
-func (s *Service) SendMessage(ctx context.Context, userID, rowID, text string) error {
+func (s *Service) SendMessage(ctx context.Context, userID, rowID, text string, auth ...*CommandAuth) error {
 	trimmed := strings.TrimSpace(text)
 	if len([]rune(trimmed)) == 0 {
 		return services.ValidationError([]model.FieldIssue{{Field: "text", Rule: "required"}})
 	}
 	if len([]rune(trimmed)) > MaxMessageChars {
 		return services.ValidationError([]model.FieldIssue{{Field: "text", Rule: "max"}})
+	}
+	if err := validateCommandAuth(firstAuth(auth)); err != nil {
+		return err
 	}
 	row, ok, err := s.loadAgentSession(ctx, userID, rowID)
 	if err != nil {
@@ -252,6 +257,7 @@ func (s *Service) SendMessage(ctx context.Context, userID, rowID, text string) e
 		SessionRowID:    row.ID,
 		Cwd:             row.CWD,
 		Text:            trimmed,
+		Auth:            firstAuth(auth),
 		ClientIP:        contextx.IP(ctx),
 	})
 	return nil
@@ -285,4 +291,38 @@ func (s *Service) StopAllSessions(ctx context.Context, userID string) (int, erro
 		}
 	}
 	return stopped, nil
+}
+
+// validateCommandAuth 只验签名信封的形状（票 24：服务器绝不验签——验签
+// 在本机代理）：device_id/nonce/sig 非空、ts 是正数即放行。形状不完整回
+// 400（客户端的签名流程有 bug，透传没有意义）。
+func validateCommandAuth(auth *CommandAuth) error {
+	if auth == nil {
+		return nil
+	}
+	var issues []model.FieldIssue
+	if auth.DeviceID == "" {
+		issues = append(issues, model.FieldIssue{Field: "auth.device_id", Rule: "required"})
+	}
+	if auth.TS <= 0 {
+		issues = append(issues, model.FieldIssue{Field: "auth.ts", Rule: "required"})
+	}
+	if auth.Nonce == "" {
+		issues = append(issues, model.FieldIssue{Field: "auth.nonce", Rule: "required"})
+	}
+	if auth.Sig == "" {
+		issues = append(issues, model.FieldIssue{Field: "auth.sig", Rule: "required"})
+	}
+	if len(issues) > 0 {
+		return services.ValidationError(issues)
+	}
+	return nil
+}
+
+// firstAuth 取可选签名信封（空变参返回 nil——调用方没有签名诉求）。
+func firstAuth(auth []*CommandAuth) *CommandAuth {
+	if len(auth) == 0 {
+		return nil
+	}
+	return auth[0]
 }

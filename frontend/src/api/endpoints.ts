@@ -10,6 +10,7 @@ import {
   agentDirSchema,
   agentProxySchema,
   agentSessionCreatedSchema,
+  pairedDeviceSchema,
   auditListSchema,
   decisionResultSchema,
   hookConfigSchema,
@@ -41,6 +42,7 @@ import type {
   AgentDir,
   AgentProxy,
   AgentSessionCreated,
+  PairedDevice,
   AuditItem,
   DecisionResult,
   HookConfig,
@@ -267,7 +269,7 @@ export function getRequestDetail(id: string): Promise<RequestDetail> {
 
 // DecisionBody 是决策请求体（api.md 第 7 节按类型区分的决策集）。
 export type DecisionBody =
-  | { type: 'allow' }
+  | { type: 'allow'; approval?: ApprovalProofBody }
   | { type: 'deny'; message?: string }
   | { type: 'deny'; interrupt: true; message?: string }
   | { type: 'handback' }
@@ -385,11 +387,11 @@ export function listSessionMessages(sessionID: string, after: number, limit = 10
 // sendSessionMessage 给远程会话发一条消息：回合中发送由服务端并入当前轮
 // （steering，UI 负责标注）；回应无正文——新消息经 agent.message 事件
 // 回流后按 seq 增量拉取，前端不做本地插值。
-export function sendSessionMessage(sessionID: string, text: string): Promise<void> {
+export function sendSessionMessage(sessionID: string, text: string, auth?: CommandAuthBody): Promise<void> {
   return request({
     method: 'POST',
     path: `/sessions/${sessionID}/messages`,
-    body: { text },
+    body: auth === undefined ? { text } : { text, auth },
     schema: voidSchema,
   }).then(() => undefined)
 }
@@ -416,6 +418,26 @@ export interface AgentCreateInput {
   agent_id: string
   folder: string
   text: string
+  // auth 是已配对设备的指令签名信封（票 24，可选）：服务器只验形状、原路
+  // 透传到 session.start 帧，验签在本机代理。
+  auth?: CommandAuthBody
+}
+
+// CommandAuthBody 与 security/signing.ts 的 CommandAuth 同形（避免 api 层
+// 反向依赖 security 模块的运行时实现）。
+export interface CommandAuthBody {
+  device_id: string
+  ts: number
+  nonce: string
+  sig: string
+}
+
+// ApprovalProofBody 是 allow 决策的批准证明（票 24，可选）。
+export interface ApprovalProofBody {
+  device_id: string
+  nonce: string
+  expires_at: number
+  sig: string
 }
 
 // listAgentProxies 拉代理面板数据（在线状态、白名单、运行中会话数）。
@@ -481,6 +503,7 @@ export interface AgentResumeInput {
   fork?: boolean
   folder?: string
   mode?: AgentResumeMode
+  auth?: CommandAuthBody
 }
 
 // resumeAgentSession 续开一个可续开会话：默认分叉（服务端下发 session.resume
@@ -652,4 +675,44 @@ export function listAdminAudit(page = 1, limit = 20, action = ''): Promise<{ ite
 
 export function getAdminStats(): Promise<AdminStats> {
   return request({ method: 'GET', path: '/admin/stats', schema: adminStatsSchema }).then((r) => r.data)
+}
+
+// —— 设备配对（remote-agent 票 24，security-design §5 B 层）——
+// 服务器只转发：配对码不上传（请求体只有设备名、客户端公钥与证明），验
+// 证明、写设备清单、发设备上报全在代理本机；设备清单只读，撤销只能在本机。
+
+// AgentPairInput 是配对请求体：三个字段都由网页在本地用配对串里的配对码
+// 算出（client_proof），配对码本身不进请求。
+export interface AgentPairInput {
+  device_name: string
+  client_pubkey: string
+  client_proof: string
+}
+
+// AgentPairResult 是服务器回执：网页核对 sha256(proxy_pubkey) 与配对串里的
+// 指纹一致、再验证 proxy_proof，两项都过才保存配对。
+export interface AgentPairResult {
+  device_id: string
+  proxy_pubkey: string
+  proxy_proof: string
+}
+
+// pairAgentProxy 把浏览器配对到一台在线助手（票 24）；证明不正确/无有效
+// 配对码/已锁定都由服务端 409 带可读文案。
+export function pairAgentProxy(agentID: string, body: AgentPairInput): Promise<AgentPairResult> {
+  return request({
+    method: 'POST',
+    path: `/agent/proxies/${agentID}/pair`,
+    body,
+    schema: z.object({ device_id: z.string(), proxy_pubkey: z.string(), proxy_proof: z.string() }),
+  }).then((r) => r.data)
+}
+
+// listAgentProxyDevices 拉某助手本机登记的已配对设备（只读展示）。
+export function listAgentProxyDevices(agentID: string): Promise<PairedDevice[]> {
+  return request({
+    method: 'GET',
+    path: `/agent/proxies/${agentID}/devices`,
+    schema: z.array(pairedDeviceSchema),
+  }).then((r) => r.data)
 }

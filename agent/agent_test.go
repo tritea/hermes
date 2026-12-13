@@ -89,7 +89,9 @@ func newTestManager(t *testing.T, mutate func(*SessionConfig)) (*SessionManager,
 		// 票 23：测试环境的 env 白名单放行假 claude 的行为开关（
 		// FAKE_CLAUDE_* 全部透传）；生产默认基线由 SecurityConfig.Resolved
 		// 统一兜底，此处不经过。
-		Security: SecurityConfig{EnvAllow: []string{"*"}},
+		// 票 24：既有行为用例显式关闭签名门禁（生产默认是 all——未配对设
+		// 备的指令一律拒绝；这些用例钉的是会话/上传行为，不是签名）。
+		Security: SecurityConfig{EnvAllow: []string{"*"}, RequireSigned: SecuritySignOff},
 		// 票 05b：transcript 扫描根固定到临时目录，绝不读写真实 HOME。
 		ProjectsRoot: t.TempDir(),
 	}

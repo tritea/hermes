@@ -33,11 +33,20 @@ func (s *Service) ApplyDecision(ctx context.Context, userID, requestID string, i
 	if issues := model.ValidateDecisionForKind(row.Kind, in, row.Content); len(issues) > 0 {
 		return nil, services.ValidationError(issues)
 	}
+	// 票 24：批准证明只验形状（验签在本机代理）；转换前先暂存——持有调用
+	// 在转换后的唤醒里读取（先存后转保证可见）。
+	if issues := model.ValidateApprovalProof(in.Approval); len(issues) > 0 {
+		return nil, services.ValidationError(issues)
+	}
+
 	target, err := model.DecisionTargetStatus(row.Kind, in.Type, in.Interrupt)
 	if err != nil {
 		return nil, services.ValidationError([]model.FieldIssue{{Field: "type", Rule: "oneof"}})
 	}
 	now := s.clock.Now()
+	if in.Approval != nil {
+		s.StoreApproval(requestID, *in.Approval, now) // 票 24：先存后转
+	}
 	patch := model.RequestPatch{
 		Status:       target,
 		DecidedAt:    &now,

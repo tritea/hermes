@@ -52,15 +52,33 @@ import EmptyState from '@/components/EmptyState.vue'
 import MarkdownBody from '@/components/MarkdownBody.vue'
 import { useChatPermCards } from '@/components/useChatPermCards'
 import { useRealtimeStore } from '@/stores/realtime'
+import { commandAuth } from '@/security/sessionSigning'
+import type { ProxySigningState } from '@/security/sessionSigning'
+import { SIGN_ACTION_SEND } from '@/security/signing'
 
 // ended 由会话详情按 session.state 传入：已结束的会话不再接受输入（服务端
 // 也不会再开新回合），面板据此禁用发送并给一行提示。fullHeight 是工作台
 // 形态（remote-agent 票 08）：消息区吃掉容器剩余高度内部滚动、输入区贴底
 // （页签里维持 60vh 的内嵌形态）。
-const props = withDefaults(defineProps<{ sessionID: string; running: boolean; ended?: boolean; fullHeight?: boolean }>(), {
-  ended: false,
-  fullHeight: false,
-})
+const props = withDefaults(
+  defineProps<{
+    sessionID: string
+    running: boolean
+    ended?: boolean
+    fullHeight?: boolean
+    // 票 24：所在助手的签名要求与本地配对状态（blocked 时禁用发送）。
+    signing?: ProxySigningState
+    // 票 24：会话工作目录——message.send 的签名载荷要绑 cwd（代理按它自动
+    // 续开，cwd 对不上会被本机验签拒绝）。缺省空串，调用方应从会话详情带入。
+    cwd?: string
+  }>(),
+  {
+    ended: false,
+    fullHeight: false,
+    cwd: '',
+    signing: () => ({ proxyFP: '', requireSigned: '', paired: false, blocked: false, needsHTTPS: false }),
+  },
+)
 
 // pendingChange 向父层上报本会话 pending 权限数量：工作台头部据此显示
 // “等待审批”徽标（优先于 running）。决策后归零时同样上报。
@@ -409,7 +427,13 @@ async function resendEcho(echo: ChatEcho): Promise<void> {
   sending.value = true
   echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'sending' as const } : it))
   try {
-    await sendSessionMessage(props.sessionID, echo.text)
+    const auth = await commandAuth(props.signing, SIGN_ACTION_SEND, {
+      cwd: props.cwd,
+      session_row_id: props.sessionID,
+      text: echo.text,
+    })
+    if (auth === undefined) await sendSessionMessage(props.sessionID, echo.text)
+    else await sendSessionMessage(props.sessionID, echo.text, auth)
   } catch (err) {
     echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'failed' as const } : it))
     showToast(err instanceof ApiError ? err.message : t('sessions.chatSendFailed'))
@@ -434,7 +458,13 @@ async function send(): Promise<void> {
   echoes.value = [...echoes.value, echo]
   draft.value = ''
   try {
-    await sendSessionMessage(props.sessionID, text)
+    const auth = await commandAuth(props.signing, SIGN_ACTION_SEND, {
+      cwd: props.cwd,
+      session_row_id: props.sessionID,
+      text,
+    })
+    if (auth === undefined) await sendSessionMessage(props.sessionID, text)
+    else await sendSessionMessage(props.sessionID, text, auth)
   } catch (err) {
     echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'failed' as const } : it))
     showToast(err instanceof ApiError ? err.message : t('sessions.chatSendFailed'))
@@ -661,6 +691,9 @@ watch(
          缺省槽内容保持代理会话的现状。 -->
     <div class="session-chat__composer">
       <slot name="composer">
+        <span v-if="props.signing.blocked" class="session-chat__blocked" data-testid="chat-signing-blocked">
+          {{ t(props.signing.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing') }}
+        </span>
         <span v-if="ended" class="session-chat__ended" data-testid="chat-ended">
           {{ t('sessions.chatEnded') }}
         </span>
@@ -680,7 +713,7 @@ watch(
             type="textarea"
             rows="1"
             autosize
-            :disabled="ended"
+            :disabled="ended || props.signing.blocked"
             :placeholder="t('sessions.chatPlaceholder')"
             data-testid="chat-input"
           />
@@ -708,7 +741,7 @@ watch(
             type="primary"
             size="small"
             :loading="sending"
-            :disabled="sending || ended"
+            :disabled="sending || ended || props.signing.blocked"
             data-testid="chat-send"
             @click="send"
           >

@@ -198,6 +198,9 @@ func (h *sessionViewHandlers) messages(c *gin.Context) {
 // sendMessageReq 是 POST /sessions/{id}/messages 的请求体（票 04 前端契约）。
 type sendMessageReq struct {
 	Text string `json:"text" binding:"required"`
+	// Auth 是已配对设备的指令签名信封（票 24，可选）：透传到 message.send
+	// 帧（服务器只验形状）。
+	Auth *servicesagentserver.CommandAuth `json:"auth,omitempty"`
 }
 
 // sendMessage 处理 POST /sessions/{id}/messages（票 02，票 04 的发送端点
@@ -223,7 +226,7 @@ func (h *sessionViewHandlers) sendMessage(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	if err := h.agents.SendMessage(c.Request.Context(), userIDOf(c), c.Param("id"), req.Text); err != nil {
+	if err := h.agents.SendMessage(c.Request.Context(), userIDOf(c), c.Param("id"), req.Text, req.Auth); err != nil {
 		writeServiceError(c, h.log, err)
 		return
 	}

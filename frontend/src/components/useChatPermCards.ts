@@ -13,7 +13,11 @@ import { requestSummarySchema } from '@/api/schema'
 import type { RequestSummary } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import type { StreamEvent } from '@/api/schema'
-import type { ChatPermCard, ChatPermTrace } from '@/components/chatPermissions'
+import type { ChatPermCard, ChatPermTrace, ChallengeState } from '@/components/chatPermissions'
+import type { AgentChallenge } from '@/api/schema'
+import { signApproval, verifyPermissionRequest } from '@/security/signing'
+import { getPairedProxy } from '@/security/pairing'
+
 import {
   markPermDecided,
   permDecidedStatusOf,
@@ -53,9 +57,32 @@ export function useChatPermCards(deps: PermCardsDeps) {
       const detail = await getRequestDetail(requestID)
       const view = parseContentView(detail.kind, detail.content)
       const text = view.permission?.bash?.command ?? view.rawText
-      permCards.value = permCards.value.map((card) => (card.id === requestID ? { ...card, contentText: text } : card))
+      // 票 24（方向 2）：带挑战时用本地保存的代理公钥验签——失败即标红并
+      // 禁用批准（Deny 永远可用）。
+      const challenge = detail.agent_challenge as AgentChallenge | null | undefined
+      const state = challenge == null ? undefined : await challengeStateOf(challenge, requestID, detail.tool_name)
+      permCards.value = permCards.value.map((card) =>
+        card.id === requestID
+            ? { ...card, contentText: text, challenge: challenge ?? undefined, challengeState: state, toolInput: detail.content ?? undefined }
+            : card,
+      )
     } catch {
       // 正文拉不到就停留在摘要：卡片的主职能（批准/拒绝）不受影响。
+    }
+  }
+
+  // challengeStateOf 判定代理挑战的本地验签结果：未配对 → no_pairing；
+  // 已配对但验签失败 → invalid；通过 → verified。
+  async function challengeStateOf(challenge: AgentChallenge, requestID: string, toolName: string): Promise<ChallengeState> {
+    if (challenge.proxy_fp === '' || challenge.proxy_sig === '') return 'verified'
+    const record = await getPairedProxy(challenge.proxy_fp)
+    if (record === undefined) return 'no_pairing'
+    try {
+      const detail = await getRequestDetail(requestID)
+      const ok = await verifyPermissionRequest(challenge.proxy_fp, challenge, deps.sessionID(), toolName, detail.content)
+      return ok ? 'verified' : 'invalid'
+    } catch {
+      return 'invalid'
     }
   }
 
@@ -92,9 +119,25 @@ export function useChatPermCards(deps: PermCardsDeps) {
   // 后到达时 markPermDecided 幂等收尾）；409 说明请求已被别处处理——重读
   // 详情按真实终态落卡，读不到就收走卡片；其余失败轻提示并复位在途标记。
   async function decidePerm(card: ChatPermCard, body: DecisionBody): Promise<void> {
+    // 票 24：代理发过挑战时，批准必须带上本机签名；验签失败/未配对不批准
+    // （Deny 永远放行——止损不需要签名）。
+    let outgoing = body
+    if (body.type === 'allow' && card.challenge !== undefined) {
+      if (card.challengeState !== 'verified') {
+        showToast(t('sessions.chatPermUnverified'))
+        return
+      }
+      try {
+        const approval = await signApproval(card.challenge.proxy_fp, card.challenge, card.toolName, card.toolInput ?? {})
+        outgoing = { type: 'allow', approval }
+      } catch {
+        showToast(t('sessions.chatPermUnverified'))
+        return
+      }
+    }
     permCards.value = permCards.value.map((it) => (it.id === card.id ? { ...it, deciding: true } : it))
     try {
-      const result = await submitDecision(card.id, body)
+      const result = await submitDecision(card.id, outgoing)
       permCards.value = markPermDecided(permCards.value, card.id, permDecidedStatusOf(result.status) ?? 'handled')
     } catch (err) {
       if (err instanceof ApiError && err.code === 'request_not_pending') {

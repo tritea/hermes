@@ -38,6 +38,7 @@ func TestSecurityDefaults(t *testing.T) {
 	assert.Equal(t, SecurityRedAsk, got.Red)
 	assert.Equal(t, SecurityLocalDeny, got.WhenLocalActive)
 	assert.Equal(t, DefaultMaxMessagesPerHour, got.MaxMessagesPerHour)
+	assert.Equal(t, SecuritySignAll, got.RequireSigned, "票 24：签名门禁默认 all（安全默认）")
 	assert.Equal(t, DefaultEnvAllow, got.EnvAllow, "env_allow 为空时取已核实的 OS+Claude 基线（research §12.3）")
 	// 不可变：原零值不被污染
 	assert.Empty(t, original.Mode)

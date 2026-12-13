@@ -421,3 +421,15 @@
     animation: none;
   }
 }
+
+// 票 24：未配对/非 HTTPS 的发送禁用提示（与“会话已结束”同一弱化形态，
+// 但用警示色——这是用户需要去设置页处理的状态）。
+.session-chat__blocked {
+  display: block;
+  margin-bottom: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--radius-sm);
+  background: var(--warning-tint);
+  color: var(--warning);
+  font-size: var(--fs-12);
+}

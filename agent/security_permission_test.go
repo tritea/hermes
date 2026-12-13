@@ -31,6 +31,11 @@ func newSecManager(
 		// 生产默认基线由 Resolved 兜底，这里不经过。
 		sec.EnvAllow = []string{"*"}
 	}
+	// 票 24：既有本机策略用例显式关闭签名门禁（生产默认 all）——签名门
+	// 禁的矩阵另有 signing_test/pairing_test 钉住。
+	if sec.RequireSigned == "" {
+		sec.RequireSigned = SecuritySignOff
+	}
 	cfg := SessionConfig{
 		Folders:     []string{t.TempDir()},
 		MaxSessions: 2,

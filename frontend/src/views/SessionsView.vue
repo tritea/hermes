@@ -40,6 +40,9 @@ import AgentProxyCard from '@/components/AgentProxyCard.vue'
 import AgentResumableList from '@/components/AgentResumableList.vue'
 import AppHeader from '@/components/AppHeader.vue'
 import ChatSessionList from '@/components/ChatSessionList.vue'
+import { commandAuth, proxySigningStateOf, UNSIGNED_STATE } from '@/security/sessionSigning'
+import type { ProxySigningState } from '@/security/sessionSigning'
+import { SIGN_ACTION_RESUME, SIGN_ACTION_START } from '@/security/signing'
 
 const { t } = useI18n({ useScope: 'global' })
 const router = useRouter()
@@ -60,6 +63,9 @@ const level = ref<DrillLevel>('proxies')
 // 找回当前代理（掉线/消失则退回 L1，见 refreshDrilldown）。
 const selectedProxyId = ref('')
 const selectedRoot = ref('')
+
+// 票 24：L3 所在助手的签名要求（未配对 + 要求 all → 横幅提示并禁用续开）。
+const selectedSigning = ref<ProxySigningState>(UNSIGNED_STATE)
 
 const drilldownVisible = computed(() => proxies.value !== null && proxies.value.length > 0)
 
@@ -155,6 +161,7 @@ async function refreshDrilldown(): Promise<void> {
   await loadProxies()
   void silentPullSessions()
   if (selectedProxyId.value !== '') {
+    selectedSigning.value = await proxySigningStateOf(selectedProxy.value)
     const live = (proxies.value ?? []).find((proxy) => proxy.agent_id === selectedProxyId.value)
     if (live === undefined || live.online !== true) {
       resetDrilldown()
@@ -170,6 +177,7 @@ function resetDrilldown(): void {
   selectedProxyId.value = ''
   selectedRoot.value = ''
   resumable.value = []
+  selectedSigning.value = UNSIGNED_STATE
 }
 
 // openProxy 点在线卡进 L2；离线卡在卡片上已 disabled，这里再拦一道。
@@ -184,6 +192,7 @@ function openProxy(proxy: AgentProxy): void {
 async function openFolder(root: string): Promise<void> {
   selectedRoot.value = root
   level.value = 'sessions'
+  selectedSigning.value = await proxySigningStateOf(selectedProxy.value)
   await loadResumable()
 }
 
@@ -237,9 +246,23 @@ const formAgent = computed(() => online.value.find((proxy) => proxy.agent_id ===
 // 否则是根目录本身。
 const effectiveFolder = computed(() => (formSubdir.value !== '' ? formSubdir.value : formFolder.value))
 
-// canCreate 三个前置齐了才能提交：在线代理、白名单目录、非空白首条消息。
+// 票 24：表单所在助手的签名要求（未配对 + 要求 all → 禁止开始）。
+const formSigning = ref<ProxySigningState>(UNSIGNED_STATE)
+watch(
+  () => formAgent.value,
+  (agent) => {
+    void proxySigningStateOf(agent).then((state) => (formSigning.value = state))
+  },
+)
+
+// canCreate 三个前置齐了才能提交：在线代理、白名单目录、非空白首条消息
+// （票 24 增补：助手要求签名而本机未配对时禁用）。
 const canCreate = computed(
-  () => formAgent.value !== undefined && formFolder.value !== '' && messageText.value.trim() !== '',
+  () =>
+    formAgent.value !== undefined &&
+    formFolder.value !== '' &&
+    messageText.value.trim() !== '' &&
+    !formSigning.value.blocked,
 )
 
 // openNewSession 从 L2 行/L3 头部进弹层：代理与根按所在层级预填（仍可改）。
@@ -304,10 +327,13 @@ async function create(): Promise<void> {
   if (!canCreate.value || creating.value) return
   creating.value = true
   try {
+    const text = messageText.value.trim()
+    const auth = await commandAuth(formSigning.value, SIGN_ACTION_START, { cwd: effectiveFolder.value, text })
     const created = await createAgentSession({
       agent_id: formAgentId.value,
       folder: effectiveFolder.value,
-      text: messageText.value.trim(),
+      text,
+      auth,
     })
     formVisible.value = false
     router.push(`/chat/${resumeTargetId(created.claude_session_id, '')}`)
@@ -327,13 +353,23 @@ const resumingId = ref('')
 
 async function resume(item: ResumableSession): Promise<void> {
   if (resumingId.value !== '' || selectedProxy.value === undefined) return
+  const signing = await proxySigningStateOf(selectedProxy.value)
+  if (signing.blocked) {
+    showToast(t(signing.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing'))
+    return
+  }
+  const folder = item.folder ?? ''
+  const fork = isForkResume(item)
   resumingId.value = item.session_id
   try {
+    // 票 24：签名载荷与服务器将下发的帧同形（cwd/fork/session_id）。
+    const auth = await commandAuth(signing, SIGN_ACTION_RESUME, { cwd: folder, fork, session_id: item.session_id })
     const created = await resumeAgentSession({
       agent_id: selectedProxy.value.agent_id,
       session_id: item.session_id,
-      fork: isForkResume(item),
-      folder: item.folder ?? '',
+      fork,
+      folder,
+      auth,
     })
     router.push(`/chat/${resumeTargetId(created.claude_session_id, item.session_id)}`)
   } catch (err) {
@@ -358,13 +394,21 @@ async function takeover(item: ResumableSession): Promise<void> {
   } catch {
     return // 用户取消：弹窗 reject，什么都不做
   }
+  const signing = await proxySigningStateOf(selectedProxy.value)
+  if (signing.blocked) {
+    showToast(t(signing.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing'))
+    return
+  }
+  const folder = item.folder ?? ''
   resumingId.value = item.session_id
   try {
+    const auth = await commandAuth(signing, SIGN_ACTION_RESUME, { cwd: folder, fork: false, session_id: item.session_id })
     const created = await resumeAgentSession({
       agent_id: selectedProxy.value.agent_id,
       session_id: item.session_id,
-      folder: item.folder ?? '',
+      folder,
       mode: 'takeover',
+      auth,
     })
     router.push(`/chat/${resumeTargetId(created.claude_session_id, item.session_id)}`)
   } catch (err) {
@@ -515,6 +559,9 @@ async function stopAll(): Promise<void> {
            围说明，下半活跃代理会话（分组照旧，行语义随迁）。 -->
       <template v-else>
         <p class="sessions-drilldown__note" data-testid="sessions-subtree-note">{{ t('sessions.subtreeNote') }}</p>
+        <p v-if="selectedSigning.blocked" class="sessions-drilldown__blocked" data-testid="sessions-signing-blocked">
+          {{ t(selectedSigning.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing') }}
+        </p>
         <AgentResumableList
           :items="resumable"
           :resuming="resumingId !== ''"
@@ -570,6 +617,9 @@ async function stopAll(): Promise<void> {
          仍可改（下拉、子目录、首条消息）。 -->
     <van-popup :show="formVisible" position="bottom" round>
       <div v-if="formVisible" class="sessions-drilldown__form">
+        <p v-if="formSigning.blocked" class="sessions-drilldown__blocked" data-testid="form-signing-blocked">
+          {{ t(formSigning.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing') }}
+        </p>
         <AgentNewSessionForm
           :agents="online"
           :folders="folderOptions(formAgent)"
@@ -798,6 +848,15 @@ async function stopAll(): Promise<void> {
     font-weight: 600;
     color: var(--ink-1);
     margin: var(--sp-3) 0 var(--sp-2);
+  }
+
+  &__blocked {
+    margin: 0 0 var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--radius-sm);
+    background: var(--warning-tint);
+    color: var(--warning);
+    font-size: var(--fs-12);
   }
 
   &__empty {

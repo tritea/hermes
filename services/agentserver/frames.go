@@ -176,6 +176,22 @@ type Frame struct {
 	Risk        string   `json:"risk,omitempty"`
 	RiskReasons []string `json:"risk_reasons,omitempty"`
 	ClientIP    string   `json:"client_ip,omitempty"`
+	// 票 24 字段：见文件尾“Frame 的票 24 字段”注释块。
+	Auth          *CommandAuth       `json:"auth,omitempty"`
+	Approval      *ApprovalProof     `json:"approval,omitempty"`
+	ProxyFP       string             `json:"proxy_fp,omitempty"`
+	RequireSigned string             `json:"require_signed,omitempty"`
+	Nonce         string             `json:"nonce,omitempty"`
+	ExpiresAt     int64              `json:"expires_at,omitempty"`
+	ProxySig      string             `json:"proxy_sig,omitempty"`
+	DeviceName    string             `json:"device_name,omitempty"`
+	ClientPubKey  string             `json:"client_pubkey,omitempty"`
+	ClientProof   string             `json:"client_proof,omitempty"`
+	DeviceID      string             `json:"device_id,omitempty"`
+	ProxyPubKey   string             `json:"proxy_pubkey,omitempty"`
+	ProxyProof    string             `json:"proxy_proof,omitempty"`
+	PairOK        bool               `json:"ok,omitempty"`
+	Devices       []PairedDeviceView `json:"devices,omitempty"`
 }
 
 // ResumableSession 是一条本地 transcript 的只读元数据（票 05b、ADR-0014）：
@@ -243,3 +259,49 @@ type FeedAppender interface {
 type Transactor interface {
 	WithinTx(ctx context.Context, fn func(ctx context.Context) error) error
 }
+
+// —— 票 24（B 层双向本地非对称认证）的帧与字段（封闭词汇只增不改） ——
+
+// 服务器仅透传的配对与设备帧：pair.request / pair.result 由 HTTP 端点发起
+// （PairProxy 按 request_id 等回执）；devices.report 是代理对本机已配对设
+// 备清单的只读上报（连接时与配对成功后各推一次），服务器只登记展示。
+const (
+	FramePairRequest   = "pair.request"
+	FramePairResult    = "pair.result"
+	FrameDevicesReport = "devices.report"
+)
+
+// CommandAuth 是指令帧的方向 1 签名信封（票 24）：客户端在本地用已配对
+// 设备私钥对 "hermes-cmd-v1\n…" 签名。服务器只验形状（必填字段），绝不验
+// 签（验签在本机——服务器零密钥零参与，security-design 设计原则 2）。
+type CommandAuth struct {
+	DeviceID string `json:"device_id"`
+	TS       int64  `json:"ts"` // unix 秒
+	Nonce    string `json:"nonce"`
+	Sig      string `json:"sig"`
+}
+
+// ApprovalProof 是 allow 决策的批准证明（票 24 工具门）：对
+// "hermes-approve-v1\n…" 的设备私钥签名。与 model.ApprovalProof 同一结构
+// （类型别名单一事实源），服务器照原样透传到 permission.decision 帧。
+type ApprovalProof = model.ApprovalProof
+
+// PairedDeviceView 是 devices.report 里的一台已配对设备（票 24，只读视
+// 图）：不含公钥原文（展示不需要，公钥不出本机文件）。
+type PairedDeviceView struct {
+	DeviceID   string `json:"device_id"`
+	Name       string `json:"name"`
+	CreatedAt  string `json:"created_at"`
+	LastUsedAt string `json:"last_used_at,omitempty"`
+}
+
+// Frame 的票 24 字段（各帧按需出现，omitempty 保持线上形态最小）：
+//
+//	Auth          指令帧（session.start/resume、message.send）的签名信封
+//	Approval      permission.decision（allow）的批准证明
+//	ProxyFP / RequireSigned  whitelist.announce 附带的本机指纹与门禁档位
+//	Nonce / ExpiresAt / ProxySig  permission.request 的方向 2 挑战
+//	DeviceName / ClientPubKey / ClientProof   pair.request 载荷
+//	DeviceID / ProxyPubKey / ProxyProof / PairOK  pair.result 载荷
+//	Devices       devices.report 的已配对设备清单（只读展示）
+var _ = model.ApprovalProof{} // 保持 model 引用（ApprovalProof 别名）

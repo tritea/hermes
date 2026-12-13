@@ -71,6 +71,16 @@ func (s *Service) bridgePermission(tok model.APIToken, row model.ClaudeSession, 
 			ToolName:  ask.ToolName,
 			ToolInput: append(json.RawMessage(nil), ask.ToolInput...),
 		},
+		// 票 24：代理发来的挑战原样暂存，网页从请求详情读取验签。
+		Challenge: &requests.AgentChallenge{
+			ProxyFP:     ask.ProxyFP,
+			Risk:        ask.Risk,
+			RiskReasons: ask.RiskReasons,
+			ToolUseID:   ask.ToolUseID,
+			Nonce:       ask.Nonce,
+			ExpiresAt:   ask.ExpiresAt,
+			ProxySig:    ask.ProxySig,
+		},
 	})
 	decision := Frame{
 		Type:            FramePermissionDecision,
@@ -87,6 +97,7 @@ func (s *Service) bridgePermission(tok model.APIToken, row model.ClaudeSession, 
 		decision.Message = timeoutDenyMessage
 	} else {
 		fillDecision(&decision, res)
+		decision.Approval = res.Approval // 票 24：批准证明透传（验签在本机）
 	}
 	s.sendDecision(tok.ID, decision)
 }

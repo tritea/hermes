@@ -165,8 +165,21 @@ export const requestSummarySchema = z.object({
   content_available: z.boolean().optional(),
 })
 
+// agent_challenge 是代理随 permission.request 发来的签名挑战（票 24 方向 2）：
+// 网页用本地保存的代理公钥验 proxy_sig，失败即禁用批准按钮。
+export const agentChallengeSchema = z.object({
+  proxy_fp: z.string().default(''),
+  risk: z.string().default(''),
+  risk_reasons: z.array(z.string()).default([]).optional(),
+  tool_use_id: z.string().default(''),
+  nonce: z.string().default(''),
+  expires_at: z.number().default(0),
+  proxy_sig: z.string().default(''),
+})
+
 export const requestDetailSchema = requestSummarySchema.extend({
   risk_flags: z.array(z.string()),
+  agent_challenge: agentChallengeSchema.nullish(),
   content: z.unknown().nullable().optional(),
   decision: z
     .object({
@@ -419,6 +432,9 @@ export const agentProxySchema = z.object({
   online: z.boolean().default(false).optional(),
   folders: z.array(z.string()).default([]).optional(),
   running_sessions: z.number().default(0).optional(),
+  // 票 24：代理上报的本机指纹与签名门禁档位（网页据此提示配对/禁用发送）。
+  proxy_fp: z.string().default('').optional(),
+  require_signed: z.string().default('').optional(),
 })
 
 // 可续开条目（GET /agent/resumable）：代理对白名单目录下本地 transcripts
@@ -572,6 +588,14 @@ export type SessionDetail = z.infer<typeof sessionDetailSchema>
 export type SessionEvent = z.infer<typeof sessionEventSchema>
 export type AgentMessage = z.infer<typeof agentMessageSchema>
 export type MessagesPage = z.infer<typeof messagesPageSchema>
+export const pairedDeviceSchema = z.object({
+  device_id: z.string(),
+  name: z.string().default(''),
+  created_at: z.string().default(''),
+  last_used_at: z.string().default('').optional(),
+})
+export type PairedDevice = z.infer<typeof pairedDeviceSchema>
+export type AgentChallenge = z.infer<typeof agentChallengeSchema>
 export type AgentProxy = z.infer<typeof agentProxySchema>
 export type ResumableSession = z.infer<typeof resumableSessionSchema>
 export type AgentSessionCreated = z.infer<typeof agentSessionCreatedSchema>

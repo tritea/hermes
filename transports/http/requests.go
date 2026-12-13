@@ -234,6 +234,10 @@ func requestSummaryView(v *model.RequestView, now time.Time) gin.H {
 		"wait_until":   timeStrOf(req.WaitUntil),
 		"seconds_left": secondsLeftOf(req.WaitUntil, now),
 	}
+	// 票 24：代理挑战随请求带出（网页验签失败即禁用批准）。
+	if v.AgentChallenge != nil {
+		item["agent_challenge"] = v.AgentChallenge
+	}
 	return item
 }
 

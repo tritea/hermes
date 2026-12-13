@@ -23,11 +23,14 @@ func SameDir(a, b string) bool {
 	return ca == cb
 }
 
-// AnnouncedWhitelist 是一条白名单上报：目录列表与代理本机的 claude 版本
-// （排障可见，spec 第 6 节风险项）。
+// AnnouncedWhitelist 是一条白名单上报：目录列表、代理本机的 claude 版本
+// （排障可见，spec 第 6 节风险项），以及票 24 的本机指纹与签名门禁档位
+// （网页据此提示“需要配对才能远程操作”）。
 type AnnouncedWhitelist struct {
 	Folders       []string
 	ClaudeVersion string
+	ProxyFP       string
+	RequireSigned string
 }
 
 // handleAnnounce 处理 whitelist.announce：按 Token 登记（连接级生命周期，
@@ -42,6 +45,8 @@ func (s *Service) handleAnnounce(tokenID string, frame Frame, watermark *int64) 
 	s.announced[tokenID] = AnnouncedWhitelist{
 		Folders:       append([]string(nil), frame.Folders...),
 		ClaudeVersion: frame.ClaudeVersion,
+		ProxyFP:       frame.ProxyFP,
+		RequireSigned: frame.RequireSigned,
 	}
 	s.annMu.Unlock()
 	*watermark = frame.Seq
@@ -61,6 +66,8 @@ func (s *Service) Announced(tokenID string) (AnnouncedWhitelist, bool) {
 	return AnnouncedWhitelist{
 		Folders:       append([]string(nil), got.Folders...),
 		ClaudeVersion: got.ClaudeVersion,
+		ProxyFP:       got.ProxyFP,
+		RequireSigned: got.RequireSigned,
 	}, true
 }
 

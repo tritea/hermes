@@ -175,4 +175,19 @@ type RequestView struct {
 	SessionShortKey string // 会话短标识（票 02：标识末 4 位，子代理行取 agent_id）
 	SessionSubAgent bool   // 是否子代理行（票 02：agent_id 非空即独立会话行）
 	TokenName       string // 上报 Token 的名称
+	// AgentChallenge 是代理随 permission.request 发来的签名挑战（票 24，
+	// 方向 2，可选）：网页用本地保存的代理公钥验签，失败即禁用批准。
+	AgentChallenge *RequestAgentChallenge
+}
+
+// RequestAgentChallenge 是 permission.request 的代理签名挑战（票 24）：
+// 由 services/requests 在内存里暂存，读视图带出给网页验签。
+type RequestAgentChallenge struct {
+	ProxyFP     string   `json:"proxy_fp"`
+	Risk        string   `json:"risk"`
+	RiskReasons []string `json:"risk_reasons,omitempty"`
+	ToolUseID   string   `json:"tool_use_id"`
+	Nonce       string   `json:"nonce"`
+	ExpiresAt   int64    `json:"expires_at"`
+	ProxySig    string   `json:"proxy_sig"`
 }

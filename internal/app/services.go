@@ -344,6 +344,9 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		ResumableTimeout: cfg.Agent.ResumableTimeout,
 		// 票 07：实时流式增量经总线发布（agent.delta，bus-only 不落库）。
 		Bus: bus,
+		// 票 24：验签失败（invalid_signature / invalid_approval）发安全提醒
+		// ——尽力而为，未接线时只记日志。
+		SecurityAlerts: alertAdapter{svc: noticesSvc},
 	})
 	// 首次初始化（票 01）：管理员不存在时提供一次性初始化码、状态查询
 	// 与提交接口。用户创建复用 account，登录发行复用 auth。
@@ -411,4 +414,20 @@ func pushClient(cfg config.WebPushConfig) *webpush.Client {
 		return nil
 	}
 	return webpush.NewClient(cfg.VAPIDSubject, cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey)
+}
+
+// alertAdapter 把 notices.Service 适配成 agentserver.SecurityAlertWriter
+// （接口定义在使用方——agentserver 不 import notices 的输入类型以外的东西）。
+type alertAdapter struct {
+	svc *servicesnotices.Service
+}
+
+// CreateSecurityAlert 实现票 24 的安全提醒写入。
+func (a alertAdapter) CreateSecurityAlert(ctx context.Context, userID, kind, body string) error {
+	_, err := a.svc.CreateSecurityAlert(ctx, servicesnotices.SecurityAlertInput{
+		UserID: userID,
+		Kind:   kind,
+		Body:   body,
+	})
+	return err
 }

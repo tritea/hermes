@@ -164,3 +164,24 @@ func noticeSummaryPayload(n model.Notice, block model.NoticeSession) map[string]
 	}
 	return payload
 }
+
+// SecurityAlertInput 是创建一条安全提醒的全部输入（票 24）：没有会话上
+// 下文（帧级安全事件），会话块按“只带 id 的空块”处理（ID 为空）。
+type SecurityAlertInput struct {
+	UserID string
+	Kind   string
+	Body   string
+}
+
+// CreateSecurityAlert 创建一条 security_alert 提醒（票 24）：电脑上的助
+// 手拒绝了一次未通过本机签名验证的远程指令/批准。通知立即发出（无宽限
+// 无挂起——安全事件必须立刻被看见）。创建失败返回错误，调用方按“尽力
+// 而为”记日志降级。
+func (s *Service) CreateSecurityAlert(ctx context.Context, in SecurityAlertInput) (*model.Notice, error) {
+	row := model.BuildSecurityAlertNotice(newNoticeID(), in.UserID, in.Body, s.clock.Now())
+	created, err := s.create(ctx, row, model.ClaudeSession{}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create security alert notice: %w", err)
+	}
+	return created, nil
+}

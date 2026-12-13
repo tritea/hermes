@@ -30,6 +30,8 @@ import EmptyState from '@/components/EmptyState.vue'
 import SessionChatPanel from '@/components/SessionChatPanel.vue'
 import { pickForkAgent, sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
 import { resumeTargetId } from '@/components/agentPanelModel'
+import { findProxyByTokenName, proxySigningStateOf, UNSIGNED_STATE } from '@/security/sessionSigning'
+import type { ProxySigningState } from '@/security/sessionSigning'
 import { useRealtimeStore } from '@/stores/realtime'
 
 // WIDE_QUERY 桌面双栏断点：≥900px 双栏，窄屏单栏两态。CHROME_QUERY 是
@@ -132,6 +134,20 @@ const forkTarget = computed(() => {
   return pickForkAgent(proxies.value ?? [], detail.cwd ?? '')
 })
 
+// signingState 是当前会话所在助手的签名要求（票 24）：消息面板据它禁用
+// 发送/提示配对；会话列表里没有 agent_id，按 token 名对照助手面板。
+const signingState = ref<ProxySigningState>(UNSIGNED_STATE)
+
+async function refreshSigningState(): Promise<void> {
+  const detail = session.value
+  if (detail === null) {
+    signingState.value = UNSIGNED_STATE
+    return
+  }
+  const proxy = findProxyByTokenName(proxies.value ?? [], detail.token_name)
+  signingState.value = await proxySigningStateOf(proxy)
+}
+
 // forking 分叉请求在途：分叉卡转加载态并禁用，防重复提交（与发送的
 // sending 门同一风格）。
 const forking = ref(false)
@@ -189,8 +205,9 @@ async function takeoverSession(): Promise<void> {
 watch(
   () => [sessionID.value, session.value?.source, session.value?.state] as const,
   () => {
-    if (sessionID.value === '' || session.value === null || isAgentSession.value) return
-    void loadProxies()
+    if (sessionID.value === '' || session.value === null) return
+    // 分叉卡与签名判定都需要代理面板快照（票 15 / 票 24）。
+    void loadProxies().then(refreshSigningState)
   },
 )
 
@@ -252,6 +269,7 @@ async function loadSession(): Promise<void> {
   if (sessionID.value === '') return
   try {
     session.value = await getClaudeSession(sessionID.value)
+    await refreshSigningState()
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) {
       sessionMissing.value = true
@@ -442,6 +460,8 @@ watch(
             :sessionID="sessionID"
             :running="session?.state === 'running'"
             :ended="session?.state === 'ended'"
+            :signing="signingState"
+            :cwd="session?.cwd ?? ''"
             @pending-change="onPendingChange"
           >
             <template v-if="!isAgentSession" #composer>

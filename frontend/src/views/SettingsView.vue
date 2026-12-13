@@ -8,7 +8,10 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast, showConfirmDialog, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { getSettings, patchSettings } from '@/api/endpoints'
+import { getSettings, listAgentProxies, listAgentProxyDevices, pairAgentProxy, patchSettings } from '@/api/endpoints'
+import type { AgentProxy, PairedDevice } from '@/api/schema'
+import { clearLocalPairing, isSecureCryptoAvailable, listLocalPairings, pairWithProxy } from '@/security/pairing'
+import type { PairingRecord } from '@/security/pairing'
 import type { UserSettings } from '@/api/schema'
 import { devicePushRegistered, disablePush, enablePush, pushErrorHint } from '@/push/enroll'
 import type { PushEnrollState } from '@/push/enroll'
@@ -41,6 +44,7 @@ onMounted(() => {
   // 静音来源要列出属主的接入：失败不影响其它设置。
   tokens.load(true).catch(() => undefined)
   refreshDeviceRegistration()
+  void loadPairing()
 })
 
 // toggleChannel 只管邮件：notify_push 是账号级遗留字段，推送开关已改为
@@ -283,6 +287,100 @@ function onDenyOnTimeoutChange(value: boolean | number | string): void {
 function saveDenyMessage(): void {
   if (denyMessage.value === (settings.value?.deny_message ?? '')) return
   patchPolicy({ deny_message: denyMessage.value }).catch(() => undefined)
+}
+
+// —— 设备配对与安全（remote-agent 票 24） ——
+// 浏览器本地生成不可导出密钥对并用配对串里的配对码算证明；服务器只转发。
+const pairingProxies = ref<AgentProxy[]>([])
+const pairAgentID = ref('')
+const pairDeviceName = ref('')
+const pairString = ref('')
+const pairingBusy = ref(false)
+const pairedDevices = ref<PairedDevice[]>([])
+const localPairings = ref<PairingRecord[]>([])
+
+// onlinePairAgents 可选助手（只列在线——配对请求要送达本机）。
+const onlinePairAgents = computed(() => pairingProxies.value.filter((proxy) => proxy.online === true))
+const secureCrypto = computed(() => isSecureCryptoAvailable())
+
+async function loadPairing(): Promise<void> {
+  try {
+    pairingProxies.value = (await listAgentProxies()) ?? []
+  } catch {
+    pairingProxies.value = []
+  }
+  try {
+    localPairings.value = await listLocalPairings()
+  } catch {
+    localPairings.value = []
+  }
+  await loadPairedDevices()
+}
+
+async function loadPairedDevices(): Promise<void> {
+  if (pairAgentID.value === '') {
+    pairedDevices.value = []
+    return
+  }
+  try {
+    pairedDevices.value = await listAgentProxyDevices(pairAgentID.value)
+  } catch {
+    pairedDevices.value = []
+  }
+}
+
+async function doPair(): Promise<void> {
+  if (pairingBusy.value) return
+  if (pairAgentID.value === '') {
+    showToast(t('settings.pairingNeedAgent'))
+    return
+  }
+  if (!secureCrypto.value) {
+    showToast(t('settings.pairingNoCrypto'))
+    return
+  }
+  if (pairDeviceName.value.trim() === '' || pairString.value.trim() === '') {
+    showToast(t('settings.pairingNeedAgent'))
+    return
+  }
+  pairingBusy.value = true
+  try {
+    await pairWithProxy({
+      agentID: pairAgentID.value,
+      pairingString: pairString.value,
+      deviceName: pairDeviceName.value.trim(),
+      pairVia: pairAgentProxy,
+    })
+    showSuccessToast(t('settings.pairingDone'))
+    pairString.value = ''
+    await loadPairing()
+  } catch (err) {
+    if (err instanceof ApiError) {
+      showToast(err.message)
+    } else if (err instanceof Error && err.message === 'invalid pairing string') {
+      showToast(t('settings.pairingInvalidCode'))
+    } else {
+      showToast(t('settings.pairingFailed'))
+    }
+  } finally {
+    pairingBusy.value = false
+  }
+}
+
+// forgetLocalPairing 只清本机记录（电脑上的撤销需在电脑上执行）。
+async function forgetLocalPairing(record: PairingRecord): Promise<void> {
+  try {
+    await showConfirmDialog({
+      title: t('settings.pairingForget'),
+      message: t('settings.pairingForgetConfirm'),
+      confirmButtonText: t('common.confirm'),
+      cancelButtonText: t('common.cancel'),
+    })
+  } catch {
+    return
+  }
+  await clearLocalPairing(record.proxy_fp)
+  await loadPairing()
 }
 
 // —— 修改口令（api.md 第 5 节 POST /auth/change-password，其它登录全部下线） ——
@@ -528,6 +626,65 @@ async function signOut(): Promise<void> {
         <div class="settings-page__hint">{{ t('settings.policyHint') }}</div>
       </div>
 
+      <div class="settings-page__section" data-testid="settings-pairing">
+        <h2 class="section-title">{{ t('settings.pairingSection') }}</h2>
+        <div class="settings-page__hint settings-page__hint--top">{{ t('settings.pairingIntro') }}</div>
+        <van-cell-group inset>
+          <van-cell :title="t('settings.pairingAgent')" :label="onlinePairAgents.length === 0 ? t('settings.pairingNoAgents') : ''">
+            <template #value>
+              <select v-model="pairAgentID" class="settings-page__select" data-testid="pair-agent" @change="loadPairedDevices">
+                <option value="">{{ t('settings.pairingAgent') }}</option>
+                <option v-for="agent in onlinePairAgents" :key="agent.agent_id" :value="agent.agent_id">
+                  {{ agent.name || agent.agent_id }}
+                </option>
+              </select>
+            </template>
+          </van-cell>
+          <van-field
+            v-model="pairDeviceName"
+            :label="t('settings.pairingDeviceName')"
+            :placeholder="t('settings.pairingDeviceNamePlaceholder')"
+            data-testid="pair-device-name"
+          />
+          <van-field
+            v-model="pairString"
+            :label="t('settings.pairingCode')"
+            :placeholder="t('settings.pairingCodePlaceholder')"
+            data-testid="pair-string"
+          />
+        </van-cell-group>
+        <p v-if="!secureCrypto" class="settings-page__field-hint" data-testid="pair-insecure">{{ t('settings.pairingNoCrypto') }}</p>
+        <div class="settings-page__actions">
+          <van-button
+            round
+            type="primary"
+            size="small"
+            :loading="pairingBusy"
+            :disabled="pairingBusy || !secureCrypto"
+            data-testid="pair-submit"
+            @click="doPair"
+          >{{ t('settings.pairingBtn') }}</van-button>
+        </div>
+
+        <h3 class="settings-page__subtitle">{{ t('settings.pairingDevicesTitle') }}</h3>
+        <van-cell-group inset data-testid="pair-device-list">
+          <van-cell v-if="pairedDevices.length === 0" :title="t('settings.pairingDevicesEmpty')" />
+          <van-cell v-for="dev in pairedDevices" :key="dev.device_id" :title="dev.name" :label="dev.device_id" />
+        </van-cell-group>
+
+        <h3 class="settings-page__subtitle">{{ t('settings.pairingLocalTitle') }}</h3>
+        <van-cell-group inset data-testid="pair-local-list">
+          <van-cell v-if="localPairings.length === 0" :title="t('settings.pairingLocalEmpty')" />
+          <van-cell v-for="record in localPairings" :key="record.proxy_fp" :title="record.agent_id" :label="record.proxy_fp">
+            <template #right-icon>
+              <van-button size="mini" plain type="danger" data-testid="pair-forget" @click="forgetLocalPairing(record)">
+                {{ t('settings.pairingForget') }}
+              </van-button>
+            </template>
+          </van-cell>
+        </van-cell-group>
+      </div>
+
       <div class="settings-page__section">
         <h2 class="section-title">{{ t('settings.denySection') }}</h2>
         <van-cell-group inset>
@@ -645,6 +802,13 @@ async function signOut(): Promise<void> {
   }
 
   // 数字字段的后果说明行（票 18）：贴在输入框正下方，卡片内弱化小字。
+  &__subtitle {
+    font-size: var(--fs-13);
+    font-weight: 600;
+    color: var(--ink-2);
+    margin: var(--sp-3) 0 var(--sp-2);
+  }
+
   &__field-hint {
     padding: 0 var(--sp-3) var(--sp-2);
     font-size: var(--fs-12);

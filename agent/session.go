@@ -48,6 +48,13 @@ type SessionConfig struct {
 	Security SecurityConfig
 	// Audit 是本机审计（票 23）：nil = 不写文件（单测缺省），Record 是空操作。
 	Audit *AuditLog
+	// Identity / Devices / Pairing 是票 24 的本机身份与配对状态（都可为
+	// nil——最小装配/旧测试）：Identity 是代理签名密钥（方向 2）与指纹来
+	// 源；Devices 是已配对设备清单（每次校验重读盘，撤销即时生效）；
+	// Pairing 是一次性配对会话（--pair 写、pair.request 消费）。
+	Identity *Identity
+	Devices  *DeviceStore
+	Pairing  *PairSessionFile
 }
 
 // sessionState 是代理侧会话状态（agentserver 的封闭词汇）。
@@ -144,9 +151,12 @@ type SessionManager struct {
 	// msgTimes 是远程指令的滑动窗口（票 23）：session.start 与 message.send
 	// 的到达时刻，超窗修剪；max_messages_per_hour 超限回 rate_limited。
 	msgTimes []time.Time
-	// paused 是急停哨兵的本地缓存（票 23）：PauseCheck/WatchPause 察觉
+	// paused 是急停哨兵的本地缓存（票 23）：PauseCheck/WatchPause 读到
 	// 哨兵出现时置位并打断运行中的会话。
 	paused bool
+	// seenNonces 是指令 nonce 的滑动去重窗口（票 24）：键是
+	// device_id + "\x00" + nonce，值是窗口到期时刻；nonceSeen 里修剪。
+	seenNonces map[string]map[string]time.Time
 }
 
 // NewSessionManager 构造会话管理器；MaxSessions 非正数回默认 3。
@@ -222,6 +232,11 @@ func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 		m.SendFrame(agentserver.Frame{Type: agentserver.FramePong})
 	case agentserver.FramePermissionDecision:
 		m.handlePermissionDecision(frame)
+	case agentserver.FramePairRequest:
+		// 票 24：配对请求（HTTP 端点转发而来）——验证与回执独立于会话通道。
+		for _, out := range m.HandlePairRequest(frame) {
+			m.SendFrame(out)
+		}
 	case agentserver.FrameResumableQuery:
 		// 票 05b：扫描本地 transcripts 并回报；扫描在独立 goroutine 里跑。
 		m.handleResumableQuery(frame)
@@ -854,13 +869,16 @@ func (m *SessionManager) relayPermission(sess *managedSession, ask permissionAsk
 		return
 	}
 	// 放行：请求帧带本机判定的 risk / risk_reasons（服务器与网页只展示）。
+	// 票 24（方向 2）：用本机身份密钥对挑战签名——客户端用配对时留下的
+	// proxy_pubkey 验签，伪造审批卡/被盗代理 Token 的假卡在此暴露。
+	challenge := m.newApprovalChallenge(ask.ToolUseID, rowID, ask.ToolName, ask.Input, risk)
 	m.cfg.Audit.Record(AuditEntry{
 		Action:       "permission.request",
 		SessionRowID: sess.rowID,
 		Tool:         ask.ToolName,
 		Risk:         risk,
 	})
-	m.SendFrame(agentserver.Frame{
+	askFrame := agentserver.Frame{
 		Type:            agentserver.FramePermissionRequest,
 		SessionRowID:    rowID,
 		ClaudeSessionID: claudeSID,
@@ -869,16 +887,30 @@ func (m *SessionManager) relayPermission(sess *managedSession, ask permissionAsk
 		ToolInput:       ask.Input,
 		Risk:            risk,
 		RiskReasons:     reasons,
-	})
+	}
+	askFrame.Nonce, askFrame.ExpiresAt, askFrame.ProxyFP, askFrame.ProxySig = challenge.nonce, challenge.expiresAt, challenge.proxyFP, challenge.proxySig
+	m.SendFrame(askFrame)
 	select {
 	case decision := <-wait:
 		allow := decision.Decision == agentserver.PermissionDecisionAllow
+		// 票 24（工具门）：allow 决策按 require_signed 档位验批准证明。
+		// 失败 → 回给 claude 的恒是 deny（附言“未通过本机签名验证，已拒
+		// 绝”），本机审计 invalid_approval，并回 error 帧让服务器发安全提醒。
+		if allow {
+			if reason := m.verifyApproval(decision, challenge, ask, risk); reason != "" {
+				allow = false
+				decision.Message = approvalRejectMessage
+				decision.UpdatedInput = nil
+				decision.Interrupt = false
+				m.sessionError(decision, reason)
+			}
+		}
 		m.cfg.Audit.Record(AuditEntry{
 			Action:       "permission.decision",
 			SessionRowID: sess.rowID,
 			ClientIP:     decision.ClientIP,
 			Tool:         ask.ToolName,
-			Decision:     decision.Decision,
+			Decision:     permissionDecisionLabel(allow, decision),
 			Reason:       decisionReasonOf(decision),
 		})
 		err := sess.proc.RespondPermission(ask.RequestID, permissionReply{
@@ -1053,6 +1085,16 @@ func (m *SessionManager) remoteGateCode(frame agentserver.Frame) string {
 	}
 	if !m.allowMessageRate() {
 		return "rate_limited"
+	}
+	// 票 24 入口门（require_signed=all）：未配对/无签名/篡改/重放/过期/
+	// 跨代理一律拒绝。失败审计在 verifyCommandAuth 里落（细分原因 Detail）。
+	if code := m.verifyCommandAuth(frame); code != "" {
+		m.cfg.Audit.Record(AuditEntry{
+			Action:   auditActionOf(frame.Type),
+			Reason:   code,
+			ClientIP: remoteGateIP(frame),
+		})
+		return code
 	}
 	m.cfg.Audit.Record(AuditEntry{
 		Action:       auditActionOf(frame.Type),

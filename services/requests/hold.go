@@ -18,6 +18,9 @@ type AwaitInput struct {
 	APITokenID      string
 	ClaudeSessionID string
 	Payload         model.PermissionRequestPayload
+	// Challenge 是代理对这次权限请求的签名挑战（票 24，可选）：请求创建
+	// 成功后暂存，网页从详情视图读取验签。
+	Challenge *AgentChallenge
 }
 
 // AwaitResult 是挂起等待的结果：封闭回应与入口记录的 outcome 词汇。
@@ -28,6 +31,9 @@ type AwaitResult struct {
 	Outcome   string // model.HookOutcomeHeld | model.HookOutcomeShed
 	RequestID string
 	Request   *model.Request
+	// Approval 是决策附带的批准证明（票 24，可选）：网页（已配对设备）
+	// 对挑战签的名，原样透传到 permission.decision 帧——验签在本机代理。
+	Approval *model.ApprovalProof
 }
 
 // holdParams 读属主设置并按 §6 范围收紧：通知延迟与等待窗口按用户设置，
@@ -99,6 +105,10 @@ func (s *Service) AwaitPermission(ctx context.Context, in AwaitInput) (AwaitResu
 		return AwaitResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomeShed}, nil
 	}
 	defer s.holds.release(in.APITokenID, in.UserID)
+	// 票 24：代理挑战随请求落内存（失败即退回的分支不走这里——没有行）。
+	if in.Challenge != nil {
+		s.StoreAgentChallenge(req.ID, *in.Challenge, s.clock.Now())
+	}
 	// 通知出站接缝（system-design 3.1 第 4 步）：not_before = grace_until，
 	// 到期时分发器发现请求已不是 pending 就取消这条通知（15 秒宽限）。
 	// 入队失败只进日志：一条通知不值得拖住一次上报（失败即退回）。
@@ -192,7 +202,12 @@ func (s *Service) await(ctx context.Context, req *model.Request, params holdPara
 			continue // 误唤醒（别人的请求被决策了）：继续等
 		}
 		// 回应能否写出以原始 context 为准：对端已断开就写不出。
-		return s.finishHold(dbCtx, ctx.Err() == nil, row)
+		s.dropChallenge(req.ID) // 票 24：请求终态，挑战随之焚毁
+		result, err := s.finishHold(dbCtx, ctx.Err() == nil, row)
+		if err == nil {
+			result.Approval = s.takeApproval(req.ID) // 票 24：单次透传的批准证明
+		}
+		return result, err
 	}
 }
 

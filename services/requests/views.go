@@ -22,7 +22,14 @@ func (s *Service) ListRequestViews(ctx context.Context, userID string, onlyPendi
 	if limit < 1 {
 		limit = requestsDefaultLimit
 	}
-	return s.store.ListRequestViewsByUser(ctx, userID, onlyPending, page, limit)
+	views, total, err := s.store.ListRequestViewsByUser(ctx, userID, onlyPending, page, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range views {
+		s.attachChallenge(&views[i])
+	}
+	return views, total, nil
 }
 
 // GetRequestView 取属主的一条请求视图；非属主一律 404 not_found，
@@ -35,5 +42,24 @@ func (s *Service) GetRequestView(ctx context.Context, userID, requestID string) 
 		}
 		return nil, err
 	}
+	s.attachChallenge(view)
 	return view, nil
+}
+
+// attachChallenge 把内存里的代理挑战挂到读视图上（票 24）：只影响回应，
+// 不改库；请求终态后挑战已被清走，视图自然回到 null。
+func (s *Service) attachChallenge(view *model.RequestView) {
+	ch, ok := s.AgentChallengeOf(view.Request.ID)
+	if !ok {
+		return
+	}
+	view.AgentChallenge = &model.RequestAgentChallenge{
+		ProxyFP:     ch.ProxyFP,
+		Risk:        ch.Risk,
+		RiskReasons: append([]string(nil), ch.RiskReasons...),
+		ToolUseID:   ch.ToolUseID,
+		Nonce:       ch.Nonce,
+		ExpiresAt:   ch.ExpiresAt,
+		ProxySig:    ch.ProxySig,
+	}
 }

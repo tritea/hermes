@@ -9,6 +9,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DecisionBody } from '@/api/endpoints'
+import type { ChallengeState } from '@/components/chatPermissions'
 import { secondsLeftOf } from '@/utils/format'
 import { useTicker } from '@/utils/ticker'
 import WaitTimer from '@/components/WaitTimer.vue'
@@ -26,6 +27,8 @@ export interface PermCardView {
   status: 'pending' | 'approved' | 'denied' | 'timeout' | 'handled'
   deciding: boolean
   contentText: string
+  // 票 24：代理挑战的本地验签结果（undefined=旧助手，无挑战）。
+  challengeState?: ChallengeState
 }
 
 const props = defineProps<{ card: PermCardView; denyOnTimeout: boolean }>()
@@ -34,6 +37,13 @@ const emit = defineEmits<{ decide: [body: DecisionBody] }>()
 const { t } = useI18n({ useScope: 'global' })
 
 const isPending = computed(() => props.card.status === 'pending')
+
+// 票 24（方向 2）：挑战验签失败或本机未配对时禁止批准（Deny 永远可用）；
+// 验签失败给出红色警告“可能被篡改”。
+const challengeInvalid = computed(
+  () => props.card.challengeState === 'invalid' || props.card.challengeState === 'no_pairing',
+)
+const allowDisabled = computed(() => props.card.deciding || challengeInvalid.value)
 
 // 剩余自动拒绝的秒数：wait_until 有值时本地逐秒走动（useTicker 与
 // WaitTimer 同一信号源），窗口已过或没有窗口就不给提示行。
@@ -50,7 +60,7 @@ const denyMessage = ref('')
 const interrupt = ref(false)
 
 function allow(): void {
-  if (props.card.deciding) return
+  if (allowDisabled.value) return
   emit('decide', { type: 'allow' })
 }
 
@@ -94,6 +104,17 @@ function submitDenyWithMessage(): void {
     <!-- 工具输入摘要（票 09）：markdown 代码块等宽展示；详情未拉到时不占位 -->
     <pre v-if="props.card.contentText !== ''" class="chat-perm__content mono-text" data-testid="chat-perm-content">{{ props.card.contentText }}</pre>
 
+    <p
+      v-if="isPending && props.card.challengeState === 'invalid'"
+      class="chat-perm__warn"
+      data-testid="chat-perm-warn-invalid"
+    >{{ t('sessions.chatPermTampered') }}</p>
+    <p
+      v-else-if="isPending && props.card.challengeState === 'no_pairing'"
+      class="chat-perm__warn"
+      data-testid="chat-perm-warn-unpaired"
+    >{{ t('sessions.chatPermNeedsPairing') }}</p>
+
     <p v-if="isPending && denyInSeconds > 0" class="chat-perm__hint" data-testid="chat-perm-hint">
       {{ t('sessions.chatPermTimeoutHint', { n: denyInSeconds }) }}
     </p>
@@ -104,7 +125,7 @@ function submitDenyWithMessage(): void {
         round
         type="primary"
         :loading="props.card.deciding"
-        :disabled="props.card.deciding"
+        :disabled="allowDisabled"
         data-testid="chat-perm-allow"
         @click="allow"
       >
@@ -235,6 +256,16 @@ function submitDenyWithMessage(): void {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     word-break: break-word;
+  }
+
+  &__warn {
+    margin: var(--sp-1) 0 0;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--radius-sm);
+    background: var(--danger-tint, #fdecec);
+    color: var(--danger);
+    font-size: var(--fs-12);
+    font-weight: 600;
   }
 
   &__hint {

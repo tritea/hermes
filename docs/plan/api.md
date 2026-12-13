@@ -199,13 +199,13 @@ CSV 导出：列固定为 `id, created_at, kind, tool_name, summary, status, dec
 }
 ```
 
-`content` 对提问类是 `{questions: [...]}`，对计划类是 `{plan: "…"}`。请求结束后 `decision` 给出类型、附言或答案，以及它是从网页还是 API 提交的。
+`content` 对提问类是 `{questions: [...]}`，对计划类是 `{plan: "…"}`。请求结束后 `decision` 给出类型、附言或答案，以及它是从网页还是 API 提交的。详情在代理发过挑战时带可选 `agent_challenge: {proxy_fp, risk, risk_reasons?, tool_use_id, nonce, expires_at, proxy_sig}`（票 24 方向 2）：网页用本地保存的代理公钥验签，失败即禁用批准。
 
 决策的请求体按请求类型区分：
 
 | 请求类型 | 允许的决策 |
 |---|---|
-| `permission` | `{type: "allow"}`；`{type: "deny", message?}`；`{type: "deny", interrupt: true, message?}`；`{type: "handback"}` |
+| `permission` | `{type: "allow"}`；`{type: "deny", message?}`；`{type: "deny", interrupt: true, message?}`；`{type: "handback"}`；allow 可带可选 `approval`（票 24，形状校验后原样透传到代理） |
 | `question` | `{type: "answer", answers: {…}}`；`{type: "deny", message?}`；`{type: "handback"}` |
 | `plan` | `{type: "allow"}`；`{type: "deny", message?}`；`{type: "handback"}` |
 
@@ -217,7 +217,7 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 
 - 连接建立后 30 秒内首帧必须是 `{type:"auth", token:"hermes_…", proto:1}`；认证前收到的帧一律丢弃。校验失败、超时或用途不对：回 `{type:"auth_error"}` 后以 1008 关闭。成功回 `{type:"auth_ok", agent_id:"<token public_id>"}`。
 - 同一 IP 未认证并发连接上限 5，超出的连接在升级前被 429 拒绝。
-- 帧 JSON 封闭词汇（只增不改）：代理→服务器 `messages.append`、`messages.delta`、`session.state`、`whitelist.announce`、`permission.request`、`resumable.report`、`dir.report`、`pong`/`ping`/`error`；服务器→代理 `session.start`/`session.resume`/`session.stop`/`session.interrupt`/`message.send`、`permission.decision`、`resumable.query`、`dir.list`、`ping` 与错误帧（票 01 打通通道，票 02 接入业务处理，票 03 接入权限转发，票 05b 接入可续开查询，票 07 接入实时流式，票 12 接入子目录列举，票 21 接入对话内停止）。
+- 帧 JSON 封闭词汇（只增不改）：代理→服务器 `messages.append`、`messages.delta`、`session.state`、`whitelist.announce`、`permission.request`、`resumable.report`、`dir.report`、`pong`/`ping`/`error`；服务器→代理 `session.start`/`session.resume`/`session.stop`/`session.interrupt`/`message.send`、`permission.decision`、`resumable.query`、`dir.list`、`pair.request`、`pair.result`、`ping` 与错误帧（票 01 打通通道，票 02 接入业务处理，票 03 接入权限转发，票 05b 接入可续开查询，票 07 接入实时流式，票 12 接入子目录列举，票 21 接入对话内停止，票 24 接入设备配对）；代理→服务器另有 `devices.report`（已配对设备清单的只读上报）。
 - `session.state`（代理→服务器）：`{type, seq, session_row_id, claude_session_id, state}`，state 取封闭词汇 `spawning|running|idle|exited|error`。服务器映射到会话行：spawning/running→`running`、idle→`idle`、exited/error→`ended`（记 ended_at），claude 会话键一并刷新（分叉续开的新 ID 落到目标行）。行不存在回错误帧 `unknown_session`。代理连接下线时，该代理 Token 名下未结束的会话被标记 `ended`（web 显示离线，可 resume）；重连后代理重报实际状态纠正。
 - 一轮结束提醒（票 06，spec 3 决策 10）：`session.state` 的 `running`/`waiting`→`idle` 迁移会创建一条 `turn_finished` 提醒并**立即通知**（无挂起窗口——web 输入框就是常开续聊通道）；正文取该会话最后一条 `assistant` 消息。`idle`→`idle`、`ended`→`idle` 不提醒：代理重连会重报当前状态（断联时服务器已把未结束会话标成 `ended`），不能因此重复刷提醒。提醒创建是尽力而为，失败只记日志、不影响状态落行。
 - `whitelist.announce`（代理→服务器）：`{type, seq, folders:[...], claude_version}`，每次连接认证通过后上报；服务器只登记与展示（本地配置权威），断线即失效。`session.start`/`session.resume` 的白名单校验以当前连接的上报为准，未上报或目录不在其子树内按 409 `agent_offline` 拒绝。**白名单条目 = 目录子树**（票 12，spec 决策 17，取代决策 6 的“精确目录”表述）：一个条目放行“该目录及其全部子目录”——前缀匹配收在分隔符边界上（`C:/work` 放行 `C:/work/demo`，不放行 `C:/work2`），Windows 大小写不敏感（沿用 `SameDir` 的平台语义）；服务器与代理共用同一判定（`UnderWhitelist` 纯函数，两侧对账）。白名单根仍由用户本机配置（本地配置权威），子树放行不跨信任边界。
@@ -235,18 +235,31 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 
 - **安全帧字段与本机策略错误码（票 23，只增不改）**：`session.start`/`session.resume`/`session.stop`/`session.interrupt`/`message.send` 指令帧带可选 `client_ip`（服务器透传 `contextx.IP`，代理按它在本机审计记录“谁发起”）；`permission.request` 帧带可选 `risk`（`green|yellow|red`，代理在本机判定的风险分级——红色判定在本机，不依赖服务器标记）与 `risk_reasons`（原因封闭词汇：`out_of_whitelist`（路径出允许文件夹子树）、`disallowed_mcp`（未显式允许的 MCP 服务器）及 model 的 RiskFlags 词汇）。代理本机策略拒绝的指令回错误帧：`mode_off`（security.mode=off，拒绝一切远程指令）、`agent_paused`（本地急停哨兵激活）、`rate_limited`（代理侧 max_messages_per_hour 滑动窗口超限）——三类错误只回帧，服务器只记日志；`session.stop`/`session.interrupt` 是安全操作，永不被这三类拦截。代理侧通道门禁：非本机回环地址拒绝明文 `ws://`（必须 wss）；配置 `server_fingerprint` 时在 WS 升级前校验服务器叶子证书 SHA-256，不匹配即拒。
 
+- **双向本地非对称认证与配对（票 24，security-design §5 B 层，只增不改）**：代理与每个配对设备各自持有 ECDSA P-256 私钥，**服务器不存任何密钥、不参与验签、只转发信封**。
+  - 线格式（零歧义）：公钥是 SPKI DER 的标准 base64；签名是 IEEE P1363 裸 64 字节 `r || s` 的标准 base64（浏览器 WebCrypto 原生格式）；`proxy_fp` 是公钥 SPKI DER 的 SHA-256 小写 64 位 hex。
+  - `whitelist.announce` 增带可选 `proxy_fp` 与 `require_signed`（`all`（默认，全拦截）| `write_and_approve` | `red_only` | `off`）；`GET /agent/proxies` 原样带出。
+  - `pair.request`（服务器→代理）：`{type, seq, request_id, device_name, client_pubkey, client_proof}`——服务器从 HTTP 配对端点转发，**配对码不上传**（请求体里没有该字段）。`pair.result`（代理→服务器）：`{type, seq, request_id, ok, device_id, proxy_pubkey, proxy_proof, error?}`，服务器按 `request_id` 投递给等待中的 HTTP 请求，迟到/未知回执丢弃（水位照常推进）。
+  - 防中间人：`client_proof = hex(HMAC-SHA256(key=配对码, "pair-client:" + client_pubkey + ":" + proxy_fp))`（常数时间比较）；`proxy_proof = hex(HMAC-SHA256(key=配对码, "pair-proxy:" + proxy_pubkey + ":" + client_pubkey))`。代理在电脑上生成一次性配对串 `hermes-pair:v1:<proxy_fp>:<base64url-128bit-code>`（5 分钟有效，5 次失败锁定）；客户端核对 `sha256(proxy_pubkey) == proxy_fp` 且 proxy_proof 通过才保存。
+  - `devices.report`（代理→服务器）：`{type, seq, devices:[{device_id, name, created_at, last_used_at}]}`——连接时与配对成功后各推一次，服务器只登记展示；撤销只能在本机（`hermes-agent --revoke-device <id>`，运行中的代理每次校验重读清单即时生效）。
+  - **方向 1（客户端→代理）**：`session.start` / `session.resume` / `message.send` 指令帧可带 `auth{device_id, ts, nonce, sig}`，签 `"hermes-cmd-v1\n" + proxy_fp + "\n" + action + "\n" + sha256(CanonicalJSON(payload)) + "\n" + ts + "\n" + nonce`（payload：start `{cwd,text}`、resume `{cwd,fork,session_id}`、send `{cwd,session_row_id,text}`）。代理校验已配对公钥、`|now-ts| ≤ 60s`、120s 滑动窗 nonce 去重与签名。`permission.decision`（仅 `allow`）可带 `approval{device_id, nonce, expires_at, sig}`，签 `"hermes-approve-v1\n" + proxy_fp + "\n" + tool_use_id + "\n" + tool_name + "\n" + sha256(CanonicalJSON(tool_input)) + "\n" + nonce + "\n" + expires_at`；代理用自己留存的 tool_name 与输入哈希验签（服务器偷换参数必败），nonce/expires_at 必须与它发出的挑战一致。`deny`、`session.interrupt`、`session.stop` 永远免签。服务器对 `auth` / `approval` **只验形状**（必填字段），绝不验签。
+  - **方向 2（代理→客户端）**：`permission.request` 增带 `nonce`、`expires_at`（约 120s）、`proxy_fp`、`proxy_sig`（`"hermes-permreq-v1\n" + tool_use_id + "\n" + session_row_id + "\n" + tool_name + "\n" + sha256(CanonicalJSON(tool_input)) + "\n" + risk + "\n" + nonce + "\n" + expires_at`）。网页用本地保存的 `proxy_pubkey` 验签；失败即标红“请求未通过电脑签名验证”并禁用批准（拒绝永远可用）。
+  - 代理的错误帧新增 `pairing_required`（`require_signed=all` 且尚无已配对设备）、`invalid_signature`（指令验签/防重放/绑定失败）、`invalid_approval`（批准验签失败；代理同时回给 claude 的恒是 deny）。服务器收到后两条时记警告并尽力而为发一条安全提醒。
+  - CanonicalJSON：键排序、无多余空白、不转义 HTML（`<>&`），Go 与 TS 各一份实现并有共享测试向量，改动必须两侧同步。
+
 ### 7.2 远程会话入口（票 05b，spec 3.11）
 
 四个登录态端点（浏览器用 Access Token；代理侧仍用 WS 首帧 Token）。`agent_id` 一律是代理 Token 的 `public_id`（与 `auth_ok` 的 `agent_id` 一致）。
 
 | 方法与路径 | 请求 | 回应 |
 |---|---|---|
-| `GET /agent/proxies` | | `[{agent_id, name, online, folders, running_sessions}]`。只列未吊销未过期的 purpose=agent Token；`folders` 是代理当前连接上报的白名单（未上报为 `[]`），`running_sessions` 是该 Token 名下 `state=running` 且未结束的会话数（票 16：空闲 idle 不算“运行中”）。无代理返回 `[]`；不依赖代理在线 |
-| `POST /agent/sessions` | `{agent_id, folder, text}` | 200 `{claude_session_id}`。校验归属（404）、文本（去空白后必填且 ≤9000 字符）、代理在线与目录白名单（409 `agent_offline`）。服务端预分配 UUID 会话键并落会话行，经代理通道下发 `session.start`；下发失败把新行标 `ended` 并回 409，不留孤儿行 |
+| `GET /agent/proxies` | | `[{agent_id, name, online, folders, running_sessions, proxy_fp, require_signed}]`（票 24 增带后两项）。只列未吊销未过期的 purpose=agent Token；`folders` 是代理当前连接上报的白名单（未上报为 `[]`），`running_sessions` 是该 Token 名下 `state=running` 且未结束的会话数（票 16：空闲 idle 不算“运行中”）。无代理返回 `[]`；不依赖代理在线 |
+| `POST /agent/sessions` | `{agent_id, folder, text, auth?}` | 200 `{claude_session_id}`。校验归属（404）、文本（去空白后必填且 ≤9000 字符）、代理在线与目录白名单（409 `agent_offline`）。服务端预分配 UUID 会话键并落会话行，经代理通道下发 `session.start`；下发失败把新行标 `ended` 并回 409，不留孤儿行 |
 | `GET /agent/resumable` | `?agent_id=&folder=` | `[{session_id, display_name, summary, created_at, interactive, folder}]`。校验归属（404）、在线与白名单（409 `agent_offline`），经 WS 下发 `resumable.query` 并等待 `resumable.report`（扫描范围为 folder 子树，票 13）；等待上限 10 秒，超时回 504 `agent_offline`（代理未响应）。`created_at`/`folder` 可能为空串（旧代理缺 `folder`） |
 | `GET /agent/dirs` | `?agent_id=&folder=` | `[{name, path}]`（票 12）。校验链与可续开查询完全一致（归属 404、在线 409 `agent_offline`），但 `folder` 必须恰好是上报白名单根之一（子树内但非根的目录 409——列举的语义就是“根下第一层”，根判定用子树语义的上界）。经 WS 下发 `dir.list` 并等待 `dir.report`（等待上限与可续开查询一致），超时回 504 `agent_offline`；迟到/未知报告按 `request_id` 丢弃，等待表项在超时与投递两条路径都清理 |
+| `POST /agent/proxies/{id}/pair` | `{device_name, client_pubkey, client_proof}` | 200 `{device_id, proxy_pubkey, proxy_proof}`（票 24）。校验归属（404）与在线（409 `agent_offline`）；服务器把请求经 WS 转发为 `pair.request` 并等待 `pair.result`（上限 15 秒，超时 504）。**配对码不上传**：`client_proof` 由网页用配对串里的配对码本地算出。证明不正确/无有效配对码/已锁定回 409（文案区分原因）。 |
+| `GET /agent/proxies/{id}/devices` | | `[{device_id, name, created_at, last_used_at}]`（票 24）：该助手最近一次 `devices.report` 的只读清单；归属 404。撤销只能在该电脑上执行。 |
 | `POST /agent/sessions/stop-all` | | 200 `{stopped}`（票 23）：给当前用户名下全部活跃（running/waiting/idle）且 source=agent 的会话逐一下发 `session.stop`，`stopped` 是代理在线并成功送达的条数（离线代理的行已由下线回调标 ended，不计入）。安全操作：不受每用户限流约束 |
-| `POST /agent/sessions/resume` | `{agent_id, session_id, fork, folder?, mode?}` | 200 `{claude_session_id}`。续开模式两档（票 19/方案 C，spec 决策 31）：`mode=fork`（默认）分叉续开——源行允许绑定 hooks Token（只要求属于当前用户）；源行不存在（可续开扫描出的“从未被 Hermes 记录”的终端会话，票 19）时用 `folder`（扫描结果的归属目录）补 cwd，folder 须过该代理白名单子树校验（否则 409 `agent_offline`），缺 folder 且无源行 404 既有文案——新建目标行（占临时 UUID）后下发带 `fork` 的 `session.resume`，分叉出的新键经 `session.state` 落回。`mode=takeover` 原地接管（frame.fork=false，单线历史）：代理托管行原地续开（按属主 + 该代理 Token + `session_key` 找行；`state=running` 回 409 `conflict`）；终端会话接管建 `session_key=源会话键` 的新目标行（无行+folder+takeover 同路，目标行键直接用源会话键）。`mode` 缺省按旧 `fork` 布尔回退归一（`fork=true` 视同 `mode=fork`、`false` 视同 `mode=takeover`），未知值 400 `validation_failed`。下发失败同样标目标行 `ended` 并回 409 |
+| `POST /agent/sessions/resume` | `{agent_id, session_id, fork, folder?, mode?, auth?}` | 200 `{claude_session_id}`。续开模式两档（票 19/方案 C，spec 决策 31）：`mode=fork`（默认）分叉续开——源行允许绑定 hooks Token（只要求属于当前用户）；源行不存在（可续开扫描出的“从未被 Hermes 记录”的终端会话，票 19）时用 `folder`（扫描结果的归属目录）补 cwd，folder 须过该代理白名单子树校验（否则 409 `agent_offline`），缺 folder 且无源行 404 既有文案——新建目标行（占临时 UUID）后下发带 `fork` 的 `session.resume`，分叉出的新键经 `session.state` 落回。`mode=takeover` 原地接管（frame.fork=false，单线历史）：代理托管行原地续开（按属主 + 该代理 Token + `session_key` 找行；`state=running` 回 409 `conflict`）；终端会话接管建 `session_key=源会话键` 的新目标行（无行+folder+takeover 同路，目标行键直接用源会话键）。`mode` 缺省按旧 `fork` 布尔回退归一（`fork=true` 视同 `mode=fork`、`false` 视同 `mode=takeover`），未知值 400 `validation_failed`。下发失败同样标目标行 `ended` 并回 409 |
 
 **回应键名是前端已提交的契约**：`claude_session_id` 的值实际是**会话行 ID**（分叉时是新行 ID），前端按它拼 `/sessions/{id}` 跳转；不要按字段名把它当成 claude 的 UUID 会话键。
 
@@ -262,7 +275,7 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 | `GET /sessions/{id}` | | 会话详情，含排队中的指令数 |
 | `GET /sessions/{id}/events` | `?page&limit` | 事件时间线，只含元数据 |
 | `GET /sessions/{id}/instructions` | | 指令列表：`{id, body, status, created_via, on_stop, on_prompt, created_at, delivered_at, delivered_via}` |
-| `POST /sessions/{id}/messages` | `{text}` | 204。给远程会话（source=agent）发一条消息（票 02，spec 3.5）：属主校验后经代理通道下发（代理在线才受理），新消息由代理回传落库后经 `agent.message` 事件驱动增量拉取；回合中发送并入当前轮（steering）。会话未知或不属当前用户 404；非代理会话或代理离线 409 `agent_offline` |
+| `POST /sessions/{id}/messages` | `{text, auth?}` | 204。给远程会话（source=agent）发一条消息（票 02，spec 3.5）：属主校验后经代理通道下发（代理在线才受理），新消息由代理回传落库后经 `agent.message` 事件驱动增量拉取；回合中发送并入当前轮（steering）。会话未知或不属当前用户 404；非代理会话或代理离线 409 `agent_offline` |
 | `POST /sessions/{id}/interrupt` | | 204。打断远程会话（source=agent）的当前生成（票 21，spec 决策 33）：校验链与发送端点完全一致（会话未知或不属当前用户 404、非代理会话或代理离线 409 `agent_offline`），经代理通道下发 `session.interrupt`——只 Interrupt 不关 stdin，进程保留、会话回到可继续状态；claude 吐出的 result 照常落库，状态经轮次事件收敛回已完成（web 输入区发送键恢复）。幂等：已 idle 再点无害 |
 | `POST /sessions/{id}/instructions` | `{body, on_stop?, on_prompt?}` | 201，指令对象。送达时机至少选一个：`on_stop` 下一轮结束（含追问窗口）续做，默认 true；`on_prompt` 下次提交提示词时附带，默认 false。两者都选时先到的断点带走 |
 | `DELETE /instructions/{id}` | | 204，只对排队中的指令有效 |

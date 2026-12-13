@@ -114,6 +114,10 @@ type Service struct {
 	turns         TurnCounter
 	log           *slog.Logger
 	holds         *holdCeilings
+	// 票 24：代理挑战（方向 2，给网页验签）与批准证明（方向 1，透传给
+	// permission.decision）的内存暂存；零迁移，完稿即焚（challenge.go）。
+	challenges *challengeBox[AgentChallenge]
+	approvals  *challengeBox[model.ApprovalProof]
 }
 
 // New 按配置构造服务。
@@ -134,6 +138,8 @@ func New(cfg Config) *Service {
 		log:           cfg.Log,
 		holds: newHoldCeilings(
 			cfg.Hooks.MaxHoldsPerToken, cfg.Hooks.MaxHoldsPerUser, cfg.Hooks.MaxHoldsGlobal),
+		challenges: newChallengeBox[AgentChallenge](),
+		approvals:  newChallengeBox[model.ApprovalProof](),
 	}
 }
 

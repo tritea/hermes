@@ -202,3 +202,24 @@ func NoticeSummaryOf(n Notice, sess NoticeSession) NoticeSummary {
 	}
 	return summary
 }
+
+// NoticeKindSecurityAlert 是安全提醒（票 24）：电脑上的助手拒绝了一次未
+// 通过本机签名验证的远程指令/批准——可能意味着登录态被盗，用户应立即
+// 检查。只提醒、不决策（与 turn_failed 同类）。
+const NoticeKindSecurityAlert = "security_alert"
+
+// NoticeTitleSecurityAlert 是安全提醒的固定标题（票 24）。
+const NoticeTitleSecurityAlert = "安全提醒：有一次远程操作未通过验证"
+
+// BuildSecurityAlertNotice 构造一条安全提醒（票 24）：固定标题，正文取
+// 调用方给的上下文并截断到上限。纯函数。
+func BuildSecurityAlertNotice(id, userID, body string, now time.Time) Notice {
+	return Notice{
+		ID:        id,
+		UserID:    userID,
+		Kind:      NoticeKindSecurityAlert,
+		Title:     NoticeTitleSecurityAlert,
+		Body:      []byte(TruncateNoticeBody(body)),
+		CreatedAt: now,
+	}
+}

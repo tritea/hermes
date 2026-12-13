@@ -1,13 +1,18 @@
 // 对话内权限卡的列表纯逻辑（remote-agent 票 09）：pending 卡的增删改与
 // 已决策态的映射。组件（SessionChatPanel）只做 IO 与挂载，数组操作全部
 // 在这里以不可变方式实现，单测钉住行为。
-import type { RequestSummary } from '@/api/schema'
+import type { AgentChallenge, RequestSummary } from '@/api/schema'
 
 // ChatPermCard 与 ChatPermTrace 是消息流里两类权限痕迹：
 // - 卡：pending 请求（可就地决策），决策后转已决策态继续留在流里；
 // - 痕迹（trace）：进入页面前已终态的历史请求（用户离开期间 claude 等
 //   审批/超时/被决策的过程），以 system 行插进消息流，用户回来才看得懂
 //   claude 为什么停过（2026-12-12 场景 A）。
+// ChallengeState 是代理挑战的本地验签结果（票 24 方向 2）：
+//   verified = 已配对且 proxy_sig 验证通过；invalid = 验证失败（可能被篡改）；
+//   no_pairing = 本机没有配对（无法验证）；undefined = 没有挑战（旧助手）。
+export type ChallengeState = 'verified' | 'invalid' | 'no_pairing'
+
 export interface ChatPermCard {
   id: string
   toolName: string
@@ -18,6 +23,10 @@ export interface ChatPermCard {
   status: 'pending' | 'approved' | 'denied' | 'timeout' | 'handled'
   deciding: boolean
   contentText: string
+  // 票 24：挑战原文与本地验签结果（详情拉到后才填）。
+  challenge?: AgentChallenge
+  challengeState?: ChallengeState
+  toolInput?: unknown
 }
 
 export interface ChatPermTrace {
@@ -58,7 +67,14 @@ export function upsertPermCard(cards: ChatPermCard[], item: RequestSummary): Cha
   const previous = next[index]
   if (previous === undefined) return next
   // 更新保留已拉到的正文与在途决策标记（request.updated 不携带这些）。
-  next[index] = { ...card, contentText: previous.contentText, deciding: previous.deciding }
+  next[index] = {
+    ...card,
+    contentText: previous.contentText,
+    deciding: previous.deciding,
+    challenge: previous.challenge,
+    challengeState: previous.challengeState,
+    toolInput: previous.toolInput,
+  }
   return next
 }
 

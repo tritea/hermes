@@ -53,6 +53,18 @@ type Config struct {
 	// 后经它发布 agent.delta（bus-only，不落 user_events）。缺省（nil，
 	// 最小装配）时不发布——实时增量是易失信号，丢弃无害。
 	Bus *realtime.Bus
+	// PairTimeout 是等待代理回 pair.result 的上限（票 24，0 用默认 15 秒）。
+	PairTimeout time.Duration
+	// SecurityAlerts 是安全提醒的写入能力（票 24，可选）：代理回
+	// invalid_signature / invalid_approval 错误帧时尽力而为地发一条提醒；
+	// 缺省（nil）只记日志。
+	SecurityAlerts SecurityAlertWriter
+}
+
+// SecurityAlertWriter 是安全提醒的创建能力（票 24，接口定义在使用方），
+// 由 services/notices.Service 实现。缺省（nil，最小装配）时只记日志。
+type SecurityAlertWriter interface {
+	CreateSecurityAlert(ctx context.Context, userID, kind, body string) error
 }
 
 // TurnNoticeWriter 是一轮结束提醒的创建能力，由 services/notices.Service
@@ -124,6 +136,15 @@ type Service struct {
 	// 连接级生命周期，下线即清除。
 	annMu     sync.Mutex
 	announced map[string]AnnouncedWhitelist
+	// 票 24：配对等待表（request_id → 一次性投递通道）与已配对设备登记
+	// （连接级生命周期，下线清除——重连后代理重报）。
+	pairMu        sync.Mutex
+	pendingPair   map[string]chan Frame
+	pairTimeout   time.Duration
+	deviceMu      sync.Mutex
+	deviceReports map[string][]PairedDeviceView
+	// 票 24：安全提醒写入缝（缺省只记日志）。
+	securityAlerts SecurityAlertWriter
 	// unauth 是同 IP 未认证连接的计数（ADR-0013：上限 5）。只计“已升级
 	// 未认证”的连接：认证后的连接不占未认证名额，对端断开即释放。
 	unauth   map[string]int
@@ -143,6 +164,7 @@ func New(cfg Config) *Service {
 	if resumableTimeout <= 0 {
 		resumableTimeout = DefaultResumableTimeout
 	}
+	pairTimeout := cfg.PairTimeout
 	maxUnauth := cfg.MaxUnauthPerIP
 	// 下线回调：清除白名单登记 + 把该 Token 名下未结束的会话标记结束
 	// （“代理重启后 web 显示离线”，票 02 验收）。代理重连后会重新上报
@@ -166,12 +188,19 @@ func New(cfg Config) *Service {
 		agentTokens:      cfg.AgentTokens,
 		sessionAdmin:     cfg.SessionAdmin,
 		resumableTimeout: resumableTimeout,
+		pairTimeout:      pairTimeout,
 		registry:         newRegistry(),
 		pendingDecisions: map[string][]Frame{},
 		pendingResumable: map[string]chan []ResumableSession{},
 		pendingDirs:      map[string]chan []DirEntry{},
 		announced:        map[string]AnnouncedWhitelist{},
 		unauth:           map[string]int{},
+		pendingPair:      map[string]chan Frame{},
+		deviceReports:    map[string][]PairedDeviceView{},
+		securityAlerts:   cfg.SecurityAlerts,
+	}
+	if svc.pairTimeout <= 0 {
+		svc.pairTimeout = DefaultPairTimeout
 	}
 	svc.registry.SetOfflineHook(svc.onOffline)
 	// 票 03：重连登记时补投离线期间排队的决策回执（断联兜底的另一半）。

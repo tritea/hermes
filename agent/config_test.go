@@ -59,4 +59,7 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, DefaultMaxSessions, cfg.MaxSessions)
 	assert.Equal(t, DefaultClaudePath, cfg.ClaudePath)
+	// 票 24：未配置 security 段时签名门禁由 Resolved 落默认 all（安全默认：
+	// 未配对设备的远程指令进不来）。
+	assert.Equal(t, SecuritySignAll, cfg.Security.Resolved().RequireSigned)
 }

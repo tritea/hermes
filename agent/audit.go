@@ -25,11 +25,13 @@ type AuditEntry struct {
 	SessionRowID string `json:"session_row_id,omitempty"`
 	// ClientIP 是来源 IP（服务器在指令帧上透传 contextx.IP，票 23）。
 	ClientIP string `json:"client_ip,omitempty"`
-	// Tool/Risk/Decision/Reason 是权限路径的补充字段。
+	// Tool/Risk/Decision/Reason 是权限路径的补充字段；Detail 是票 24 验签
+	// 失败的细分原因（ts_skew / nonce_replay / sig / device），排障可见。
 	Tool     string `json:"tool,omitempty"`
 	Risk     string `json:"risk,omitempty"`
 	Decision string `json:"decision,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+	Detail   string `json:"detail,omitempty"`
 }
 
 // auditFilePerm 是审计文件权限（0600：只属主可读写）。

@@ -35,6 +35,13 @@ const (
 	SecurityLocalDeny  = "deny"  // 本机会话活跃时拒绝接管（票 22 守卫的开关，默认）
 	SecurityLocalAllow = "allow" // 放行接管（本机守卫关闭）
 
+	// RequireSigned 的封闭词汇（票 24，security-design §4.1，只增不改）：
+	// all 是默认（全拦截 A 档）——未配对设备的控制指令与权限批准一律拒绝。
+	SecuritySignAll             = "all"               // 全部指令 + 全部批准都要签名
+	SecuritySignWriteAndApprove = "write_and_approve" // 全部批准；未配对可发只读聊天
+	SecuritySignRedOnly         = "red_only"          // 仅红色批准要签名
+	SecuritySignOff             = "off"               // 不要求（本机测试/显式降级）
+
 	// DefaultMaxMessagesPerHour 是远程指令的滑动窗口限额（session.start +
 	// message.send）；负数关闭（测试用）。
 	DefaultMaxMessagesPerHour = 60
@@ -74,8 +81,16 @@ type SecurityConfig struct {
 	MaxSessions        int      `yaml:"max_sessions"`          // 并发会话上限（顶层未显式覆盖时生效）
 	MaxMessagesPerHour int      `yaml:"max_messages_per_hour"` // 远程指令滑动窗口（默认 60；负数关闭）
 	WhenLocalActive    string   `yaml:"when_local_active"`     // deny | allow（默认 deny，票 22 守卫的开关）
-	AuditLog           string   `yaml:"audit_log"`             // 本机审计 JSONL 路径（CLI 缺省 ~/.hermes-agent/audit.jsonl）
-	PauseFile          string   `yaml:"pause_file"`            // 本地急停哨兵路径（CLI 缺省 ~/.hermes-agent/paused）
+	// RequireSigned 是签名门禁档位（票 24，security-design §4.1）：空值由
+	// Resolved 落默认 all（安全默认——未配对设备的指令与批准一律拒绝）。
+	RequireSigned string `yaml:"require_signed"`
+	// 票 24 的三个本机文件路径（CLI 缺省见 Default*File；测试与多实例部署
+	// 可用 flags/YAML 重定向——绝不写进任何共享目录）。
+	IdentityFile      string `yaml:"identity_file"`       // 本机身份密钥（0600）
+	PairedDevicesFile string `yaml:"paired_devices_file"` // 已配对设备清单（0600）
+	PairSessionFile   string `yaml:"pair_session_file"`   // 一次性配对会话（0600）
+	AuditLog          string `yaml:"audit_log"`           // 本机审计 JSONL 路径（CLI 缺省 ~/.hermes-agent/audit.jsonl）
+	PauseFile         string `yaml:"pause_file"`          // 本地急停哨兵路径（CLI 缺省 ~/.hermes-agent/paused）
 }
 
 // validateSecurity 校验封闭词汇（票 23）：mode / red / when_local_active 出
@@ -96,6 +111,11 @@ func validateSecurity(sec SecurityConfig) error {
 	default:
 		return fmt.Errorf("security.when_local_active 必须是 deny/allow，得到 %q", sec.WhenLocalActive)
 	}
+	switch sec.RequireSigned {
+	case "", SecuritySignAll, SecuritySignWriteAndApprove, SecuritySignRedOnly, SecuritySignOff:
+	default:
+		return fmt.Errorf("security.require_signed 必须是 all/write_and_approve/red_only/off，得到 %q", sec.RequireSigned)
+	}
 	return nil
 }
 
@@ -114,6 +134,11 @@ func (c SecurityConfig) Resolved() SecurityConfig {
 	}
 	if out.WhenLocalActive == "" {
 		out.WhenLocalActive = SecurityLocalDeny
+	}
+	// 票 24：签名门禁默认 all（安全默认——哪怕本机从未配置过 security 段，
+	// 未配对设备的远程指令也进不来，先在电脑上配对才放行）。
+	if out.RequireSigned == "" {
+		out.RequireSigned = SecuritySignAll
 	}
 	if out.MaxMessagesPerHour == 0 {
 		out.MaxMessagesPerHour = DefaultMaxMessagesPerHour

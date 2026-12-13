@@ -62,3 +62,30 @@ func PauseActive(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
+
+// DefaultIdentityFile 是本机身份密钥的缺省路径（票 24，CLI 默认）。
+func DefaultIdentityFile() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".hermes-agent", "agent_identity.key")
+	}
+	return filepath.Join(home, agentConfigDirName, "agent_identity.key")
+}
+
+// DefaultPairedDevicesFile 是已配对设备清单的缺省路径（票 24，CLI 默认）。
+func DefaultPairedDevicesFile() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".hermes-agent", "paired_devices.json")
+	}
+	return filepath.Join(home, agentConfigDirName, "paired_devices.json")
+}
+
+// DefaultPairSessionFile 是一次性配对会话的缺省路径（票 24，CLI 默认）。
+func DefaultPairSessionFile() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".hermes-agent", "pair_session.json")
+	}
+	return filepath.Join(home, agentConfigDirName, "pair_session.json")
+}

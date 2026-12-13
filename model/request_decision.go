@@ -14,6 +14,10 @@ type DecisionInput struct {
 	Message   *string           `json:"message,omitempty"`
 	Interrupt bool              `json:"interrupt,omitempty"`
 	Answers   map[string]string `json:"answers,omitempty"`
+	// Approval 是 allow 决策的批准证明（票 24，可选）：已配对设备对本机
+	// 发出挑战的签名信封。服务器只验形状（ValidateApprovalProof）并原样
+	// 透传，验签在代理本机（服务器零密钥零参与）。
+	Approval *ApprovalProof `json:"approval,omitempty"`
 }
 
 // DecodeDecisionInput 解码决策请求体：JSON 进，结构体出；不是合法 JSON
@@ -131,4 +135,37 @@ func optionsHas(options []string, label string) bool {
 		}
 	}
 	return false
+}
+
+// ApprovalProof 是 allow 决策附带的批准证明（票 24 工具门）：客户端用已
+// 配对设备私钥对 "hermes-approve-v1\n…" 签名后的信封。服务器只验形状、
+// 原样透传（HTTP 决策体 → 内存 → permission.decision 帧），验签在本机代
+// 理侧（服务器零密钥零参与）。
+type ApprovalProof struct {
+	DeviceID  string `json:"device_id"`
+	Nonce     string `json:"nonce"`
+	ExpiresAt int64  `json:"expires_at"` // unix 秒，与代理发出挑战时一致
+	Sig       string `json:"sig"`
+}
+
+// ValidateApprovalProof 只验形状（票 24：服务器不验签）：四个字段齐且
+// expires_at 为正数才算完整信封。返回字段问题列表，空列表表示合法。
+func ValidateApprovalProof(a *ApprovalProof) []FieldIssue {
+	if a == nil {
+		return nil
+	}
+	var issues []FieldIssue
+	if a.DeviceID == "" {
+		issues = append(issues, FieldIssue{Field: "approval.device_id", Rule: "required"})
+	}
+	if a.Nonce == "" {
+		issues = append(issues, FieldIssue{Field: "approval.nonce", Rule: "required"})
+	}
+	if a.ExpiresAt <= 0 {
+		issues = append(issues, FieldIssue{Field: "approval.expires_at", Rule: "required"})
+	}
+	if a.Sig == "" {
+		issues = append(issues, FieldIssue{Field: "approval.sig", Rule: "required"})
+	}
+	return issues
 }

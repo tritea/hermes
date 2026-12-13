@@ -58,7 +58,49 @@ type agentFrame struct {
 	// 票 12 的子目录列举字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
 	Dirs []agentDir `json:"dirs,omitempty"`
 	// 票 23 的安全字段（黑盒视角）：指令帧的来源 IP 透传。
-	ClientIP string `json:"client_ip,omitempty"`
+	ClientIP    string   `json:"client_ip,omitempty"`
+	Risk        string   `json:"risk,omitempty"`
+	RiskReasons []string `json:"risk_reasons,omitempty"`
+	// 票 24 的配对/签名/挑战字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
+	Auth          *agentCommandAuth `json:"auth,omitempty"`
+	Approval      *agentApproval    `json:"approval,omitempty"`
+	ProxyFP       string            `json:"proxy_fp,omitempty"`
+	RequireSigned string            `json:"require_signed,omitempty"`
+	Nonce         string            `json:"nonce,omitempty"`
+	ExpiresAt     int64             `json:"expires_at,omitempty"`
+	ProxySig      string            `json:"proxy_sig,omitempty"`
+	DeviceName    string            `json:"device_name,omitempty"`
+	ClientPubKey  string            `json:"client_pubkey,omitempty"`
+	ClientProof   string            `json:"client_proof,omitempty"`
+	DeviceID      string            `json:"device_id,omitempty"`
+	ProxyPubKey   string            `json:"proxy_pubkey,omitempty"`
+	ProxyProof    string            `json:"proxy_proof,omitempty"`
+	PairOK        bool              `json:"ok,omitempty"`
+	Devices       []agentPairedDev  `json:"devices,omitempty"`
+}
+
+// agentCommandAuth 是指令签名信封的黑盒视图（票 24）。
+type agentCommandAuth struct {
+	DeviceID string `json:"device_id"`
+	TS       int64  `json:"ts"`
+	Nonce    string `json:"nonce"`
+	Sig      string `json:"sig"`
+}
+
+// agentApproval 是批准证明的黑盒视图（票 24）。
+type agentApproval struct {
+	DeviceID  string `json:"device_id"`
+	Nonce     string `json:"nonce"`
+	ExpiresAt int64  `json:"expires_at"`
+	Sig       string `json:"sig"`
+}
+
+// agentPairedDev 是 devices.report 条目的黑盒视图（票 24）。
+type agentPairedDev struct {
+	DeviceID   string `json:"device_id"`
+	Name       string `json:"name"`
+	CreatedAt  string `json:"created_at"`
+	LastUsedAt string `json:"last_used_at,omitempty"`
 }
 
 // agentDir 是 dir.report 里一条直属子目录的黑盒视图（票 12）。

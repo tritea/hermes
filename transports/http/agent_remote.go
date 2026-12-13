@@ -19,6 +19,9 @@ type agentCreateReq struct {
 	AgentID string `json:"agent_id"`
 	Folder  string `json:"folder"`
 	Text    string `json:"text"`
+	// Auth 是已配对设备的指令签名信封（票 24，可选）：服务器只验形状、
+	// 原样透传到 session.start 帧（验签在本机代理）。
+	Auth *agentserver.CommandAuth `json:"auth,omitempty"`
 }
 
 // agentResumeReq 是 POST /agent/sessions/resume 的请求体。Folder 是可选的
@@ -31,6 +34,9 @@ type agentResumeReq struct {
 	Fork      bool   `json:"fork"`
 	Folder    string `json:"folder"`
 	Mode      string `json:"mode"`
+	// Auth 是已配对设备的指令签名信封（票 24，可选）：透传到
+	// session.resume 帧。
+	Auth *agentserver.CommandAuth `json:"auth,omitempty"`
 }
 
 // listProxies 处理 GET /agent/proxies（api.md 第 7 节）：当前用户全部有效
@@ -58,6 +64,8 @@ func (h *agentHandlers) listProxies(c *gin.Context) {
 			"online":           row.Online,
 			"folders":          row.Folders,
 			"running_sessions": row.RunningSessions,
+			"proxy_fp":         row.ProxyFP,
+			"require_signed":   row.RequireSigned,
 		})
 	}
 	httpx.OK(c, http.StatusOK, items)
@@ -84,7 +92,7 @@ func (h *agentHandlers) createSession(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	rowID, err := h.agents.CreateSession(c.Request.Context(), userIDOf(c), req.AgentID, req.Folder, req.Text)
+	rowID, err := h.agents.CreateSession(c.Request.Context(), userIDOf(c), req.AgentID, req.Folder, req.Text, req.Auth)
 	if err != nil {
 		writeServiceError(c, h.log, err)
 		return
@@ -211,7 +219,7 @@ func (h *agentHandlers) resumeSession(c *gin.Context) {
 		}
 	}
 	rowID, err := h.agents.ResumeRemoteSession(c.Request.Context(), userIDOf(c),
-		req.AgentID, req.SessionID, req.Folder, mode)
+		req.AgentID, req.SessionID, req.Folder, mode, req.Auth)
 	if err != nil {
 		writeServiceError(c, h.log, err)
 		return

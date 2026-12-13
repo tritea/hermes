@@ -45,6 +45,14 @@ func run() int {
 		flagPause       = flag.Bool("pause", false, "本地急停：创建哨兵后退出，运行中的代理立即拒绝远程指令并打断会话")
 		flagResume      = flag.Bool("resume", false, "解除本地急停：删除哨兵后退出")
 		flagPauseFile   = flag.String("pause-file", "", "急停哨兵路径（默认 ~/.hermes-agent/paused，config 的 security.pause_file 次之）")
+		// 票 24（B 层配对）：三个本机开关 + 三个可选文件路径。与 --pause
+		// 同一模式：不需要 --server/--token，执行完退出（exit 0）。
+		flagPair       = flag.Bool("pair", false, "生成本机配对码并打印配对串（5 分钟有效；配合运行中的代理完成网页配对）")
+		flagDevices    = flag.Bool("devices", false, "列出已配对的设备")
+		flagRevokeDev  = flag.String("revoke-device", "", "按设备 ID 撤销一台已配对设备（运行中的代理立即生效，无需重启）")
+		flagIdentity   = flag.String("identity-file", "", "本机身份密钥路径（默认 ~/.hermes-agent/agent_identity.key）")
+		flagPairedFile = flag.String("paired-devices-file", "", "已配对设备清单路径（默认 ~/.hermes-agent/paired_devices.json）")
+		flagPairSess   = flag.String("pair-session-file", "", "一次性配对会话路径（默认 ~/.hermes-agent/pair_session.json）")
 	)
 	flag.Var(&folders, "folder", "白名单目录，可重复（权威配置，spec 3 决策 6）")
 	flag.Parse()
@@ -54,6 +62,19 @@ func run() int {
 	// 急停开关（票 23）：不需要 server/token，短路的独立分支。
 	if *flagPause || *flagResume {
 		return runPauseSwitch(*flagPause, *flagPauseFile, *flagConfig, logger)
+	}
+
+	// 配对开关（票 24）：不需要 server/token，短路的独立分支（exit 0）。
+	if *flagPair || *flagDevices || *flagRevokeDev != "" {
+		return runPairingSwitch(pairingSwitchInput{
+			pair:         *flagPair,
+			devices:      *flagDevices,
+			revoke:       *flagRevokeDev,
+			identityPath: *flagIdentity,
+			pairedPath:   *flagPairedFile,
+			pairSessPath: *flagPairSess,
+			configPath:   *flagConfig,
+		}, logger)
 	}
 
 	cfg, err := loadConfig(*flagConfig, Config{
@@ -110,6 +131,29 @@ func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// 票 24：本机身份（缺文件即生成）与配对状态。身份加载失败直接退出
+	// ——require_signed 默认全拦截，没有身份密钥的代理等于拒绝一切远程指令。
+	identityPath := *flagIdentity
+	if identityPath == "" {
+		identityPath = cfg.Security.IdentityFile
+	}
+	if identityPath == "" {
+		identityPath = DefaultIdentityFile()
+	}
+	identity, err := LoadOrGenerateIdentity(identityPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "无法加载本机身份密钥："+err.Error())
+		return 1
+	}
+	pairedPath := *flagPairedFile
+	if pairedPath == "" {
+		pairedPath = DefaultPairedDevicesFile()
+	}
+	pairSessPath := *flagPairSess
+	if pairSessPath == "" {
+		pairSessPath = DefaultPairSessionFile()
+	}
+
 	// 急停轮询（票 23）：哨兵出现即打断会话并进入拒绝态。
 	manager := NewSessionManager(SessionConfig{
 		Folders:     cfg.Folders,
@@ -120,6 +164,9 @@ func run() int {
 		Log:         logger,
 		Security:    cfg.Security,
 		Audit:       audit,
+		Identity:    identity,
+		Devices:     NewDeviceStore(pairedPath),
+		Pairing:     &PairSessionFile{path: pairSessPath},
 	})
 	manager.cfg.Security.PauseFile = pauseFile
 	go manager.WatchPause(ctx, time.Second)
@@ -133,11 +180,14 @@ func run() int {
 	})
 	manager.cfg.Upstream = client
 
-	// 每次认证通过：上报白名单（本地权威，服务器仅展示）+ 重报会话状态
-	// （断线期间被标 ended 的行由重连纠正）。
-	announce := agentAnnouncer{client: client, folders: cfg.Folders, version: versionLine, log: logger}
+	// 每次认证通过：上报白名单（本地权威，服务器仅展示）+ 票 24 的指纹与
+	// 门禁档位（网页据此提示配对）+ 已配对设备清单 + 重报会话状态（断线
+	// 期间被标 ended 的行由重连纠正）。
+	announce := agentAnnouncer{client: client, folders: cfg.Folders, version: versionLine, log: logger,
+		proxyFP: identity.Fingerprint(), requireSigned: cfg.Security.Resolved().RequireSigned}
 	client.cfg.OnConnected = func() {
 		announce.send()
+		announce.sendDevicesReport(manager)
 		manager.AnnounceStates()
 	}
 
@@ -216,15 +266,147 @@ type agentAnnouncer struct {
 	folders []string
 	version string
 	log     *slog.Logger
+	// 票 24：whitelist.announce 附带本机指纹与签名门禁档位（网页展示）。
+	proxyFP       string
+	requireSigned string
 }
 
 func (a agentAnnouncer) send() {
 	frame := agentserver.Frame{
-		Type:          "whitelist.announce",
+		Type:          agentserver.FrameWhitelistAnnounce,
 		Folders:       append([]string(nil), a.folders...),
 		ClaudeVersion: a.version,
+		ProxyFP:       a.proxyFP,
+		RequireSigned: a.requireSigned,
 	}
 	if err := a.client.Send(frame); err != nil {
 		a.log.Warn("failed to announce whitelist", "err", err)
+	}
+}
+
+// sendDevicesReport 推送已配对设备清单（票 24）：连接时上报一次，网页
+// 的“设备配对与安全”区只读展示（撤销只能在本机执行）。
+func (a agentAnnouncer) sendDevicesReport(m *SessionManager) {
+	if m == nil || m.cfg.Devices == nil {
+		return
+	}
+	devices, err := m.cfg.Devices.List()
+	if err != nil {
+		a.log.Warn("failed to read paired devices for report", "err", err)
+		return
+	}
+	frame := agentserver.Frame{
+		Type:    agentserver.FrameDevicesReport,
+		Devices: viewsOf(devices),
+	}
+	if err := a.client.Send(frame); err != nil {
+		a.log.Warn("failed to send devices report", "err", err)
+	}
+}
+
+// pairingSwitchInput 是配对开关（票 24）的入参：--pair / --devices /
+// --revoke-device 三选一，不需要 --server/--token。
+type pairingSwitchInput struct {
+	pair         bool
+	devices      bool
+	revoke       string
+	identityPath string
+	pairedPath   string
+	pairSessPath string
+	configPath   string
+}
+
+// runPairingSwitch 处理配对开关（票 24）：与 --pause 同一模式——本机文件
+// 操作后退出，运行中的代理经文件即时感知（配对会话被消费、设备清单被
+// 重读）。配置文件里显式给的路径按配置为准（与急停哨兵同一次序）。
+func runPairingSwitch(in pairingSwitchInput, log *slog.Logger) int {
+	identityPath := in.identityPath
+	pairedPath := in.pairedPath
+	pairSessPath := in.pairSessPath
+	if in.configPath != "" {
+		if raw, err := os.ReadFile(in.configPath); err == nil {
+			var cfg Config
+			if err := yaml.Unmarshal(bytes.TrimPrefix(raw, []byte("\xEF\xBB\xBF")), &cfg); err == nil {
+				if identityPath == "" && cfg.Security.IdentityFile != "" {
+					identityPath = cfg.Security.IdentityFile
+				}
+				if pairedPath == "" && cfg.Security.PairedDevicesFile != "" {
+					pairedPath = cfg.Security.PairedDevicesFile
+				}
+				if pairSessPath == "" && cfg.Security.PairSessionFile != "" {
+					pairSessPath = cfg.Security.PairSessionFile
+				}
+			}
+		}
+	}
+	if identityPath == "" {
+		identityPath = DefaultIdentityFile()
+	}
+	if pairedPath == "" {
+		pairedPath = DefaultPairedDevicesFile()
+	}
+	if pairSessPath == "" {
+		pairSessPath = DefaultPairSessionFile()
+	}
+	return runPairingSwitchPaths(in, pairingPaths{
+		identity: identityPath, paired: pairedPath, pairSession: pairSessPath,
+	}, log)
+}
+
+// pairingPaths 是解析后的三个本机文件路径（测试缝：路径解析与执行分离）。
+type pairingPaths struct {
+	identity    string
+	paired      string
+	pairSession string
+}
+
+// runPairingSwitchPaths 执行配对开关（路径已解析）：--pair 打印配对串、
+// --devices 列设备、--revoke-device 撤销。
+func runPairingSwitchPaths(in pairingSwitchInput, paths pairingPaths, log *slog.Logger) int {
+	identity, err := LoadOrGenerateIdentity(paths.identity)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "无法加载本机身份密钥："+err.Error())
+		return 1
+	}
+	devices := NewDeviceStore(paths.paired)
+	switch {
+	case in.pair:
+		sess, err := CreatePairSession(paths.pairSession, identity.Fingerprint())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "生成配对码失败："+err.Error())
+			return 1
+		}
+		fmt.Printf("配对串（5 分钟内有效，在网页“设置 → 设备配对与安全”里粘贴）:\n%s\n", PairingString(identity.Fingerprint(), sess.Code))
+		fmt.Printf("本机指纹: %s（请核对网页上显示的一致）\n", identity.FingerprintShort())
+		return 0
+	case in.devices:
+		list, err := devices.List()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "读取已配对设备失败："+err.Error())
+			return 1
+		}
+		if len(list) == 0 {
+			fmt.Println("还没有已配对的设备")
+			return 0
+		}
+		for _, dev := range list {
+			last := dev.LastUsedAt
+			if last == "" {
+				last = "从未使用"
+			}
+			fmt.Printf("%s\t%s\t创建于 %s\t最近使用 %s\n", dev.DeviceID, dev.Name, dev.CreatedAt, last)
+		}
+		return 0
+	default:
+		if in.revoke == "" {
+			return 2
+		}
+		if err := devices.Remove(in.revoke); err != nil {
+			fmt.Fprintln(os.Stderr, "撤销设备失败："+err.Error())
+			return 1
+		}
+		log.Info("device revoked", "device_id", in.revoke)
+		fmt.Printf("已撤销设备 %s（运行中的代理立即拒绝它，无需重启）\n", in.revoke)
+		return 0
 	}
 }
