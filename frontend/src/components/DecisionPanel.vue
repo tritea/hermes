@@ -18,8 +18,11 @@ const props = withDefaults(
     kind: RequestViewKind
     submitting?: boolean
     rejectTemplates?: string[]
+    // 票 28：显示“本对话内不再询问”（仅远程会话的权限请求；提问与计划
+    // 审批不显示）。点击 = allow + remember_tool。
+    rememberVisible?: boolean
   }>(),
-  { submitting: false, rejectTemplates: () => [] },
+  { submitting: false, rejectTemplates: () => [], rememberVisible: false },
 )
 
 const emit = defineEmits<{
@@ -59,6 +62,14 @@ function onAllowClick(): void {
   }
   disarm()
   emit('decide', { type: 'allow' })
+}
+
+// 票 28：本对话内不再询问——一次 allow（已配对时页面照常自动签名），
+// 附带 remember_tool；高风险操作仍会询问。
+function onRememberClick(): void {
+  if (props.submitting) return
+  disarm()
+  emit('decide', { type: 'allow', remember_tool: true })
 }
 
 function onDenyClick(): void {
@@ -180,6 +191,21 @@ onBeforeUnmount(disarm)
       <p v-if="armed" class="decision-panel__two-step-hint" data-testid="allow-armed-hint">
         {{ t('decision.twoStepHint') }}
       </p>
+      <!-- 票 28：次级放行动作——本对话内同工具的黄色/绿色调用不再询问。 -->
+      <div v-if="props.rememberVisible" class="decision-panel__remember">
+        <van-button
+          plain
+          round
+          size="small"
+          type="primary"
+          :disabled="props.submitting"
+          data-testid="remember-this-conversation"
+          @click="onRememberClick"
+        >
+          {{ t('sessions.chatPermRemember') }}
+        </van-button>
+        <span class="decision-panel__remember-hint">{{ t('sessions.chatPermRememberHint') }}</span>
+      </div>
     </div>
   </div>
 </template>
@@ -269,6 +295,19 @@ onBeforeUnmount(disarm)
     color: var(--danger);
     font-weight: 500;
     margin: var(--sp-2) 0 0;
+  }
+
+  &__remember {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    margin-top: var(--sp-3);
+  }
+
+  &__remember-hint {
+    font-size: var(--fs-11);
+    color: var(--ink-3);
   }
 }
 </style>

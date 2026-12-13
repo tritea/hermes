@@ -17,7 +17,28 @@ claude_path: "claude"                       # claude 可执行文件（默认 PA
 # ===== 标准安全档（以下全部是默认值；按需修改，不需要的键可以删掉） =====
 security:
   mode: standard                            # off=拒绝一切远程指令 | observe=只读 | standard=默认 | strict=红色一律禁止
-  always_ask: [Bash, Edit, Write, WebFetch] # 即使本机 allow 规则放行也强制审批（默认四件套）；按工作流增减
+  # 强制审批清单：默认只列高风险写法（递归删除 / 强制推送 / 跳过 hooks 提交 /
+  # sudo / 写 .ssh .gnupg .claude/settings.json .env）。普通命令与文件修改沿用
+  # 本机 Claude Code 已有的 allow 规则，不再每条都弹。写成整类（如 [Bash]）
+  # 则回到“每次都问”；置空则使用内置默认清单。
+  always_ask:
+    - "Bash(rm -rf *)"
+    - "Bash(rm -fr *)"
+    - "Bash(rm -r -f *)"
+    - "Bash(rm -f -r *)"
+    - "Bash(*--force*)"
+    - "Bash(*-f origin*)"
+    - "Bash(*--no-verify*)"
+    - "Bash(sudo *)"
+    - "Bash(* sudo *)"
+    - "Edit(**/.env)"
+    - "Write(**/.env)"
+    - "Edit(**/.ssh/**)"
+    - "Write(**/.ssh/**)"
+    - "Edit(**/.gnupg/**)"
+    - "Write(**/.gnupg/**)"
+    - "Edit(**/.claude/settings.json)"
+    - "Write(**/.claude/settings.json)"
   deny: []                                  # 工具名或 "Bash(命令模式)"，直接拒绝不询问；高风险命令写这里
   red: ask                                  # ask=红色走审批（默认）| deny=红色一律禁止；strict 档强制 deny
   require_signed: all                       # 签名门禁：all=全部指令+批准（默认）| write_and_approve | red_only | off

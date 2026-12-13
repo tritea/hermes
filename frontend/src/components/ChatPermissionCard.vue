@@ -31,6 +31,10 @@ export interface PermCardView {
   challengeState?: ChallengeState
   // 票 27：代理本机判定的风险分级（red 显示醒目警示条）。
   agentRisk?: string
+  // 票 28：远程助手会话的权限请求——显示“本对话内不再询问”。
+  agentSession?: boolean
+  // 票 28：本次允许带了记忆标记（已决策标签据此区分）。
+  rememberTool?: boolean
 }
 
 const props = defineProps<{ card: PermCardView; denyOnTimeout: boolean }>()
@@ -64,9 +68,23 @@ const denyFormOpen = ref(false)
 const denyMessage = ref('')
 const interrupt = ref(false)
 
+// 已决策标签：带“本对话内不再询问”的允许与普通允许区分开（票 28）。
+const decidedLabelKey = computed(() =>
+  props.card.status === 'approved' && props.card.rememberTool === true
+    ? 'sessions.chatPermDecided_approvedRemembered'
+    : `sessions.chatPermDecided_${props.card.status}`,
+)
+
 function allow(): void {
   if (allowDisabled.value) return
   emit('decide', { type: 'allow' })
+}
+
+// 票 28：本对话内不再询问——同样是一次 allow（已配对时照常自动签名），
+// 只是多带 remember_tool；高风险操作仍会询问（代理只自动放行黄/绿）。
+function remember(): void {
+  if (allowDisabled.value) return
+  emit('decide', { type: 'allow', remember_tool: true })
 }
 
 function denyPlain(): void {
@@ -101,7 +119,7 @@ function submitDenyWithMessage(): void {
         v-else
         class="chat-perm__decided"
         data-testid="chat-perm-decided"
-      >{{ t(`sessions.chatPermDecided_${props.card.status}`) }}</span>
+      >{{ t(decidedLabelKey) }}</span>
     </header>
 
     <!-- 票 27：本机判定高风险（红）的醒目警示条。 -->
@@ -141,6 +159,22 @@ function submitDenyWithMessage(): void {
       >
         {{ t('sessions.chatPermAllow') }}
       </van-button>
+      <template v-if="props.card.agentSession === true">
+        <van-button
+          size="small"
+          round
+          plain
+          type="primary"
+          :disabled="allowDisabled"
+          data-testid="chat-perm-remember"
+          @click="remember"
+        >
+          {{ t('sessions.chatPermRemember') }}
+        </van-button>
+        <span class="chat-perm__remember-hint" data-testid="chat-perm-remember-hint">
+          {{ t('sessions.chatPermRememberHint') }}
+        </span>
+      </template>
       <van-button size="small" round plain type="danger" :disabled="props.card.deciding" data-testid="chat-perm-deny" @click="denyPlain">
         {{ t('sessions.chatPermDeny') }}
       </van-button>
@@ -297,9 +331,16 @@ function submitDenyWithMessage(): void {
 
   &__actions {
     display: flex;
+    align-items: center;
     gap: var(--sp-2);
     flex-wrap: wrap;
     margin-top: var(--sp-2);
+  }
+
+  // 票 28：“高风险操作仍会询问”的说明（跟在“不再询问”按钮后）。
+  &__remember-hint {
+    font-size: var(--fs-11);
+    color: var(--ink-3);
   }
 
   &__deny-form {

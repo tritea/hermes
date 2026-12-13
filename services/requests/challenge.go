@@ -122,3 +122,17 @@ func (s *Service) takeApproval(requestID string) *model.ApprovalProof {
 	}
 	return &proof
 }
+
+// —— “本对话内不再询问”（票 28）：决策体带来，持有调用透传到代理 ——
+
+// StoreRememberTool 暂存一条“不再询问”标记（决策落库前调用——持有调用
+// 在转换后的唤醒里读取，先存后转保证可见）。
+func (s *Service) StoreRememberTool(requestID string, now time.Time) {
+	s.rememberTools.set(requestID, true, now)
+}
+
+// takeRememberTool 取走一条标记（单次有效）；缺省返回 false。
+func (s *Service) takeRememberTool(requestID string) bool {
+	value, ok := s.rememberTools.take(requestID)
+	return ok && value
+}

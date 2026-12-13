@@ -56,6 +56,18 @@ describe('DecisionPanel', () => {
     expect(wrapper.find('[data-testid="allow"]').exists()).toBe(true)
   })
 
+  it('票 28：remote 权限请求显示“本对话内不再询问”，点击提交 allow + remember_tool', async () => {
+    const hidden = mountWithApp(DecisionPanel, { props: { kind: 'permission' } })
+    expect(button(hidden, 'remember-this-conversation').exists()).toBe(false)
+
+    const wrapper = mountWithApp(DecisionPanel, { props: { kind: 'permission', rememberVisible: true } })
+    const remember = button(wrapper, 'remember-this-conversation')
+    expect(remember.exists()).toBe(true)
+    expect(remember.text()).toBe('本对话内不再询问')
+    await remember.trigger('click')
+    expect(emittedBodies(wrapper)).toEqual([{ type: 'allow', remember_tool: true }])
+  })
+
   it('同意布防后约 3 秒不操作自动复位', async () => {
     const wrapper = mountWithApp(DecisionPanel, { props: { kind: 'permission' } })
 

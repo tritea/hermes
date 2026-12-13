@@ -30,6 +30,12 @@ export interface ChatPermCard {
   // 票 27：代理本机风险分级（green/yellow/red），详情拉到后填；red 时
   // 卡片显示醒目警示条。
   agentRisk?: string
+  // 票 28：请求来自远程助手会话（来源接入码 purpose=agent）。只有这类
+  // 权限请求显示“本对话内不再询问”。
+  agentSession?: boolean
+  // 票 28：本次放行带了“本对话内不再询问”——决策痕迹据此区分“已允许”
+  // 与“本次对话内已允许”。
+  rememberTool?: boolean
 }
 
 export interface ChatPermTrace {
@@ -63,6 +69,7 @@ export function upsertPermCard(cards: ChatPermCard[], item: RequestSummary): Cha
     status: 'pending',
     deciding: false,
     contentText: '',
+    agentSession: item.token.purpose === 'agent',
   }
   const index = cards.findIndex((it) => it.id === item.id)
   if (index === -1) return [...cards, card]
@@ -78,6 +85,8 @@ export function upsertPermCard(cards: ChatPermCard[], item: RequestSummary): Cha
     challengeState: previous.challengeState,
     toolInput: previous.toolInput,
     agentRisk: previous.agentRisk,
+    agentSession: previous.agentSession ?? (item.token.purpose === 'agent'),
+    rememberTool: previous.rememberTool,
   }
   return next
 }

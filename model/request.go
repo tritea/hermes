@@ -175,6 +175,10 @@ type RequestView struct {
 	SessionShortKey string // 会话短标识（票 02：标识末 4 位，子代理行取 agent_id）
 	SessionSubAgent bool   // 是否子代理行（票 02：agent_id 非空即独立会话行）
 	TokenName       string // 上报 Token 的名称
+	// TokenPurpose 是上报 Token 的用途（票 28）：agent=远程代理会话，
+	// hooks=本机上报。网页据此只在远程会话的权限请求上显示“本对话内
+	// 不再询问”；服务器也用它校验 remember_tool 的来源。
+	TokenPurpose string
 	// AgentChallenge 是代理随 permission.request 发来的签名挑战（票 24，
 	// 方向 2，可选）：网页用本地保存的代理公钥验签，失败即禁用批准。
 	AgentChallenge *RequestAgentChallenge

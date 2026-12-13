@@ -175,6 +175,10 @@ export const requestSessionSchema = z.object({
 export const requestTokenSchema = z.object({
   id: z.string(),
   name: z.string(),
+  // purpose 是来源接入码的用途（票 28）：agent=远程助手会话，hooks=本机
+  // 上报。旧服务端/旧测试夹具不给该键时为 undefined（不显示“本对话内
+  // 不再询问”）。
+  purpose: z.string().optional(),
 })
 
 // 列表与详情共用的摘要视图；详情在其上追加 risk_flags/content/decision。

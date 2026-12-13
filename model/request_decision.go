@@ -18,6 +18,11 @@ type DecisionInput struct {
 	// 发出挑战的签名信封。服务器只验形状（ValidateApprovalProof）并原样
 	// 透传，验签在代理本机（服务器零密钥零参与）。
 	Approval *ApprovalProof `json:"approval,omitempty"`
+	// RememberTool 是“本对话内不再询问”（票 28，可选）：只在 permission
+	// 请求的 allow 决策上有效，且请求必须属于远程（agent）会话；代理验签
+	// 通过后记住该工具，本对话内同工具的黄色/绿色调用不再弹审批。不落库
+	// （与 Approval 同一内存透传方式，零迁移）。
+	RememberTool bool `json:"remember_tool,omitempty"`
 }
 
 // DecodeDecisionInput 解码决策请求体：JSON 进，结构体出；不是合法 JSON
@@ -44,6 +49,13 @@ func ValidateDecisionForKind(kind string, in DecisionInput, content []byte) []Fi
 	}
 	if !decisionKindAccepts(kind, in.Type) {
 		issues = append(issues, FieldIssue{Field: "type", Rule: "kind"})
+		return issues
+	}
+	// 票 28：remember_tool 只属于 permission 请求的 allow 决策；“请求属于
+	// 远程会话”这一半在 services/requests 里按上报 Token 用途校验（model
+	// 层看不到会话来源）。
+	if in.RememberTool && (in.Type != DecisionTypeAllow || kind != RequestKindPermission) {
+		issues = append(issues, FieldIssue{Field: "remember_tool", Rule: "permission_allow_only"})
 		return issues
 	}
 	if in.Interrupt && in.Type != DecisionTypeDeny {

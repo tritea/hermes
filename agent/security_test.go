@@ -27,14 +27,15 @@ import (
 	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
 )
 
-// TestSecurityDefaults 零值 security 段按票 23 落默认：mode=standard、
-// always_ask 四件套、red=ask、when_local_active=deny、max_messages_per_hour=60。
+// TestSecurityDefaults 零值 security 段按票 23/28 落默认：mode=standard、
+// always_ask 为高风险写法清单（不再是整类四件套）、red=ask、
+// when_local_active=deny、max_messages_per_hour=60。
 // Resolved 返回副本：原配置不被改写（不可变约定）。
 func TestSecurityDefaults(t *testing.T) {
 	original := SecurityConfig{}
 	got := original.Resolved()
 	assert.Equal(t, SecurityModeStandard, got.Mode)
-	assert.Equal(t, []string{"Bash", "Edit", "Write", "WebFetch"}, got.AlwaysAsk)
+	assert.Equal(t, DefaultAlwaysAsk, got.AlwaysAsk)
 	assert.Equal(t, SecurityRedAsk, got.Red)
 	assert.Equal(t, SecurityLocalDeny, got.WhenLocalActive)
 	assert.Equal(t, DefaultMaxMessagesPerHour, got.MaxMessagesPerHour)
@@ -275,7 +276,9 @@ func TestBuildSecuritySpawn(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &settings))
 		assert.Equal(t, true, settings["disableClaudeAiConnectors"])
 		perms, _ := settings["permissions"].(map[string]any)
-		assert.Equal(t, []any{"Bash", "Edit", "Write", "WebFetch"}, perms["ask"])
+		// 票 28：默认 ask 是高风险写法清单（不再是整类四件套）；清单本身
+		// 由 TestDefaultAlwaysAskPinsHighRiskPatterns 逐项钉住。
+		assert.Equal(t, stringSliceToAny(DefaultAlwaysAsk), perms["ask"])
 
 		// 临时文件都在同一个一次性目录里，cleanup 后不可读。
 		spawn.cleanup()
@@ -309,6 +312,44 @@ func TestBuildSecuritySpawn(t *testing.T) {
 		defer spawn.cleanup()
 		assert.NotContains(t, spawn.args, "--strict-mcp-config")
 	})
+}
+
+// TestDefaultAlwaysAskPinsHighRiskPatterns 钉住票 28 的默认高风险清单：
+// 普通命令/文件修改不再整类询问；清单只含经真 claude 2.1.91 实测能强制
+// 命中的写法（首/尾 `*` 与 `**`，见 security.go 注释与 deploy.md §5）。
+func TestDefaultAlwaysAskPinsHighRiskPatterns(t *testing.T) {
+	assert.Equal(t, []string{
+		"Bash(rm -rf *)", "Bash(rm -fr *)", "Bash(rm -r -f *)", "Bash(rm -f -r *)",
+		"Bash(*--force*)", "Bash(*-f origin*)",
+		"Bash(*--no-verify*)",
+		"Bash(sudo *)", "Bash(* sudo *)",
+		"Edit(**/.env)", "Write(**/.env)",
+		"Edit(**/.ssh/**)", "Write(**/.ssh/**)",
+		"Edit(**/.gnupg/**)", "Write(**/.gnupg/**)",
+		"Edit(**/.claude/settings.json)", "Write(**/.claude/settings.json)",
+	}, DefaultAlwaysAsk)
+
+	joined := strings.Join(DefaultAlwaysAsk, "\n")
+	for _, want := range []string{"rm -rf", "--force", "--no-verify", "sudo", ".env", ".ssh", ".gnupg", ".claude/settings.json"} {
+		assert.Contains(t, joined, want, "清单应对齐 model.RequestRiskFlags 的高风险写法")
+	}
+	// 实测：含管道的规则不会命中含管道的命令（本机 allow Bash 时直接放行，
+	// 不弹审批）——这类规则不得进入默认清单，避免给人“已强制审批”的错觉。
+	for _, rule := range DefaultAlwaysAsk {
+		assert.NotContains(t, rule, "|", "含管道的规则无法强制审批（票 28 实测）")
+	}
+	// 整类兜底仍可用：显式写 [Bash] 回到每次命令都问。
+	explicit := SecurityConfig{AlwaysAsk: []string{"Bash"}}.Resolved()
+	assert.Equal(t, []string{"Bash"}, explicit.AlwaysAsk, "用户显式整类配置不被默认清单覆盖")
+}
+
+// stringSliceToAny 把 []string 折成 JSON 解码后的 []any（settings 断言用）。
+func stringSliceToAny(in []string) []any {
+	out := make([]any, 0, len(in))
+	for _, s := range in {
+		out = append(out, s)
+	}
+	return out
 }
 
 // TestNormalizeFingerprint 指纹归一（票 23）：冒号/空格/大小写都不影响比对。

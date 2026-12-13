@@ -98,6 +98,9 @@ func (s *Service) bridgePermission(tok model.APIToken, row model.ClaudeSession, 
 	} else {
 		fillDecision(&decision, res)
 		decision.Approval = res.Approval // 票 24：批准证明透传（验签在本机）
+		// 票 28：只在 allow 决策上透传“本对话内不再询问”（校验在决策入口
+		// 已保证组合合法；deny 帧不带该字段）。
+		decision.RememberTool = res.RememberTool && decision.Decision == PermissionDecisionAllow
 	}
 	s.sendDecision(tok.ID, decision)
 }

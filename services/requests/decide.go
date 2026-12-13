@@ -38,6 +38,18 @@ func (s *Service) ApplyDecision(ctx context.Context, userID, requestID string, i
 	if issues := model.ValidateApprovalProof(in.Approval); len(issues) > 0 {
 		return nil, services.ValidationError(issues)
 	}
+	// 票 28：remember_tool 只对远程（agent）会话的 permission allow 有效。
+	// 形状（allow + permission）已由 model 校验；来源在这里按会话行背后的
+	// 上报 Token 用途判定——本机 hook 会话不能借这个字段在电脑上留下记忆。
+	if in.RememberTool {
+		view, err := s.store.GetRequestViewByID(ctx, userID, requestID)
+		if err != nil {
+			return nil, wrapDecisionError(err)
+		}
+		if view.TokenPurpose != model.APITokenPurposeAgent {
+			return nil, services.ValidationError([]model.FieldIssue{{Field: "remember_tool", Rule: "agent_only"}})
+		}
+	}
 
 	target, err := model.DecisionTargetStatus(row.Kind, in.Type, in.Interrupt)
 	if err != nil {
@@ -46,6 +58,9 @@ func (s *Service) ApplyDecision(ctx context.Context, userID, requestID string, i
 	now := s.clock.Now()
 	if in.Approval != nil {
 		s.StoreApproval(requestID, *in.Approval, now) // 票 24：先存后转
+	}
+	if in.RememberTool {
+		s.StoreRememberTool(requestID, now) // 票 28：先存后转（不落库）
 	}
 	patch := model.RequestPatch{
 		Status:       target,

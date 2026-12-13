@@ -217,6 +217,8 @@ export default {
     agentHighRisk: '本机判定：高风险操作',
     decisionTitle: '决策',
     decidedAs: '决策结果',
+    // 票 28：带“本对话内不再询问”的允许。
+    decidedRemembered: '本次对话内已允许',
     decisionMessage: '附言',
     decisionAnswers: '答案',
     responseSent: '回应已交给 Claude Code',
@@ -226,6 +228,7 @@ export default {
     notPending: '请求已经结束，不再接受决策',
     submitFailed: '提交失败',
     submitted: '决策已提交',
+    submittedRemembered: '本次对话内已允许，同工具的普通操作不再询问',
   },
   decision: {
     allow: '同意',
@@ -364,6 +367,9 @@ export default {
     chatAwaitingApproval: '等待审批',
     chatPermTitle: '权限请求',
     chatPermAllow: '批准',
+    // 票 28：次级放行动作——本对话内同工具的黄/绿调用不再询问。
+    chatPermRemember: '本对话内不再询问',
+    chatPermRememberHint: '高风险操作仍会询问',
     chatPermDeny: '拒绝',
     chatPermDenyWithMessage: '附言拒绝',
     chatPermInterrupt: '同时打断当前轮',
@@ -379,6 +385,8 @@ export default {
     chatNeedsPairing: '这台助手要求先完成设备配对；请在“设置 → 设备配对与安全”里配对后再发送',
     chatNeedsHTTPS: '发送需要 HTTPS（或 localhost）访问；请用安全连接打开本页后重试',
     chatPermDecided_approved: '已批准',
+    // 票 28：带“本对话内不再询问”的允许与普通允许分开显示。
+    chatPermDecided_approvedRemembered: '本次对话内已允许',
     chatPermDecided_denied: '已拒绝',
     chatPermDecided_timeout: '已自动拒绝（超时）',
     chatPermDecided_handled: '已处理',

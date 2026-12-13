@@ -233,10 +233,12 @@ CSV 导出：列固定为 `id, created_at, kind, tool_name, summary, status, dec
   "risk_flags": [], "decision": null,
   "session": {"id": "…", "project_name": "hermes", "cwd": "/x/hermes", "state": "waiting",
               "title": "修复登录页", "short_key": "c3d4", "sub_agent": false},
-  "token": {"id": "…", "name": "工作笔记本"},
+  "token": {"id": "…", "name": "工作笔记本", "purpose": "hooks"},
   "created_at": "…", "wait_until": "…", "seconds_left": 240
 }
 ```
+
+`token.purpose`（票 28）是来源接入码的用途：`agent`=远程助手会话，`hooks`=本机上报；网页只在 `kind=permission` 且 `purpose=agent` 的 pending 请求上显示“本对话内不再询问”。
 
 `content` 对提问类是 `{questions: [...]}`，对计划类是 `{plan: "…"}`。请求结束后 `decision` 给出类型、附言或答案，以及它是从网页还是 API 提交的。详情在代理发过挑战时带可选 `agent_challenge: {proxy_fp, risk, risk_reasons?, tool_use_id, nonce, expires_at, proxy_sig}`（票 24 方向 2）：网页用本地保存的代理公钥验签，失败即禁用批准。票 27 起视图另带 `agent_risk`（`green|yellow|red`）与 `agent_risk_reasons`（代理本机判定，只随 pending 请求的内存挑战存在）；代理原因去重并入现有 `risk_flags`（新增 `out_of_whitelist` / `disallowed_mcp`），红色在网页审批卡与请求详情显示醒目警示。
 
@@ -244,11 +246,13 @@ CSV 导出：列固定为 `id, created_at, kind, tool_name, summary, status, dec
 
 | 请求类型 | 允许的决策 |
 |---|---|
-| `permission` | `{type: "allow"}`；`{type: "deny", message?}`；`{type: "deny", interrupt: true, message?}`；`{type: "handback"}`；allow 可带可选 `approval`（票 24，形状校验后原样透传到代理） |
+| `permission` | `{type: "allow"}`；`{type: "deny", message?}`；`{type: "deny", interrupt: true, message?}`；`{type: "handback"}`；allow 可带可选 `approval`（票 24，形状校验后原样透传到代理）与可选 `remember_tool: true`（票 28，仅远程会话；见下） |
 | `question` | `{type: "answer", answers: {…}}`；`{type: "deny", message?}`；`{type: "handback"}` |
 | `plan` | `{type: "allow"}`；`{type: "deny", message?}`；`{type: "handback"}` |
 
 附言最多 2000 个字符。`answers` 的键必须是该请求里的某个问题原文，值必须是该问题里的选项标签，否则整条决策被拒。
+
+**`remember_tool`（票 28，“本对话内不再询问”）**：只允许 `type=allow` + `kind=permission` + 请求来源是远程（agent）会话；任何其他组合返回 `400 validation_failed`（`remember_tool.permission_allow_only` / `remember_tool.agent_only`）。该标记不落库（与 `approval` 同一内存透传方式，零迁移）：请求域在决策落库前暂存、持有调用收尾时取走，放进 `permission.decision.remember_tool`；代理验签（`require_signed` 要求时）通过后记住工具名。
 
 ### 7.1 代理通道（远程代理，ADR-0013，票 01）
 
@@ -266,7 +270,8 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 - `messages.append`：`claude_session_id` 是会话行 ID，必须是本 Token 属主的会话。服务端按会话分配服务端 `seq`（每会话从 1 连续自增）、文本记录级加密落库（`agent_messages`），并发布 `agent.message` 事件（payload 只带 `claude_session_id` 与 `max_seq`，消息内容走 REST 增量拉取）。会话不存在或不属该属主回错误帧 `unknown_session`；角色/内容类型超出封闭词汇回 `invalid_frame`。工具过程摘要按票 11 收紧（spec 决策 16，文本契约只增不改）：`tool_use` 上传 `调用工具 <短工具名>：<一行摘要>`——MCP 工具（`mcp__server__tool`）剥前缀只留工具名，参数按 query/prompt/url/command/path/file 优先级挑最有信息量的一个、其余不上传（非 MCP 工具维持字段平铺）；`tool_result` 只上传一行摘要（~80 字截断，能 parse 成 JSON 数组的折成“N 条结果”式描述，失败回退原文一行化；`is_error` 的“工具出错：”前缀保留）——完整 input 与完整结果不出代理。
 - `messages.delta`（代理→服务器，票 07）：`{type, seq, claude_session_id, stream_id, block_index, text}`，是 claude `stream_event`（spawn 固定 `--include-partial-messages`）里 `content_block_delta` 的 `text_delta` 折算——只转发文本增量，`thinking_delta`（内部推理）与 `input_json_delta`（工具参数增量）不上传，终稿由 `messages.append` 权威落库。`claude_session_id` 是会话行 ID（与 `messages.append` 同语义），`stream_id` 是本轮 `message_start` 事件的 `message.id`，`text` 是增量片段。代理侧按同一 `(stream_id, block_index)` 以约 200ms 窗口或事件边界合帧（轮边界 result 清空累积状态）。服务器做严格 seq 门与属主校验（行不存在/不属属主按 `unknown_session`），**不落库、不发 user_events**，校验通过后发布 `agent.delta` 总线事件透传给前端——增量是易失的实时信号，断线不补发，终稿补全。
 - `permission.request`（代理→服务器，票 03，spec 3 决策 7）：`{type, seq, session_row_id, claude_session_id, tool_use_id, tool_name, tool_input}`，是 claude 的 `can_use_tool` 控制帧转发（spawn 固定 `--permission-prompt-tool stdio`）。服务器按属主查会话行后复用现有请求审批域落一条 kind=permission 的请求行（web 收件箱、通知、`wait_seconds` 超时拒绝、决策 REST 全部照旧，零新增 UI），并阻塞等待终态。网页关闭/代理断联不影响等待（断联不提前拒绝）；超时/过期恒为拒绝且**必须回执**。
-- `permission.decision`（服务器→代理，票 03）：`{type, session_row_id, claude_session_id, tool_use_id, decision, message?, updated_input?, interrupt?}`。决策映射：web 允许（含提问答案/计划同意）→ `decision:"allow"` 且 `updated_input` 原样回填请求里的 input（代理以此写 `control_response`）；拒绝 → `decision:"deny"` 带决策附言（超时未配置附言时回“审批超时”）；拒绝并停止 → deny 另带 `interrupt:true`（代理补发 interrupt 控制帧）。代理离线时决策帧进入按 Token 的补投队列，重连登记后送达——回执不能丢，丢了 claude 会挂死在 `can_use_tool` 上。
+- `permission.decision`（服务器→代理，票 03）：`{type, session_row_id, claude_session_id, tool_use_id, decision, message?, updated_input?, interrupt?, approval?, remember_tool?}`。决策映射：web 允许（含提问答案/计划同意）→ `decision:"allow"` 且 `updated_input` 原样回填请求里的 input（代理以此写 `control_response`）；拒绝 → `decision:"deny"` 带决策附言（超时未配置附言时回“审批超时”）；拒绝并停止 → deny 另带 `interrupt:true`（代理补发 interrupt 控制帧）。代理离线时决策帧进入按 Token 的补投队列，重连登记后送达——回执不能丢，丢了 claude 会挂死在 `can_use_tool` 上。
+  - `remember_tool`（票 28，可选，只随 allow）：用户在网页点了“本对话内不再询问”。代理先跑本机策略门与（要求时）批准验签；通过后把工具名加入**本会话内存集合**并审计 `permission.remembered`，然后照常放行。之后同一会话里该工具的 `can_use_tool`：本机策略门照常先跑（deny / observe / strict / `red: deny` 命中仍直接拒绝），**本机判定为红色时仍然转发审批**；只有黄/绿由代理直接放行（不转发服务器），审计 `permission.auto_allowed`（原因 `remembered`）。集合不落盘，会话进程退出或代理重启即清空；验签失败不记忆、不放行。
 - 未知帧类型回 `{type:"error", error:"unknown_frame", received:"<type>"}`，连接保持打开。校验失败回 `error:"invalid_frame"`。`ping`/`pong` 是保活语义：服务器可下发 `ping`，代理回 `pong`，服务器静默处理。**错误帧字段（票 27，只增不改）**：`{type:"error", error:"<code>", received:"<被拒帧型>", session_row_id?:"<被拒指令的会话行 ID>", message?}`——`session_row_id` 让服务器把拒绝路由成用户可见结果。
 - 消息增量拉取（登录用户）：`GET /sessions/{id}/messages?after=<seq>&limit=`，`{id}` 是会话行 ID，属主校验，按 `seq` 升序返回解密文本，回应 `{messages:[{id, seq, role, content_type, text, created_at}], has_more}`。`after` 是客户端已有的最大 `seq`（缺省 0），`limit` 缺省 50、上限 200；非属主 404。
 - `resumable.query`（服务器→代理，票 05b）：`{type, seq, request_id, folder}`；`resumable.report`（代理→服务器）：`{type, seq, request_id, folder, resumables:[{session_id, folder, display_name, summary, created_at}]}`。代理扫描**查询目录子树**内全部子目录的本地 transcripts（票 13，spec 决策 18）：枚举子目录（深度 ≤4、目录数 ≤200 防炸，隐藏目录与符号链接不跟进）→ 各自编码名 → `~/.claude/projects/<目录编码>/` 存在才扫该目录下的 `*.jsonl`。回报只读元数据（首条 user 文本摘要约 120 字、创建时间；可选 `sessions-index.json` 的展示名；`folder` 是该 transcript 所在编码目录对应的子目录路径，供前端分组），**不上传 transcript 正文**；最多 100 条、按创建时间倒序、同一 `session_id` 去重。`request_id` 由服务器生成；迟到/未知报告只记日志丢弃（合法 seq 照常推进水位）。`interactive` 不在报告里——服务器按“是否存在 purpose=agent Token 名下的同键会话行”计算。
@@ -280,7 +285,7 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
   - `pair.request`（服务器→代理）：`{type, seq, request_id, device_name, client_pubkey, client_proof}`——服务器从 HTTP 配对端点转发，**配对码不上传**（请求体里没有该字段）。`pair.result`（代理→服务器）：`{type, seq, request_id, ok, device_id, proxy_pubkey, proxy_proof, error?}`，服务器按 `request_id` 投递给等待中的 HTTP 请求，迟到/未知回执丢弃（水位照常推进）。
   - 防中间人：`client_proof = hex(HMAC-SHA256(key=配对码, "pair-client:" + client_pubkey + ":" + proxy_fp))`（常数时间比较）；`proxy_proof = hex(HMAC-SHA256(key=配对码, "pair-proxy:" + proxy_pubkey + ":" + client_pubkey))`。代理在电脑上生成一次性配对串 `hermes-pair:v1:<proxy_fp>:<base64url-128bit-code>`（5 分钟有效，5 次失败锁定）；客户端核对 `sha256(proxy_pubkey) == proxy_fp` 且 proxy_proof 通过才保存。
   - `devices.report`（代理→服务器）：`{type, seq, devices:[{device_id, name, created_at, last_used_at}]}`——连接时与配对成功后各推一次，服务器只登记展示；撤销只能在本机（`hermes-agent --revoke-device <id>`，运行中的代理每次校验重读清单即时生效）。
-  - **方向 1（客户端→代理）**：`session.start` / `session.resume` / `message.send` 指令帧可带 `auth{device_id, ts, nonce, sig}`，签 `"hermes-cmd-v1\n" + proxy_fp + "\n" + action + "\n" + sha256(CanonicalJSON(payload)) + "\n" + ts + "\n" + nonce`（payload：start `{cwd,text}`、resume `{cwd,fork,session_id}`、send `{cwd,session_row_id,text}`）。代理校验已配对公钥、`|now-ts| ≤ 60s`、120s 滑动窗 nonce 去重与签名。`permission.decision`（仅 `allow`）可带 `approval{device_id, nonce, expires_at, sig}`，签 `"hermes-approve-v1\n" + proxy_fp + "\n" + tool_use_id + "\n" + tool_name + "\n" + sha256(CanonicalJSON(tool_input)) + "\n" + nonce + "\n" + expires_at`；代理用自己留存的 tool_name 与输入哈希验签（服务器偷换参数必败），nonce/expires_at 必须与它发出的挑战一致。`deny`、`session.interrupt`、`session.stop` 永远免签。服务器对 `auth` / `approval` **只验形状**（必填字段），绝不验签。
+  - **方向 1（客户端→代理）**：`session.start` / `session.resume` / `message.send` 指令帧可带 `auth{device_id, ts, nonce, sig}`，签 `"hermes-cmd-v1\n" + proxy_fp + "\n" + action + "\n" + sha256(CanonicalJSON(payload)) + "\n" + ts + "\n" + nonce`（payload：start `{cwd,text}`、resume `{cwd,fork,session_id}`、send `{cwd,session_row_id,text}`）。代理校验已配对公钥、`|now-ts| ≤ 60s`、120s 滑动窗 nonce 去重与签名。`permission.decision`（仅 `allow`）可带 `approval{device_id, nonce, expires_at, sig}`（票 28 的 `remember_tool` 是独立附加字段，**签名串不变**），签 `"hermes-approve-v1\n" + proxy_fp + "\n" + tool_use_id + "\n" + tool_name + "\n" + sha256(CanonicalJSON(tool_input)) + "\n" + nonce + "\n" + expires_at`；代理用自己留存的 tool_name 与输入哈希验签（服务器偷换参数必败），nonce/expires_at 必须与它发出的挑战一致。`deny`、`session.interrupt`、`session.stop` 永远免签。服务器对 `auth` / `approval` **只验形状**（必填字段），绝不验签。
   - **方向 2（代理→客户端）**：`permission.request` 增带 `nonce`、`expires_at`（约 120s）、`proxy_fp`、`proxy_sig`（`"hermes-permreq-v1\n" + tool_use_id + "\n" + session_row_id + "\n" + tool_name + "\n" + sha256(CanonicalJSON(tool_input)) + "\n" + risk + "\n" + nonce + "\n" + expires_at`）。网页用本地保存的 `proxy_pubkey` 验签；失败即标红“请求未通过电脑签名验证”并禁用批准（拒绝永远可用）。
   - 代理的错误帧新增 `pairing_required`（`require_signed=all` 且尚无已配对设备）、`invalid_signature`（指令验签/防重放/绑定失败）、`invalid_approval`（批准验签失败；代理同时回给 claude 的恒是 deny）。服务器收到后两条时记警告并尽力而为发一条安全提醒。
   - CanonicalJSON：键排序、无多余空白、不转义 HTML（`<>&`），Go 与 TS 各一份实现并有共享测试向量，改动必须两侧同步。

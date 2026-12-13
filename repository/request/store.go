@@ -284,6 +284,7 @@ func (s *Store) GetRequestViewByID(ctx context.Context, userID, requestID string
 		return nil, fmt.Errorf("failed to get request token: %w", err)
 	}
 	view.TokenName = tok.Name
+	view.TokenPurpose = tok.Purpose
 	return view, nil
 }
 

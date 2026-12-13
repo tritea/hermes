@@ -162,6 +162,9 @@ type SessionManager struct {
 	// seenNonces 是指令 nonce 的滑动去重窗口（票 24）：键是
 	// device_id + "\x00" + nonce，值是窗口到期时刻；nonceSeen 里修剪。
 	seenNonces map[string]map[string]time.Time
+	// remembered 是“本对话内不再询问”的已放行工具（票 28）：按会话行键控，
+	// 进程退出（finishSession）即清空、代理重启即丢失——绝不落盘。
+	remembered *rememberStore
 }
 
 // NewSessionManager 构造会话管理器；MaxSessions 非正数回默认 3。
@@ -185,6 +188,7 @@ func NewSessionManager(cfg SessionConfig) *SessionManager {
 		sessions:     map[string]*managedSession{},
 		cfg:          cfg,
 		projectsRoot: cfg.ProjectsRoot,
+		remembered:   newRememberStore(),
 	}
 }
 
@@ -884,6 +888,27 @@ func (m *SessionManager) relayPermission(sess *managedSession, ask permissionAsk
 		m.appendSystemNote(sess, fmt.Sprintf("本机安全策略已拒绝：%s（%s）", ask.ToolName, denyReason))
 		return
 	}
+	// 票 28：“本对话内不再询问”的已放行工具。本机策略门已在上面先跑
+	// （deny 规则 / observe 只读 / strict 或 red=deny 命中即拒绝），所以
+	// 这里只剩“可放行”的调用。红色仍然转发审批——记忆只覆盖黄/绿，高
+	// 风险每次都要人看见；黄/绿由代理直接放行，不转发服务器（零往返）。
+	if m.remembered.has(sess.rowID, ask.ToolName) && risk != RiskRed {
+		if err := sess.proc.RespondPermission(ask.RequestID, permissionReply{
+			Allow:        true,
+			UpdatedInput: ask.Input,
+		}); err != nil {
+			m.cfg.Log.Warn("failed to write remembered allow control_response", "row_id", sess.rowID, "err", err)
+		}
+		m.cfg.Audit.Record(AuditEntry{
+			Action:       "permission.auto_allowed",
+			SessionRowID: sess.rowID,
+			Tool:         ask.ToolName,
+			Risk:         risk,
+			Decision:     agentserver.PermissionDecisionAllow,
+			Reason:       "remembered",
+		})
+		return
+	}
 	// 放行：请求帧带本机判定的 risk / risk_reasons（服务器与网页只展示）。
 	// 票 24（方向 2）：用本机身份密钥对挑战签名——客户端用配对时留下的
 	// proxy_pubkey 验签，伪造审批卡/被盗代理 Token 的假卡在此暴露。
@@ -923,6 +948,18 @@ func (m *SessionManager) relayPermission(sess *managedSession, ask permissionAsk
 				m.appendSystemNote(sess, fmt.Sprintf("批准未通过本机签名验证，已拒绝：%s", ask.ToolName))
 			}
 		}
+		// 票 28：验证通过后的 allow 才写入“本对话内不再询问”的记忆（验签
+		// 失败时上面的分支已把 allow 置 false——失败绝不记忆）。
+		if allow && decision.RememberTool {
+			m.remembered.add(sess.rowID, ask.ToolName)
+			m.cfg.Audit.Record(AuditEntry{
+				Action:       "permission.remembered",
+				SessionRowID: sess.rowID,
+				ClientIP:     decision.ClientIP,
+				Tool:         ask.ToolName,
+				Risk:         risk,
+			})
+		}
 		m.cfg.Audit.Record(AuditEntry{
 			Action:       "permission.decision",
 			SessionRowID: sess.rowID,
@@ -930,6 +967,7 @@ func (m *SessionManager) relayPermission(sess *managedSession, ask permissionAsk
 			Tool:         ask.ToolName,
 			Decision:     permissionDecisionLabel(allow, decision),
 			Reason:       decisionReasonOf(decision),
+			RememberTool: decision.RememberTool,
 		})
 		err := sess.proc.RespondPermission(ask.RequestID, permissionReply{
 			Allow:        allow,
@@ -1033,6 +1071,9 @@ func (m *SessionManager) finishSession(sess *managedSession) {
 	sess.state = stateExited
 	delete(m.sessions, rowID)
 	m.mu.Unlock()
+	// 票 28：对话结束（进程退出）→“本对话内不再询问”的记忆自动失效；
+	// 同一行再次续开会重新询问。
+	m.remembered.clear(rowID)
 	if len(batch) > 0 {
 		m.sendAppend(rowID, batch)
 	}

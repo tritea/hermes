@@ -47,10 +47,39 @@ const (
 	DefaultMaxMessagesPerHour = 60
 )
 
-// DefaultAlwaysAsk 是默认强制询问清单（票 23）：即使本机 allow 规则放行，
-// 这些工具也必须走 can_use_tool 审批——经 --settings 的 ask 规则注入
-// （research §12.2：所有来源合并、deny > ask > allow 求值，ask 顶过 allow）。
-var DefaultAlwaysAsk = []string{"Bash", "Edit", "Write", "WebFetch"}
+// DefaultAlwaysAsk 是默认强制询问清单（票 28，替代票 23 的整类四件套）：
+// 只列高风险写法——普通命令与文件修改沿用用户在本机 Claude Code 里已有的
+// 允许规则，不再每条都弹审批。规则经 --settings 的 ask 注入（research
+// §12.2：所有来源合并、deny > ask > allow 求值，ask 顶过 allow）。
+//
+// 规则写法是 2026-12-13 用本机 claude 2.1.91 在临时目录实测后钉住的
+// （验证方法见 docs/plan/deploy.md §5）：
+//   - 精确串规则可强制弹 can_use_tool；
+//   - `*` 只能出现在规则首/尾（前缀、后缀、首尾同时出现的子串匹配都实测
+//     有效）；**中段 `*` 不生效**（"Bash(echo * X)" 对 "echo A X" 不弹），
+//     所以清单里没有中段通配；
+//   - 含 `|` 的规则不会命中含管道的命令（实测 `Bash(echo X | bash)` 在本机
+//     allow Bash 下直接执行、不弹审批），因此“把下载内容直接交给 shell”
+//     无法用 ask 规则强制，只能留在代理侧红色分级（收到审批时仍标红）；
+//   - 文件工具的 `**` 跨目录 glob 实测有效（Edit(**/.env) 命中任意层级
+//     绝对路径的 .env）。
+//
+// 用户仍可把 always_ask 显式写成整类（如 [Bash]）回到“每次都问”。
+var DefaultAlwaysAsk = []string{
+	// 递归删除（与 model.RequestRiskFlags 的四种写法对齐）
+	"Bash(rm -rf *)", "Bash(rm -fr *)", "Bash(rm -r -f *)", "Bash(rm -f -r *)",
+	// 强制推送（--force 任意位置；-f origin 简写）
+	"Bash(*--force*)", "Bash(*-f origin*)",
+	// 跳过 hooks 的提交
+	"Bash(*--no-verify*)",
+	// 提权：命令首段与复合命令中段都覆盖
+	"Bash(sudo *)", "Bash(* sudo *)",
+	// 敏感路径写入（Edit/Write 两类工具，任意层级）
+	"Edit(**/.env)", "Write(**/.env)",
+	"Edit(**/.ssh/**)", "Write(**/.ssh/**)",
+	"Edit(**/.gnupg/**)", "Write(**/.gnupg/**)",
+	"Edit(**/.claude/settings.json)", "Write(**/.claude/settings.json)",
+}
 
 // DefaultEnvAllow 是子进程环境的默认安全白名单（票 23，research §12.3 实测
 // 结论）：OS 基准 + Claude 运行/认证基准。其余宿主机变量（AWS_*、
@@ -72,7 +101,7 @@ var DefaultEnvAllow = []string{
 // 改，票 23）。
 type SecurityConfig struct {
 	Mode               string   `yaml:"mode"`                  // off | observe | standard | strict（默认 standard）
-	AlwaysAsk          []string `yaml:"always_ask"`            // 强制询问清单（默认四件套）
+	AlwaysAsk          []string `yaml:"always_ask"`            // 强制询问清单（默认仅高风险写法；显式整类如 [Bash] 回到每次都问）
 	Deny               []string `yaml:"deny"`                  // 工具/命令模式，直接拒绝不询问
 	Red                string   `yaml:"red"`                   // ask | deny（默认 ask；strict 强制 deny）
 	ServerFingerprint  string   `yaml:"server_fingerprint"`    // 服务器证书 SHA-256；非空则校验

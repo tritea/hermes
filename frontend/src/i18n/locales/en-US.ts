@@ -218,6 +218,8 @@ export default {
     agentHighRisk: 'The computer flagged this as a high-risk action',
     decisionTitle: 'Decision',
     decidedAs: 'Decision',
+    // Ticket 28: an allow that also stopped asking for this tool in this conversation.
+    decidedRemembered: 'Allowed for this conversation',
     decisionMessage: 'Message',
     decisionAnswers: 'Answers',
     responseSent: 'Response delivered to Claude Code',
@@ -227,6 +229,7 @@ export default {
     notPending: 'This request has ended and no longer accepts decisions',
     submitFailed: 'Submit failed',
     submitted: 'Decision submitted',
+    submittedRemembered: 'Allowed for this conversation; ordinary calls with this tool will not ask again',
   },
   decision: {
     allow: 'Allow',
@@ -358,6 +361,9 @@ export default {
     chatAwaitingApproval: 'Waiting for approval',
     chatPermTitle: 'Permission request',
     chatPermAllow: 'Allow',
+    // Ticket 28: secondary approve action — stop asking for this tool's ordinary calls in this conversation.
+    chatPermRemember: "Don't ask again in this conversation",
+    chatPermRememberHint: 'High-risk actions will still ask',
     chatPermDeny: 'Deny',
     chatPermDenyWithMessage: 'Deny with note',
     chatPermInterrupt: 'Also interrupt the current turn',
@@ -373,6 +379,8 @@ export default {
     chatNeedsPairing: 'This assistant requires device pairing first. Pair it under Settings → Device pairing & security, then send again.',
     chatNeedsHTTPS: 'Sending requires HTTPS (or localhost). Reopen this page over a secure connection and try again.',
     chatPermDecided_approved: 'Approved',
+    // Ticket 28: an allow that also stopped asking for this tool in this conversation.
+    chatPermDecided_approvedRemembered: 'Allowed for this conversation',
     chatPermDecided_denied: 'Denied',
     chatPermDecided_timeout: 'Auto-denied (timeout)',
     chatPermDecided_handled: 'Handled',

@@ -74,7 +74,8 @@ func requestEventPayloadOf(v *model.RequestView, now time.Time) map[string]any {
 			"short_key":    v.SessionShortKey,
 			"sub_agent":    v.SessionSubAgent,
 		},
-		"token":        map[string]any{"id": req.UserID, "name": v.TokenName},
+		// token 块与 REST 摘要视图同形（票 28：purpose 供网页判定远程会话）。
+		"token":        map[string]any{"id": req.UserID, "name": v.TokenName, "purpose": v.TokenPurpose},
 		"wait_until":   waitUntil,
 		"seconds_left": secondsLeftOf(req.WaitUntil, now),
 	}

@@ -244,7 +244,12 @@ func requestSummaryView(v *model.RequestView, now time.Time) gin.H {
 			"short_key":    v.SessionShortKey,
 			"sub_agent":    v.SessionSubAgent,
 		},
-		"token":        gin.H{"id": v.Request.UserID, "name": v.TokenName},
+		"token": gin.H{
+			"id": v.Request.UserID, "name": v.TokenName,
+			// 票 28：agent=远程助手会话；网页据此决定是否显示“本对话内
+			// 不再询问”（本机 hook 会话与提问/计划审批不显示）。
+			"purpose": v.TokenPurpose,
+		},
 		"wait_until":   timeStrOf(req.WaitUntil),
 		"seconds_left": secondsLeftOf(req.WaitUntil, now),
 	}

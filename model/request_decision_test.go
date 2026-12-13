@@ -28,6 +28,7 @@ func TestValidateDecisionForKind(t *testing.T) {
 	t.Run("permission合法", func(t *testing.T) {
 		for _, in := range []DecisionInput{
 			{Type: DecisionTypeAllow},
+			{Type: DecisionTypeAllow, RememberTool: true}, // 票 28：来源校验在 service 层
 			{Type: DecisionTypeDeny},
 			{Type: DecisionTypeDeny, Message: strPtr("先别动 .env")},
 			{Type: DecisionTypeDeny, Interrupt: true},
@@ -63,6 +64,10 @@ func TestValidateDecisionForKind(t *testing.T) {
 			field string
 			rule  string
 		}{
+			// 票 28：remember_tool 只属于 permission 的 allow。
+			{"记住只配allow", RequestKindPermission, DecisionInput{Type: DecisionTypeDeny, RememberTool: true}, "remember_tool", "permission_allow_only"},
+			{"提问不能记住", RequestKindQuestion, DecisionInput{Type: DecisionTypeAnswer, Answers: map[string]string{"Q1": "A"}, RememberTool: true}, "remember_tool", "permission_allow_only"},
+			{"计划不能记住", RequestKindPlan, DecisionInput{Type: DecisionTypeAllow, RememberTool: true}, "remember_tool", "permission_allow_only"},
 			{"未知type", RequestKindPermission, DecisionInput{Type: "maybe"}, "type", "oneof"},
 			{"空type", RequestKindPermission, DecisionInput{}, "type", "oneof"},
 			{"permission不收answer", RequestKindPermission, DecisionInput{Type: DecisionTypeAnswer, Answers: map[string]string{"Q1": "A"}}, "type", "kind"},
@@ -98,6 +103,11 @@ func TestDecodeDecisionInput(t *testing.T) {
 	require.NotNil(t, in.Message)
 	assert.Equal(t, "慢点", *in.Message)
 	assert.True(t, in.Interrupt)
+
+	// 票 28：remember_tool 是 allow 决策的可选附加字段。
+	allow, err := DecodeDecisionInput([]byte(`{"type":"allow","remember_tool":true}`))
+	require.NoError(t, err)
+	assert.True(t, allow.RememberTool)
 
 	_, err = DecodeDecisionInput([]byte(`{`))
 	require.Error(t, err)

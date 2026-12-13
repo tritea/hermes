@@ -153,6 +153,10 @@ type Frame struct {
 	Message      string          `json:"message,omitempty"`
 	UpdatedInput json.RawMessage `json:"updated_input,omitempty"`
 	Interrupt    bool            `json:"interrupt,omitempty"`
+	// RememberTool 是“本对话内不再询问”的决策标记（票 28，可选）：只在
+	// decision=allow 时有效；代理验签通过后把工具名记进本次会话的内存集合，
+	// 之后同工具的黄色/绿色调用由代理直接放行（红色仍转发审批）。
+	RememberTool bool `json:"remember_tool,omitempty"`
 	// 以下为票 07 的实时流式字段。StreamID 是增量流的归属键（claude
 	// message_start 事件 message.id，同一条流里的块与片段用它对齐）；
 	// BlockIndex 是 content block 的序号；Text 复用为 messages.delta 的

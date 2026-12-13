@@ -25,6 +25,8 @@ import { useRealtimeStore } from '@/stores/realtime'
 import { useRequestsStore } from '@/stores/requests'
 import { StreamEventType, questionContentSchema } from '@/api/schema'
 import type { QuestionItem } from '@/api/schema'
+import { signApproval, verifyPermissionRequest } from '@/security/signing'
+import { getPairedProxy } from '@/security/pairing'
 
 // parseQuestionsOrEmpty 把提问正文收敛成表单数据：解析失败返回空数组
 // （此时 RequestContent 已回退到原样 JSON 展示）。
@@ -44,6 +46,10 @@ const realtime = useRealtimeStore()
 const detail = ref<RequestDetail | null>(null)
 const loadFailed = ref(false)
 const submitting = ref(false)
+// 票 28：本次在详情页用“本对话内不再询问”放行——重拉详情后仍能在决策
+// 痕迹里区分“已允许”与“本次对话内已允许”（服务器不落库，记忆只在本次
+// 会话进程内有效）。
+const rememberedHere = ref(false)
 // 快捷文案模板（票 P2-04）：读取失败按空列表处理，不影响决策。
 const settingsRow = ref<UserSettings | null>(null)
 const decisionPanel = ref<{ focusDenyMessage: () => void } | null>(null)
@@ -52,6 +58,15 @@ const requestID = computed<string>(() => (typeof route.params.id === 'string' ? 
 
 const kind = computed(() => (detail.value === null ? 'permission' : viewKindOf(detail.value.kind)))
 const isPending = computed(() => detail.value?.status === 'pending')
+// 票 28：只有远程助手会话的权限请求显示“本对话内不再询问”（提问、计划
+// 审批与本机上报会话都不显示）。
+const rememberVisible = computed(
+  () =>
+    detail.value !== null &&
+    detail.value.kind === 'permission' &&
+    detail.value.token.purpose === 'agent' &&
+    isPending.value,
+)
 
 // statusKey 把状态词收敛成 i18n 键：pending→request.statusPending 等。
 function statusKey(status: string): string {
@@ -80,6 +95,8 @@ const decision = computed(() => detail.value?.decision ?? null)
 const answered = computed(() => {
   const d = decision.value
   if (d === null) return null
+  // 票 28：带“本对话内不再询问”的允许与普通允许分开显示。
+  if (rememberedHere.value && d.type === 'allow') return t('request.decidedRemembered')
   const typeKey: Record<string, string> = {
     allow: t('decision.allow'),
     deny: t('decision.deny'),
@@ -164,6 +181,7 @@ const stopWatchEvents = watch(
 
 // 路由切到另一条请求（J/K 导航）时复用同一个组件：按新 ID 重拉。
 const stopWatchRoute = watch(requestID, () => {
+  rememberedHere.value = false // 票 28：换到另一条请求时不带旧记忆标记
   load().catch(() => undefined)
 })
 
@@ -172,17 +190,48 @@ onBeforeUnmount(() => {
   stopWatchRoute()
 })
 
+// withApproval 给 allow 决策补上本机签名（票 24/28）：代理发过挑战时，
+// 已配对设备对挑战签名——普通允许与“本对话内不再询问”走同一条路；
+// 未配对/验签失败返回 null（调用方提示并中止）。
+async function withApproval(body: DecisionBody): Promise<DecisionBody | null> {
+  if (body.type !== 'allow' || detail.value === null) return body
+  const challenge = detail.value.agent_challenge
+  if (challenge == null || challenge.proxy_fp === '' || challenge.proxy_sig === '') return body
+  const record = await getPairedProxy(challenge.proxy_fp)
+  if (record === undefined) {
+    showToast(t('sessions.chatPermNeedsPairing'))
+    return null
+  }
+  const verified = await verifyPermissionRequest(
+    challenge.proxy_fp,
+    challenge,
+    detail.value.session.id,
+    detail.value.tool_name,
+    detail.value.content ?? {},
+  )
+  if (!verified) {
+    showToast(t('sessions.chatPermUnverified'))
+    return null
+  }
+  const approval = await signApproval(challenge.proxy_fp, challenge, detail.value.tool_name, detail.value.content ?? {})
+  return { ...body, approval }
+}
+
 // decide 提交决策：成功提示并重拉详情（状态已终态，面板消失）；
 // 409 提示“请求已经结束”，收件箱卡片在 store 里同步收走。
 async function decide(body: DecisionBody): Promise<void> {
   if (requestID.value === '' || submitting.value) return
   submitting.value = true
   try {
-    const outcome = await requests.decide(requestID.value, body)
+    const outgoing = await withApproval(body)
+    if (outgoing === null) return // 未配对/验签失败：toast 已提示
+    const outcome = await requests.decide(requestID.value, outgoing)
     if (outcome === 'conflict') {
       showToast(t('request.notPending'))
     } else {
-      showToast(t('request.submitted'))
+      const remembered = outgoing.type === 'allow' && outgoing.remember_tool === true
+      if (remembered) rememberedHere.value = true
+      showToast(remembered ? t('request.submittedRemembered') : t('request.submitted'))
     }
     await load()
   } catch (err) {
@@ -269,6 +318,7 @@ function goBack(): void {
                   :kind="kind"
                   :submitting="submitting"
                   :reject-templates="settingsRow?.reject_templates ?? []"
+                  :remember-visible="rememberVisible"
                   @decide="decide"
                 />
               </div>

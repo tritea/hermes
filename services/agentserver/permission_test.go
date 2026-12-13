@@ -141,6 +141,41 @@ func TestPermissionRequest_BridgesAndRepliesAllow(t *testing.T) {
 		"allow 的 updatedInput 必须是请求里的原样 input")
 }
 
+// 票 28：请求域的 remember_tool 只随 allow 决策透传给代理；deny 形态即使
+// 被错误置位也不下发（代理不该在拒绝上留下放行记忆）。
+func TestPermissionRequest_RememberToolPassedThrough(t *testing.T) {
+	h := newPermHarness(t, func(in servicesrequests.AwaitInput) (servicesrequests.AwaitResult, error) {
+		res, err := approvedResult(in)
+		res.RememberTool = true
+		return res, err
+	})
+	h.connect(t)
+	h.conn.push(permRequestFrame(1, `{"command":"echo hi"}`))
+
+	frames := h.conn.awaitFrames(t, 2)
+	last := frames[len(frames)-1]
+	assert.Equal(t, "allow", last.Decision)
+	assert.True(t, last.RememberTool, "allow 决策的“本对话内不再询问”必须透传到代理")
+
+	// deny 形态：即使结果里带了标记也不下发。
+	hd := newPermHarness(t, func(in servicesrequests.AwaitInput) (servicesrequests.AwaitResult, error) {
+		res := servicesrequests.AwaitResult{
+			Response:     model.DenyHookResponse("拒绝"),
+			Outcome:      model.HookOutcomeHeld,
+			RequestID:    "req-denied",
+			Request:      &model.Request{ID: "req-denied", Status: model.RequestStatusDenied, DecisionMessage: []byte("拒绝")},
+			RememberTool: true,
+		}
+		return res, nil
+	})
+	hd.connect(t)
+	hd.conn.push(permRequestFrame(1, `{"command":"echo hi"}`))
+	frames = hd.conn.awaitFrames(t, 2)
+	last = frames[len(frames)-1]
+	assert.Equal(t, "deny", last.Decision)
+	assert.False(t, last.RememberTool, "deny 不携带 remember_tool")
+}
+
 // 超时/空回应形态恒拒（spec 3.7：远程权限超时恒为拒绝，协议必须回执）：
 // expired 与 denied_timeout 都映射 deny；附言取决策附言，没配时回“审批超时”。
 func TestPermissionRequest_TimeoutDeniesWithReceipt(t *testing.T) {

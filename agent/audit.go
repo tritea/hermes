@@ -19,7 +19,8 @@ type AuditEntry struct {
 	TS string `json:"ts"`
 	// Action 是动作封闭词汇：session.start / session.resume / message.send /
 	// session.interrupt / session.stop / permission.request /
-	// permission.decision / policy.denied / pause.activated。
+	// permission.decision / permission.remembered / permission.auto_allowed /
+	// policy.denied / pause.activated。
 	Action string `json:"action"`
 	// SessionRowID 是会话行 ID（服务器下发的稳定键）。
 	SessionRowID string `json:"session_row_id,omitempty"`
@@ -32,6 +33,9 @@ type AuditEntry struct {
 	Decision string `json:"decision,omitempty"`
 	Reason   string `json:"reason,omitempty"`
 	Detail   string `json:"detail,omitempty"`
+	// RememberTool 标记本次决策带了“本对话内不再询问”（票 28）：权限
+	// 决策的附注里能看出这次放行是否会给本次对话留下记忆。
+	RememberTool bool `json:"remember_tool,omitempty"`
 }
 
 // auditFilePerm 是审计文件权限（0600：只属主可读写）。

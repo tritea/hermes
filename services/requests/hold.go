@@ -34,6 +34,9 @@ type AwaitResult struct {
 	// Approval 是决策附带的批准证明（票 24，可选）：网页（已配对设备）
 	// 对挑战签的名，原样透传到 permission.decision 帧——验签在本机代理。
 	Approval *model.ApprovalProof
+	// RememberTool 是“本对话内不再询问”的决策标记（票 28，可选）：原样
+	// 透传到 permission.decision 帧；代理验签通过后写入本会话的内存集合。
+	RememberTool bool
 }
 
 // holdParams 读属主设置并按 §6 范围收紧：通知延迟与等待窗口按用户设置，
@@ -206,6 +209,7 @@ func (s *Service) await(ctx context.Context, req *model.Request, params holdPara
 		result, err := s.finishHold(dbCtx, ctx.Err() == nil, row)
 		if err == nil {
 			result.Approval = s.takeApproval(req.ID) // 票 24：单次透传的批准证明
+			result.RememberTool = s.takeRememberTool(req.ID)
 		}
 		return result, err
 	}

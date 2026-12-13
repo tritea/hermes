@@ -118,6 +118,10 @@ type Service struct {
 	// permission.decision）的内存暂存；零迁移，完稿即焚（challenge.go）。
 	challenges *challengeBox[AgentChallenge]
 	approvals  *challengeBox[model.ApprovalProof]
+	// rememberTools 是“本对话内不再询问”的决策标记暂存（票 28）：与批准
+	// 证明同一内存中转方式——HTTP 决策体 → 内存 → permission.decision 帧，
+	// 零迁移、完稿即焚。
+	rememberTools *challengeBox[bool]
 }
 
 // New 按配置构造服务。
@@ -138,8 +142,9 @@ func New(cfg Config) *Service {
 		log:           cfg.Log,
 		holds: newHoldCeilings(
 			cfg.Hooks.MaxHoldsPerToken, cfg.Hooks.MaxHoldsPerUser, cfg.Hooks.MaxHoldsGlobal),
-		challenges: newChallengeBox[AgentChallenge](),
-		approvals:  newChallengeBox[model.ApprovalProof](),
+		challenges:    newChallengeBox[AgentChallenge](),
+		approvals:     newChallengeBox[model.ApprovalProof](),
+		rememberTools: newChallengeBox[bool](),
 	}
 }
 

@@ -71,6 +71,8 @@ export function useChatPermCards(deps: PermCardsDeps) {
                 toolInput: detail.content ?? undefined,
                 // 票 27：本机判定的风险分级（red 显示醒目警示条）。
                 agentRisk: detail.agent_risk,
+                // 票 28：只有远程助手会话的权限请求才显示“不再询问”。
+                agentSession: detail.token.purpose === 'agent',
               }
             : card,
       )
@@ -137,13 +139,19 @@ export function useChatPermCards(deps: PermCardsDeps) {
       }
       try {
         const approval = await signApproval(card.challenge.proxy_fp, card.challenge, card.toolName, card.toolInput ?? {})
-        outgoing = { type: 'allow', approval }
+        // 票 28：签名串不变；“不再询问”只是决策体上的附加标记。
+        outgoing = body.remember_tool === true
+          ? { type: 'allow', approval, remember_tool: true }
+          : { type: 'allow', approval }
       } catch {
         showToast(t('sessions.chatPermUnverified'))
         return
       }
     }
-    permCards.value = permCards.value.map((it) => (it.id === card.id ? { ...it, deciding: true } : it))
+    const remembers = body.type === 'allow' && body.remember_tool === true
+    permCards.value = permCards.value.map((it) =>
+      it.id === card.id ? { ...it, deciding: true, rememberTool: it.rememberTool === true || remembers } : it,
+    )
     try {
       const result = await submitDecision(card.id, outgoing)
       permCards.value = markPermDecided(permCards.value, card.id, permDecidedStatusOf(result.status) ?? 'handled')

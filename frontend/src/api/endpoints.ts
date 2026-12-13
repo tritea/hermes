@@ -319,7 +319,9 @@ export function getRequestDetail(id: string): Promise<RequestDetail> {
 
 // DecisionBody 是决策请求体（api.md 第 7 节按类型区分的决策集）。
 export type DecisionBody =
-  | { type: 'allow'; approval?: ApprovalProofBody }
+  // remember_tool 是“本对话内不再询问”（票 28）：只对远程会话的权限
+  // 请求有意义；已配对时 approval 照常附带。
+  | { type: 'allow'; approval?: ApprovalProofBody; remember_tool?: boolean }
   | { type: 'deny'; message?: string }
   | { type: 'deny'; interrupt: true; message?: string }
   | { type: 'handback' }

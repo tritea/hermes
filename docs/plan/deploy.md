@@ -42,7 +42,7 @@
 ```yaml
 security:
   mode: standard          # off=拒绝一切远程指令 | observe=只读 | standard | strict(红色一律禁止)
-  always_ask: [Bash, Edit, Write, WebFetch] # 这些工具即使本机允许规则放行也强制审批
+  always_ask: []          # 空=内置高风险写法清单；也可显式写整类（如 [Bash]）
   deny: []                # 工具名或 Bash(命令模式)，直接拒绝不询问
   red: ask                # ask=红色走审批 | deny=红色一律禁止（strict 强制 deny）
   server_fingerprint: ""  # 服务器证书 SHA-256（冒号/大小写不敏感）；非空则钉扎校验
@@ -59,6 +59,45 @@ security:
   paired_devices_file: "" # 已配对设备清单（0600）
   pair_session_file: ""   # 一次性配对会话（0600）
 ```
+
+### 默认审批范围与两种用法（票 28）
+
+`always_ask` 决定哪些工具调用**即使本机 Claude Code 的允许规则放行也必须审批**。票 28 起默认值不再是整类 `Bash/Edit/Write/WebFetch`（那样每条命令、每次改文件都要在手机上点一次），而是与 `model.RequestRiskFlags` 对齐的**高风险写法清单**：
+
+- 递归删除：`Bash(rm -rf *)`、`Bash(rm -fr *)`、`Bash(rm -r -f *)`、`Bash(rm -f -r *)`
+- 强制推送：`Bash(*--force*)`、`Bash(*-f origin*)`
+- 跳过 hooks 的提交：`Bash(*--no-verify*)`
+- 提权：`Bash(sudo *)`、`Bash(* sudo *)`
+- 敏感路径写入：`Edit/Write(**/.env)`、`Edit/Write(**/.ssh/**)`、`Edit/Write(**/.gnupg/**)`、`Edit/Write(**/.claude/settings.json)`
+
+两种配置用法：
+
+```yaml
+security:
+  # 用法一（默认）：只在命中上面的高风险写法时审批；普通命令/文件修改沿用
+  # 电脑上 Claude Code 原有的允许规则。
+  always_ask: []
+  # 用法二：显式写整类，回到“每次使用都问”（票 23 的旧行为）。
+  always_ask: [Bash, Edit, Write, WebFetch]
+```
+
+清单为空时注入内置高风险清单；显式给出时以用户清单为准（不会合并）。
+
+**规则写法实测结论（claude 2.1.91，2026-12-13，临时目录 + `--no-session-persistence`）**：
+
+- 精确串规则可以强制弹 `can_use_tool`；`*` 只在规则**首/尾**有效——前缀（`Bash(echo X*)`）、后缀（`Bash(* X)`）、首尾同时出现的子串匹配（`Bash(*--force*)`）都实测能强制审批。
+- **中段 `*` 不生效**（`Bash(echo * X)` 对 `echo A X` 不弹），所以默认清单不使用中段通配。
+- 含 `|` 的规则不会命中含管道的命令（本机 allow Bash 时 `echo X | bash` 直接执行、代理根本收不到审批请求）。因此“把下载内容直接交给 shell”**无法用 ask 规则强制**；它仍由代理侧风险分级标红，但只有在这次调用因其他原因进入审批时才可见。需要更强保证时，请不要在本机给 Bash 开整类允许规则，或在 `deny` 里显式拒绝相关命令。
+- 文件工具的 `**` 跨目录 glob 实测有效：`Edit(**/.env)` 命中任意层级的绝对路径 `.env`。
+
+### “本对话内不再询问”（票 28）
+
+审批卡（网页对话内与收件箱详情）在远程助手会话的权限请求上提供“本对话内不再询问”。点一次后：
+
+- 本机签名验证仍然先跑（`require_signed` 要求时，验签失败不记忆、不执行）；
+- 代理在**本次会话进程**内记住该工具；之后同工具的**黄色/绿色**调用直接放行（不转发服务器，审计 `permission.auto_allowed`，原因 `remembered`）；
+- **红色调用仍然转发审批**；deny 规则、observe 只读、strict 或 `red: deny` 照常先否决；
+- 对话结束（进程退出）或代理重启后记忆清空，需要重新审批。集合只在内存，不落盘。
 
 ### 通道：TLS 与证书指纹
 

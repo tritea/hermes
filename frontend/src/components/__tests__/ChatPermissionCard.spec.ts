@@ -4,7 +4,12 @@ import { describe, expect, it } from 'vitest'
 import ChatPermissionCard from '@/components/ChatPermissionCard.vue'
 import { mountWithApp } from '@/test-utils/mount'
 
-function card(challengeState?: 'verified' | 'invalid' | 'no_pairing', agentRisk?: string) {
+function card(
+  challengeState?: 'verified' | 'invalid' | 'no_pairing',
+  agentRisk?: string,
+  agentSession?: boolean,
+  rememberTool?: boolean,
+) {
   return {
     id: 'req-1',
     toolName: 'Bash',
@@ -17,6 +22,8 @@ function card(challengeState?: 'verified' | 'invalid' | 'no_pairing', agentRisk?
     contentText: 'echo hi',
     challengeState,
     agentRisk,
+    agentSession,
+    rememberTool,
   }
 }
 
@@ -67,5 +74,48 @@ describe('ChatPermissionCard 的本机风险分级（票 27）', () => {
   it('黄色/绿色：不显示警示条（维持现状）', () => {
     expect(mountCard('verified', 'yellow').find('[data-testid="chat-perm-high-risk"]').exists()).toBe(false)
     expect(mountCard('verified', 'green').find('[data-testid="chat-perm-high-risk"]').exists()).toBe(false)
+  })
+})
+
+describe('ChatPermissionCard 的“本对话内不再询问”（票 28）', () => {
+  function mountRemember(agentSession: boolean | undefined, rememberTool?: boolean) {
+    return mountWithApp(ChatPermissionCard, {
+      props: { card: card('verified', undefined, agentSession, rememberTool), denyOnTimeout: false },
+    })
+  }
+
+  it('远程助手会话：显示次级按钮与高风险说明，点击提交 allow + remember_tool', async () => {
+    const wrapper = mountRemember(true)
+    const button = wrapper.find('[data-testid="chat-perm-remember"]')
+    expect(button.exists()).toBe(true)
+    expect(button.text()).toBe('本对话内不再询问')
+    expect(wrapper.find('[data-testid="chat-perm-remember-hint"]').text()).toBe('高风险操作仍会询问')
+    await button.trigger('click')
+    expect(wrapper.emitted('decide')?.[0]).toEqual([{ type: 'allow', remember_tool: true }])
+  })
+
+  it('非远程会话（本机上报/旧服务端）：不显示该按钮', () => {
+    expect(mountRemember(false).find('[data-testid="chat-perm-remember"]').exists()).toBe(false)
+    expect(mountRemember(undefined).find('[data-testid="chat-perm-remember"]').exists()).toBe(false)
+  })
+
+  it('已决策：带记忆的允许显示“本次对话内已允许”', () => {
+    const wrapper = mountWithApp(ChatPermissionCard, {
+      props: {
+        card: { ...card('verified', undefined, true, true), status: 'approved' as const },
+        denyOnTimeout: false,
+      },
+    })
+    expect(wrapper.find('[data-testid="chat-perm-decided"]').text()).toBe('本次对话内已允许')
+  })
+
+  it('普通允许仍显示“已批准”', () => {
+    const wrapper = mountWithApp(ChatPermissionCard, {
+      props: {
+        card: { ...card('verified', undefined, true, false), status: 'approved' as const },
+        denyOnTimeout: false,
+      },
+    })
+    expect(wrapper.find('[data-testid="chat-perm-decided"]').text()).toBe('已批准')
   })
 })
