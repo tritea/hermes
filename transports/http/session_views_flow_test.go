@@ -56,10 +56,15 @@ func TestSessionsFlow_ListDetailEvents(t *testing.T) {
 	// title：没有自定义标题时是空串（票 P2-02）。
 	assert.Equal(t, "", row["title"])
 
+	// session_key（票 15）：会话视图带 claude 会话键——web 工作台的分叉
+	// 续开按它调 POST /agent/sessions/resume（服务端按会话键反查源行）。
+	assert.Equal(t, "sess-view-1", row["session_key"], "列表条目带 claude 会话键")
+
 	// 详情：排队指令数从 0 到 1。
 	sessID := row["id"].(string)
 	detail := sessionDetail(t, k, token, sessID)
 	assert.Equal(t, float64(0), detail["queued_instructions"])
+	assert.Equal(t, "sess-view-1", detail["session_key"], "详情同样带 claude 会话键")
 
 	st, env := k.PostJSON("/api/v1/sessions/"+sessID+"/instructions",
 		map[string]string{"body": "把测试补完"})

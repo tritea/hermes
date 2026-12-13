@@ -425,6 +425,10 @@ type SessionViewDoc struct {
 	// State 是校正后的状态（票 06，spec 4.4）：读视图层按 pending 计数与
 	// ended_at 重算，库里状态机不变。
 	State string `json:"state" example:"running" enums:"running,waiting,idle,ended"`
+	// SessionKey 是 claude 会话键（票 15，spec 决策 21）：web 工作台对
+	// hook 会话的分叉续开按它调 POST /agent/sessions/resume（服务端按会
+	// 话键反查源行）。给人对照的短标识取它的末 4 位。
+	SessionKey string `json:"session_key"`
 	// PendingRequests 是该会话仍处 pending 的请求行数（票 06）：不含
 	// 终态、不含他人、不含值守等待中的提醒，没有就是 0。
 	PendingRequests int64      `json:"pending_requests"`

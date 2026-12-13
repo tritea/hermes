@@ -294,9 +294,9 @@ export default {
     inboxEmpty: '这个会话暂时没有待处理的事',
     inboxRequestsEmpty: '没有待处理的请求',
     inboxNoticesEmpty: '没有提醒',
-    // 对话页签（remote-agent 票 04，spec 3.5）：仅远程会话显示；回合中
-    // 发送并入当前轮（steering）。
-    chatTab: '对话',
+    // “打开对话”（票 15，spec 决策 22）：对话页签已移除，详情页只留一个
+    // 跳工作台的入口（所有来源的会话都有对话工作台）。
+    openChat: '打开对话',
     chatEmpty: '还没有消息，发送第一条开始对话',
     chatPlaceholder: '输入消息，随时发送',
     chatSend: '发送',
@@ -379,11 +379,22 @@ export default {
     // 会话归兜底组，组头用这里的中性文案。
     groupUnknown: '未知目录',
   },
-  // 对话工作台（remote-agent 票 08）：/chat/:id 的独立对话视图 + 左侧列表。
-  // “新建远程会话”入口复用 agentPanel.newSession，不另设键。
+  // 对话工作台（remote-agent 票 08 + 票 15）：/chat/:id 的独立对话视图 +
+  // 左侧列表，对所有来源的会话开放（spec 决策 21）。“新建远程会话”入口
+  // 复用 agentPanel.newSession，不另设键。
   chatWorkspace: {
     pickHint: '在左侧选择一个会话，或新建远程会话',
-    nonRemote: '这个会话不是远程会话，没有对话',
+    // 本地来源说明行：hook 会话的消息流只呈现过程痕迹，composer 是分叉卡。
+    localNote: '本会话来自本机，未由远程代理驱动',
+  },
+  // 分叉续开卡（remote-agent 票 15，spec 决策 21 / ADR-0014）：hook 会话
+  // 在工作台 composer 位置的主行动卡。
+  chatFork: {
+    title: '分叉续开此对话',
+    desc: '这个对话由本机 claude 开启。续开会在在线代理上以 --fork-session 分叉成新的代理托管会话，接着这里聊；原会话保持不动。',
+    action: '分叉续开',
+    offline: '代理离线，等代理上线后才能分叉续开',
+    ambiguous: '有多个在线代理，无法确定分叉目标',
   },
   // 代理面板（remote-agent 票 05，spec 3.11）：在线代理、新建远程会话与
   // 可续开列表（分叉续开语义见 ADR-0014）。

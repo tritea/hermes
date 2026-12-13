@@ -63,6 +63,12 @@ type managedSession struct {
 	claudeSID string
 	state     sessionState
 	proc      *claudeProcess
+	// awaitingFirstInput 标记“spawn 后还没有任何消息写给 claude”（票 15
+	// 实测）：CLI 在首条 stdin 行之前不输出（research 第 1 节），无首条消
+	// 息的 resume/fork 的 spawning 窗口不会自然结束——第一条 message.send
+	// 就是第一轮的输入，必须直写而不是排队（队列只在 result 边界放行，
+	// 等不到 result）。带首条消息的 start/auto-resume 恒为 false。
+	awaitingFirstInput bool
 	// queue 是 spawning 窗口内排队的 message.send：首条 result 之后放行
 	// （spec 3 决策 5：队列只在“等待首条 result”的窗口内使用）。
 	queue []string
@@ -248,6 +254,9 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 		claudeSID: frame.ClaudeSessionID,
 		state:     stateSpawning,
 		proc:      proc,
+		// 无首条消息的 resume/fork（服务端 session.resume 不带 Text）：
+		// claude 在等第一行 stdin（票 15 实测回归，见 handleMessageSend）。
+		awaitingFirstInput: firstMessage == "",
 	}
 	m.mu.Lock()
 	m.sessions[frame.SessionRowID] = sess
@@ -293,6 +302,24 @@ func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
 	}
 	switch sess.state {
 	case stateSpawning:
+		// 无首条消息的 resume/fork（票 15 实测回归）：CLI 在首条 stdin 行之
+		// 前不输出（research 第 1 节），spawning 窗口不会自然结束——这条消
+		// 息就是第一轮的输入，直写（写成功即转 running，后续消息按 steering
+		// 语义处理）；排队会让它死等首个 result。带首条消息的 start/auto-
+		// resume 不受影响（awaitingFirstInput=false，照旧排队保序）。
+		if sess.awaitingFirstInput {
+			err := sess.proc.SendUserMessage(frame.Text)
+			if err == nil {
+				sess.state = stateRunning
+				sess.awaitingFirstInput = false
+			}
+			m.mu.Unlock()
+			if err != nil {
+				m.cfg.Log.Warn("failed to send first input to claude", "row_id", sess.rowID, "err", err)
+				m.sessionError(frame, "send_failed")
+			}
+			return
+		}
 		// 首条 result 之前：排队（轮边界串行化，spec 3 决策 5）。
 		sess.queue = append(sess.queue, frame.Text)
 		m.mu.Unlock()

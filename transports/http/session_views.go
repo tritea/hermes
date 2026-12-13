@@ -236,8 +236,12 @@ func (h *sessionViewHandlers) sendMessage(c *gin.Context) {
 // waiting、ended_at 非空就是 ended、存值 waiting 且无 pending 就是
 // running、其余照存值），pending_requests 只数 status=pending 的请求行，
 // 没有就是 0；校正只影响回应，不改库、不发 session.updated。source
-// （票 02）：上报 Token 用途是 agent 即远程会话（hook 为缺省）——web 按
-// 它显示“对话”页签（票 04 前端已按此契约就位）。
+// （票 02）：上报 Token 用途是 agent 即远程会话（hook 为缺省）——票 15
+// 起 web 不再按来源 gate 对话工作台，该键只用于列表标记与分叉卡显隐。
+// session_key（票 15，spec 决策 21）：claude 会话键——web 工作台对 hook
+// 会话的分叉续开要按它调 POST /agent/sessions/resume（服务端按会话键反
+// 查源行，ADR-0014）；会话行已经属主隔离，会话键本就以 short_key 末 4 位
+// / 可续开列表的形式对同一属主可见，属主可见不引入新暴露面。
 func sessionView(v *model.ClaudeSessionView) gin.H {
 	sess := &v.ClaudeSession
 	ref := model.SessionRefOf(*sess)
@@ -250,6 +254,7 @@ func sessionView(v *model.ClaudeSessionView) gin.H {
 		"state":            sess.State,
 		"token_name":       v.TokenName,
 		"source":           source,
+		"session_key":      sess.SessionKey,
 		"title":            sess.Title,
 		"project_name":     sess.ProjectName,
 		"cwd":              sess.CWD,

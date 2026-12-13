@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// 会话详情（api.md 第 8 节，票 14/05）：会话摘要、收件箱页签（本会话的
-// 待处理与提醒，票 05）、指令队列（列表、提交、撤销排队中的指令）与事
+// 会话详情（api.md 第 8 节，票 14/05/15）：会话摘要、收件箱页签（本会话
+// 的待处理与提醒，票 05）、指令队列（列表、提交、撤销排队中的指令）与事
 // 件时间线（只含元数据：事件名、处理结果、HTTP 状态、延迟与请求 ID，
-// 不含载荷内容）。
+// 不含载荷内容）。票 15 起对话只存在于工作台：页签不再有“对话”，头部
+// “打开对话”统一跳 /chat/{id}（所有来源的会话都有对话工作台）。
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -12,7 +13,6 @@ import { cancelInstruction, createInstruction, getClaudeSession, getSettings, li
 import type { Instruction, SessionDetail, SessionEvent } from '@/api/schema'
 import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
-import SessionChatPanel from '@/components/SessionChatPanel.vue'
 import SessionChip from '@/components/SessionChip.vue'
 import SessionInboxPanel from '@/components/SessionInboxPanel.vue'
 import { useNoticesStore } from '@/stores/notices'
@@ -143,11 +143,11 @@ async function refresh(): Promise<void> {
     ])
     session.value = detail
     instructions.value = queue
-    // ?tab=chat 只对远程会话生效：深链落点是对话工作台（remote-agent 票
-    // 08 的 /chat/:id，独立视图 + 左侧列表可切换）。replace 掉带参中间态，
-    // 返回键不会落回 detail?tab=chat 再弹一次；hook 会话没有对话工作台，
-    // 查询参数无效时留在收件箱。
-    if (route.query.tab === 'chat' && detail.source === 'agent') {
+    // ?tab=chat 深链落点是对话工作台（remote-agent 票 08 的 /chat/:id，
+    // 独立视图 + 左侧列表可切换）。票 15 起对所有来源的会话生效（工作台
+    // 已去 source 门）。replace 掉带参中间态，返回键不会落回 detail?tab=
+    // chat 再弹一次。
+    if (route.query.tab === 'chat') {
       void router.replace(`/chat/${sessionID.value}`)
       return
     }
@@ -161,24 +161,21 @@ async function refresh(): Promise<void> {
   }
 }
 
-// 远程会话（remote-agent 票 04，spec 3.11）：source=agent 的会话才显示
-// “对话”页签；旧服务端缺 source 解析为 hook，hook 会话不出现。
-const isRemote = computed(() => session.value?.source === 'agent')
-// steering 标注（spec 3.5）：会话 running 时发消息并入当前轮，面板旁注。
-const chatRunning = computed(() => session.value?.state === 'running')
-// chatOpened 首次进入对话页签才挂载面板（契约“打开页签拉”）：详情页
-// 打开时不为还没看过的消息流打接口；挂载后常驻，事件增量在后台继续跟进。
-const chatOpened = ref(false)
-// 初始页签（remote-agent 票 05）：新建/续开远程会话后跳转带 ?tab=chat，
-// 详情页按查询参数落在对话页签；参数缺失或会话非远程（页签不存在）时
-// 保持默认收件箱。
+// openChat 打开对话（票 15，spec 决策 22）：聊天只存在于工作台，这里保
+// 留一个明确入口——所有来源的会话都跳 /chat/{id}（hook 会话在工作台里
+// 是过程痕迹 + 分叉续开卡）。
+function openChat(): void {
+  void router.push(`/chat/${sessionID.value}`)
+}
+
+// 初始页签（票 05）：默认收件箱（票 15 起没有对话页签可落，?tab=chat 的
+// 深链在 refresh 里直接 replace 去工作台）。
 const activeTab = ref('inbox')
 
 // switchTab 每次进入时间线 tab 都重新拉取：挂起中的 Stop 在入口记录落库
 // 后才会出现，回来切 tab 时不能拿旧列表。
 async function switchTab(name: string | number): Promise<void> {
   if (name === 'timeline') await loadEvents()
-  if (name === 'chat') chatOpened.value = true
 }
 
 // eventTouchesSession 判断实时事件是否属于当前会话：提醒载荷带
@@ -269,7 +266,23 @@ function goBack(): void {
 
 <template>
   <div class="session-detail">
-    <AppHeader :title="t('sessions.detailTitle')" back @back="goBack" />
+    <!-- “打开对话”（票 15，spec 决策 22）：所有进对话的入口统一指向工作
+         台；会话详情存在时才给（404 空态没有可去的会话）。 -->
+    <AppHeader :title="t('sessions.detailTitle')" back @back="goBack">
+      <template #actions>
+        <van-button
+          v-if="session !== null"
+          size="small"
+          plain
+          round
+          type="primary"
+          data-testid="session-open-chat"
+          @click="openChat"
+        >
+          {{ t('sessions.openChat') }}
+        </van-button>
+      </template>
+    </AppHeader>
 
     <van-loading v-if="loadFailed && !sessionMissing && session === null" class="session-detail__loading" vertical />
 
@@ -303,17 +316,6 @@ function goBack(): void {
               <!-- 注意：prop 名带大写 I，绑定必须写 :sessionID（:session-id
                    会被 Vue 识别成 sessionId，接不上这个 prop）。 -->
               <SessionInboxPanel :sessionID="sessionID" />
-            </van-tab>
-
-            <!-- 对话页签（remote-agent 票 04，spec 3.11）：仅远程会话显示；
-                 首次进入才挂载面板，prop 绑定同上须写 :sessionID。 -->
-            <van-tab v-if="isRemote" :title="t('sessions.chatTab')" name="chat">
-              <SessionChatPanel
-                v-if="chatOpened"
-                :sessionID="sessionID"
-                :running="chatRunning"
-                :ended="session.state === 'ended'"
-              />
             </van-tab>
 
             <!-- 指令队列 -->

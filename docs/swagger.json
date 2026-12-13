@@ -460,6 +460,296 @@
                 }
             }
         },
+        "/api/v1/agent/dirs": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "查询某在线代理某个白名单根的直属子目录（票 12，spec 决策 17）：服务端经代理通道下发 dir.list 并等待 dir.report（等待上限与可续开查询一致，10 秒）。返回 [{name, path}]，name 是目录名，path 是完整路径（前端直接用作新建会话的 folder）。folder 必须恰好是代理上报白名单根之一（根下第一层的列举语义；子树内但不是根的目录 409）。校验与超时口径与 GET /agent/resumable 完全一致：归属 404、代理离线 409 agent_offline、等待超时 504 agent_offline。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "代理"
+                ],
+                "summary": "子目录列表",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "代理的 public_id",
+                        "name": "agent_id",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "白名单根目录",
+                        "name": "folder",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/http.AgentDirDoc"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "not_found：代理不存在或不属于当前用户",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "agent_offline：代理离线或目录不是白名单根",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "504": {
+                        "description": "agent_offline：代理未响应",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/agent/proxies": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回当前用户全部有效的代理接入（purpose=agent 的 Token）：agent_id 是 Token 的 public_id（与 WS auth_ok 一致），online 取注册表，folders 是代理当前连接上报的白名单（未上报为空数组），running_sessions 是该 Token 名下未结束（ended_at 为空）的会话数。无代理时返回空数组。该端点不依赖代理在线。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "代理"
+                ],
+                "summary": "代理面板",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/http.AgentProxyDoc"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/agent/resumable": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "查询某在线代理某个白名单目录下的本地 Claude 会话（ADR-0014，扫描范围为该目录子树，票 13）：服务端经代理通道下发 resumable.query 并等待 resumable.report（超时 10 秒）。返回 [{session_id, display_name, summary, created_at, interactive, folder}]；created_at/folder 可能为空串。interactive=true 表示终端交互会话，续开必须分叉；false 表示代理托管会话，可原地续开。folder 是该会话所在编码目录对应的本地子目录（供前端分组）。代理只上报只读元数据，不上传 transcript 正文。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "代理"
+                ],
+                "summary": "可续开列表",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "代理的 public_id",
+                        "name": "agent_id",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "白名单目录",
+                        "name": "folder",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/http.ResumableSessionDoc"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "not_found：代理不存在或不属于当前用户",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "agent_offline：代理离线或目录不在白名单内",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "504": {
+                        "description": "agent_offline：代理未响应",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/agent/sessions": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "在当前用户的在线代理上新建一条远程会话（spec 3.11）：body {agent_id, folder, text}，folder 必须在代理上报的白名单内，text 去空白后必填且不超过 9000 字符。服务端预分配 UUID 会话键（claude --session-id）并落一行会话，随后经代理通道下发 session.start。回应 {claude_session_id} 是会话行 ID（前端据此跳转 /sessions/{id}）；并非 claude 会话键。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "代理"
+                ],
+                "summary": "新建远程会话",
+                "parameters": [
+                    {
+                        "description": "代理、目录与首条消息",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.AgentCreateRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.AgentSessionCreatedDoc"
+                        }
+                    },
+                    "400": {
+                        "description": "validation_failed：text 缺失、空白或超过 9000 字符",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "not_found：代理不存在或不属于当前用户",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "agent_offline：代理离线或目录不在白名单内",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/agent/sessions/resume": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "续开一条本地 Claude 会话（ADR-0014）：body {agent_id, session_id, fork}。fork=false 时按 (当前用户, 该代理 Token, session_id) 找会话行，state 为 running 返回 409 conflict；fork=true 时源行允许是 hook 记录的终端会话（必须是当前用户的，否则 404），服务端新建代理托管的目标行并下发 --fork-session。回应 {claude_session_id} 是会话行 ID（分叉时是新行 ID），前端据此跳转。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "代理"
+                ],
+                "summary": "续开远程会话",
+                "parameters": [
+                    {
+                        "description": "代理、会话键与分叉标记",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.AgentResumeRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/http.AgentSessionCreatedDoc"
+                        }
+                    },
+                    "401": {
+                        "description": "unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "not_found：代理或会话不属于当前用户，或终端会话未被 Hermes 记录",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "conflict：会话正在运行；agent_offline：代理离线或目录不在白名单内",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/auth/change-password": {
             "post": {
                 "security": [
@@ -2416,6 +2706,74 @@
                         }
                     }
                 }
+            },
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "给属主一条远程会话（source=agent）发一条消息（spec 3.5）：校验属主与代理在线后经代理通道下发（message.send 帧），204 无正文——新消息经代理回传落库后由 agent.message 事件驱动增量拉取。回合中发送由代理并入当前轮（steering）。会话未知或不属于当前用户 404；非代理会话或代理离线 409 agent_offline。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "会话"
+                ],
+                "summary": "发送远程会话消息",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "会话行 ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "消息文本",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/http.SendMessageRequestDoc"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "400": {
+                        "description": "validation_failed：text 缺失、空白或超过 9000 字符",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "401": {
+                        "description": "unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "404": {
+                        "description": "not_found：会话不存在或不属于当前用户",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    },
+                    "409": {
+                        "description": "agent_offline：非代理会话，或代理离线/白名单未就绪",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.Envelope"
+                        }
+                    }
+                }
             }
         },
         "/api/v1/settings": {
@@ -2472,7 +2830,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "部分更新当前用户的设置，返回更新后的完整设置。逐项校验取值范围：notify_hourly_cap 10-200、grace_seconds 0-120、wait_seconds 10-540、followup_seconds 0-300、instruction_ttl_hours 1-720、deny_message 最多 500 字符、locale zh-CN 或 en-US（system-design 第 6 节）。presence_seconds 已随 ADR-0007 移除，传入即返回 400 validation_failed。非法值 400 validation_failed，details 列出字段。",
+                "description": "部分更新当前用户的设置，返回更新后的完整设置。逐项校验取值范围：notify_hourly_cap 10-200、grace_seconds 0-120、wait_seconds 10-540、followup_seconds 0-300、instruction_ttl_hours 1-720、deny_message 最多 500 字符、locale zh-CN 或 en-US、turn_notice_idle_minutes 0-1440（票 14：一轮结束提醒的在场阈值，0 = 每轮都提醒）。presence_seconds 已随 ADR-0007 移除，传入即返回 400 validation_failed。非法值 400 validation_failed，details 列出字段。",
                 "consumes": [
                     "application/json"
                 ],
@@ -3189,6 +3547,37 @@
                 }
             }
         },
+        "http.AgentCreateRequestDoc": {
+            "type": "object",
+            "properties": {
+                "agent_id": {
+                    "type": "string",
+                    "example": "a1b2c3d4e5f6"
+                },
+                "folder": {
+                    "type": "string",
+                    "example": "C:/work/demo"
+                },
+                "text": {
+                    "type": "string",
+                    "maxLength": 9000,
+                    "example": "帮我看一下构建日志"
+                }
+            }
+        },
+        "http.AgentDirDoc": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "example": "subproj"
+                },
+                "path": {
+                    "type": "string",
+                    "example": "C:/work/demo/subproj"
+                }
+            }
+        },
         "http.AgentMessageDoc": {
             "type": "object",
             "properties": {
@@ -3221,6 +3610,56 @@
                 },
                 "text": {
                     "type": "string"
+                }
+            }
+        },
+        "http.AgentProxyDoc": {
+            "type": "object",
+            "properties": {
+                "agent_id": {
+                    "type": "string",
+                    "example": "a1b2c3d4e5f6"
+                },
+                "folders": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string",
+                    "example": "远程代理"
+                },
+                "online": {
+                    "type": "boolean"
+                },
+                "running_sessions": {
+                    "type": "integer"
+                }
+            }
+        },
+        "http.AgentResumeRequestDoc": {
+            "type": "object",
+            "properties": {
+                "agent_id": {
+                    "type": "string",
+                    "example": "a1b2c3d4e5f6"
+                },
+                "fork": {
+                    "type": "boolean"
+                },
+                "session_id": {
+                    "type": "string",
+                    "example": "0f8fad5b-d9cb-469f-a165-70867728950e"
+                }
+            }
+        },
+        "http.AgentSessionCreatedDoc": {
+            "type": "object",
+            "properties": {
+                "claude_session_id": {
+                    "type": "string",
+                    "example": "3f1c2a9e-7d4b-4e2a-9f00-1a2b3c4d5e6f"
                 }
             }
         },
@@ -3592,6 +4031,10 @@
                         "type": "string"
                     }
                 },
+                "turn_notice_idle_minutes": {
+                    "type": "integer",
+                    "example": 10
+                },
                 "wait_seconds": {
                     "type": "integer",
                     "example": 300
@@ -3884,6 +4327,42 @@
                 }
             }
         },
+        "http.ResumableSessionDoc": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "display_name": {
+                    "type": "string"
+                },
+                "folder": {
+                    "type": "string",
+                    "example": "C:/work/demo/subproj"
+                },
+                "interactive": {
+                    "type": "boolean"
+                },
+                "session_id": {
+                    "type": "string",
+                    "example": "0f8fad5b-d9cb-469f-a165-70867728950e"
+                },
+                "summary": {
+                    "type": "string"
+                }
+            }
+        },
+        "http.SendMessageRequestDoc": {
+            "type": "object",
+            "properties": {
+                "text": {
+                    "type": "string",
+                    "maxLength": 9000,
+                    "minLength": 1,
+                    "example": "帮我看一下构建日志"
+                }
+            }
+        },
         "http.SessionDetailDoc": {
             "type": "object",
             "properties": {
@@ -3920,6 +4399,10 @@
                 },
                 "queued_instructions": {
                     "type": "integer"
+                },
+                "session_key": {
+                    "description": "SessionKey 是 claude 会话键（票 15，spec 决策 21）：web 工作台对\nhook 会话的分叉续开按它调 POST /agent/sessions/resume（服务端按会\n话键反查源行）。给人对照的短标识取它的末 4 位。",
+                    "type": "string"
                 },
                 "short_key": {
                     "type": "string"
@@ -4047,6 +4530,10 @@
                 "project_name": {
                     "type": "string"
                 },
+                "session_key": {
+                    "description": "SessionKey 是 claude 会话键（票 15，spec 决策 21）：web 工作台对\nhook 会话的分叉续开按它调 POST /agent/sessions/resume（服务端按会\n话键反查源行）。给人对照的短标识取它的末 4 位。",
+                    "type": "string"
+                },
                 "short_key": {
                     "type": "string"
                 },
@@ -4147,6 +4634,11 @@
                     "items": {
                         "type": "string"
                     }
+                },
+                "turn_notice_idle_minutes": {
+                    "description": "一轮结束提醒的在场阈值（票 14）：轮结束距最后一条 user 消息超过该\n分钟数才提醒；0 = 每轮都提醒。",
+                    "type": "integer",
+                    "example": 10
                 },
                 "wait_seconds": {
                     "type": "integer",

@@ -292,6 +292,50 @@ func TestSessionResume_SameIDAndForkNewID(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond, "分叉续开应上报新会话键")
 }
 
+// 票 15 实测回归（红灯记录见 session.go）：服务端的 session.resume 不带
+// Text（web 分叉续开只是“接管会话”，第一条消息由用户随后从工作台发出），
+// 而 CLI 在首条 stdin 行之前不输出（research 第 1 节）——spawning 窗口因
+// 此不会自然结束，这期间到达的第一条 message.send 若排队（队列只在
+// result 边界放行）就永远等不到 result，消息凭空消失。契约：无首条消息
+// 的 resume/fork 会话在 spawning 窗口内收到的第一条 message.send 就是第
+// 一轮的输入，直写。
+func TestSessionResume_WithoutFirstMessage_TakesFirstSendAsInput(t *testing.T) {
+	t.Setenv("FAKE_CLAUDE_DELAY_MS", "300")
+	m, up := newTestManager(t, nil)
+	folder := startOf(m)
+
+	m.HandleCommand(agentserver.Frame{
+		Type: agentserver.FrameSessionResume, SessionRowID: "row-f15",
+		ClaudeSessionID: "orig-sid-15", Cwd: folder, Fork: true, // 不带 Text
+	})
+	// 紧随其后（仍在 spawning 窗口）的第一条用户消息。
+	m.HandleCommand(agentserver.Frame{
+		Type: agentserver.FrameMessageSend, SessionRowID: "row-f15", Text: "分叉后的第一句话",
+	})
+
+	require.Eventually(t, func() bool {
+		for _, f := range up.snapshot() {
+			for _, msg := range f.Messages {
+				if msg.Role == "user" && msg.Text == "分叉后的第一句话" {
+					return true
+				}
+			}
+		}
+		return false
+	}, 10*time.Second, 20*time.Millisecond, "第一条消息应作为分叉会话的首轮输入被送达（不得排队吞掉）")
+
+	// 轮正常收尾：result 落库、会话转 idle（web 端收发闭环）。
+	require.Eventually(t, func() bool {
+		for _, f := range up.snapshot() {
+			if f.SessionRowID == "row-f15" && f.Type == agentserver.FrameSessionState &&
+				f.State == agentserver.SessionStateIdle {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond, "首轮结束后应上报 idle")
+}
+
 // session.stop：interrupt 并关 stdin → 进程退出 → 上报 exited（web 可 resume）。
 func TestSessionStop_InterruptsAndExits(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_DELAY_MS", "1200")

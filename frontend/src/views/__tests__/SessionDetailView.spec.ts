@@ -1,7 +1,8 @@
-// 会话详情用例（票 14：详情摘要、事件时间线；票 05：收件箱页签设为默认）：
-// 页签变为 收件箱（默认）/指令队列/时间线；收件箱 tab 的数据来自全局
-// requests、notices store 按会话 ID 过滤（不新拉接口），随长轮询实时更新；
-// 时间线 tab 仍只含元数据（事件名、处理结果、HTTP 状态、延迟）。
+// 会话详情用例（票 14：详情摘要、事件时间线；票 05：收件箱页签设为默认；
+// 票 15：对话页签移除，头部给“打开对话”跳工作台）：页签变为 收件箱
+// （默认）/指令队列/时间线；收件箱 tab 的数据来自全局 requests、notices
+// store 按会话 ID 过滤（不新拉接口），随长轮询实时更新；时间线 tab 仍只
+// 含元数据（事件名、处理结果、HTTP 状态、延迟）。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -24,9 +25,6 @@ vi.mock('@/api/endpoints', () => ({
   createInstruction: vi.fn(),
   cancelInstruction: vi.fn(),
   listSessionEvents: vi.fn(),
-  // 对话页签（remote-agent 票 05 的 ?tab=chat 用例）：带查询参数进入时
-  // 面板挂载即拉消息流。
-  listSessionMessages: vi.fn(),
   listRequests: vi.fn(),
   submitDecision: vi.fn(),
   listNotices: vi.fn(),
@@ -38,7 +36,6 @@ const getClaudeSession = vi.mocked(endpoints.getClaudeSession)
 const getSettings = vi.mocked(endpoints.getSettings)
 const listInstructions = vi.mocked(endpoints.listInstructions)
 const listSessionEvents = vi.mocked(endpoints.listSessionEvents)
-const listSessionMessages = vi.mocked(endpoints.listSessionMessages)
 const listRequests = vi.mocked(endpoints.listRequests)
 const listNotices = vi.mocked(endpoints.listNotices)
 const markNoticeRead = vi.mocked(endpoints.markNoticeRead)
@@ -223,7 +220,6 @@ beforeEach(() => {
   getSettings.mockReset()
   listInstructions.mockReset()
   listSessionEvents.mockReset()
-  listSessionMessages.mockReset()
   listRequests.mockReset()
   listNotices.mockReset()
   markNoticeRead.mockReset()
@@ -236,7 +232,6 @@ beforeEach(() => {
   // 票 05 后挂载会加载全局 stores、实时事件会触发时间线重拉：默认给空
   // 列表，让不关心它们的用例不被 undefined 炸掉。
   listSessionEvents.mockResolvedValue([])
-  listSessionMessages.mockResolvedValue({ messages: [], has_more: false })
   listRequests.mockResolvedValue([])
   listNotices.mockResolvedValue([])
   markNoticeRead.mockResolvedValue(undefined)
@@ -252,27 +247,24 @@ describe('SessionDetailView', () => {
     expect(wrapper.find('[data-testid="session-queued"]').text()).toContain('2')
   })
 
-  it('带 ?tab=chat 进入远程会话：重定向到对话工作台（票 08）', async () => {
+  it('带 ?tab=chat 进入：重定向到对话工作台（票 08；票 15 起对所有来源生效）', async () => {
     routeQuery.value = { tab: 'chat' }
     getClaudeSession.mockResolvedValue(detailRow({ source: 'agent' }))
     mountDetail()
     await flush(8)
 
-    // 对话入口改落对话工作台（/chat/:id，独立视图 + 左侧列表可切换），
-    // replace 掉带参中间态，返回键不会落回 detail?tab=chat 再弹一次；
-    // 详情页不再为对话流拉消息。
+    // 对话入口统一落对话工作台（/chat/:id，独立视图 + 左侧列表可切换），
+    // replace 掉带参中间态，返回键不会落回 detail?tab=chat 再弹一次。
     expect(replaceMock).toHaveBeenCalledWith('/chat/sess-1')
-    expect(listSessionMessages).not.toHaveBeenCalled()
   })
 
-  it('带 ?tab=chat 进入本地会话：不重定向，留在收件箱也不拉消息流', async () => {
+  it('带 ?tab=chat 进入 hook 会话：同样重定向到工作台（票 15）', async () => {
     routeQuery.value = { tab: 'chat' }
-    const wrapper = mountDetail()
+    getClaudeSession.mockResolvedValue(detailRow({ source: 'hook' }))
+    mountDetail()
     await flush(8)
 
-    expect(wrapper.findAll('.van-tab--active').map((tab) => tab.text())).toEqual(['收件箱'])
-    expect(replaceMock).not.toHaveBeenCalled()
-    expect(listSessionMessages).not.toHaveBeenCalled()
+    expect(replaceMock).toHaveBeenCalledWith('/chat/sess-1')
   })
 
   it('时间线 tab 只渲染元数据，不含载荷内容', async () => {
@@ -373,6 +365,34 @@ describe('SessionDetailView 收件箱页签（票 05）', () => {
     expect(wrapper.findAll('.van-tab--active').map((tab) => tab.text())).toEqual(['收件箱'])
     expect(inboxTab(wrapper).exists()).toBe(true)
     expect(inboxTab(wrapper).isVisible()).toBe(true)
+  })
+
+  it('远程会话也没有对话页签（票 15）：页签清单与来源无关', async () => {
+    getClaudeSession.mockResolvedValue(detailRow({ source: 'agent' }))
+    const wrapper = mountDetail()
+    await flush()
+
+    expect(wrapper.findAll('.van-tab').map((tab) => tab.text())).toEqual(['收件箱', '指令队列', '时间线'])
+  })
+
+  it('头部“打开对话”跳工作台（票 15）：所有会话都有入口', async () => {
+    const wrapper = mountDetail()
+    await flush()
+
+    const open = wrapper.find('[data-testid="session-open-chat"]')
+    expect(open.exists()).toBe(true)
+    expect(open.text()).toContain('打开对话')
+    await open.trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/chat/sess-1')
+  })
+
+  it('hook 会话同样有“打开对话”入口（票 15）', async () => {
+    getClaudeSession.mockResolvedValue(detailRow({ source: 'hook' }))
+    const wrapper = mountDetail()
+    await flush()
+
+    await wrapper.find('[data-testid="session-open-chat"]').trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/chat/sess-1')
   })
 
   it('挂载时经全局 stores 加载数据：pending 列表与提醒列表各拉一次', async () => {

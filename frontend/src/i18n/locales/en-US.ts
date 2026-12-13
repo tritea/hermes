@@ -295,8 +295,8 @@ export default {
     inboxEmpty: 'Nothing is waiting in this session',
     inboxRequestsEmpty: 'No pending requests',
     inboxNoticesEmpty: 'No notices',
-    // Chat tab (remote-agent ticket 04, spec 3.5): remote sessions only; messages sent mid-turn join the current turn (steering).
-    chatTab: 'Chat',
+    // "Open chat" (ticket 15, spec decision 22): the chat tab is gone; the detail page keeps a single entry to the workspace (every session has one).
+    openChat: 'Open chat',
     chatEmpty: 'No messages yet. Send the first one to start the conversation.',
     chatPlaceholder: 'Type a message to send anytime',
     chatSend: 'Send',
@@ -375,11 +375,22 @@ export default {
     // cwd and project name (old server) fall into a fallback group.
     groupUnknown: 'Unknown folder',
   },
-  // Chat workspace (remote-agent ticket 08): the standalone chat view at /chat/:id with
-  // the session list on the side. The "new remote session" entry reuses agentPanel.newSession.
+  // Chat workspace (remote-agent tickets 08 + 15): the standalone chat view at /chat/:id
+  // with the session list on the side, open to sessions of every source (spec decision 21).
+  // The "new remote session" entry reuses agentPanel.newSession.
   chatWorkspace: {
     pickHint: 'Pick a session on the left, or start a new remote session',
-    nonRemote: 'This is not a remote session, so there is no chat here',
+    // Local-source note line: a hook session's stream only replays request traces; the composer is the fork card.
+    localNote: 'This session is local — it was not driven by the remote agent',
+  },
+  // Fork card (remote-agent ticket 15, spec decision 21 / ADR-0014): the main action card
+  // in the workspace composer slot for hook sessions.
+  chatFork: {
+    title: 'Fork and continue this conversation',
+    desc: 'This conversation was started by local claude. Continuing forks it with --fork-session on an online agent into a new agent-managed session; the original stays untouched.',
+    action: 'Fork & continue',
+    offline: 'Agent is offline — fork resumes once it is back online',
+    ambiguous: 'Multiple agents are online; cannot pick a fork target',
   },
   // Agent panel (remote-agent ticket 05, spec 3.11): online agents, new remote
   // sessions and the resumable list (fork-resume semantics in ADR-0014).

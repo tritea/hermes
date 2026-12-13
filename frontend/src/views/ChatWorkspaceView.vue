@@ -1,29 +1,35 @@
 <script setup lang="ts">
-// 对话工作台（remote-agent 票 08，spec 3.5/4.4）：点开一个远程会话进入
-// 独立对话视图——桌面（≥900px）双栏，左栏会话列表随点随切（路由参数
-// /chat/:id 驱动，不整页刷新），右侧全高聊天主区（messenger 气泡 + 贴底
-// 跟随 + 流式气泡，见 SessionChatPanel）；窄屏单栏两态（列表 ↔ 对话，
-// 返回按钮回列表）。
+// 对话工作台（remote-agent 票 08 + 票 15，spec 3.5/4.4/决策 21）：点开一
+// 个会话进入独立对话视图——桌面（≥900px）双栏，左栏会话列表随点随切（路
+// 由参数 /chat/:id 驱动，不整页刷新），右侧全高聊天主区（messenger 气泡
+// + 贴底跟随 + 流式气泡，见 SessionChatPanel）；窄屏单栏两态（列表 ↔ 对
+// 话，返回按钮回列表）。
 //
 // 数据复用：列表走 listClaudeSessions（与 /sessions 同一来源），行要素
 // 复用 chatWorkspaceModel/formatRelative；会话详情只在选中时拉一次
-// getClaudeSession——对话面板需要 running/ended 与来源（非远程会话没有
-// 对话，主区给提示）。“新建远程会话”入口跳回 /sessions：完整的代理面板
-// （在线状态、白名单、可续开列表）在那里，这里只保留轻量入口。
+// getClaudeSession——面板需要 running/ended。会话界面统一（票 15）：不再
+// 按 source gate——所有会话渲染同一面板；hook 会话的消息流呈现过程痕迹
+// （面板的权限痕迹拉取按会话行 ID 工作，天然可用），composer 区域经插槽
+// 换成 ChatForkCard（分叉续开卡，ADR-0014）。目标代理从代理面板的在线代
+// 理里选（pickForkAgent）；分叉成功 replace 到分叉出的新会话行——新行即
+// 代理托管会话，对话立即可用。“新建远程会话”入口跳回 /sessions：完整的
+// 代理面板（在线状态、白名单、可续开列表）在那里，这里只保留轻量入口。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { getClaudeSession, listClaudeSessions } from '@/api/endpoints'
+import { getClaudeSession, listAgentProxies, listClaudeSessions, resumeAgentSession } from '@/api/endpoints'
 import { requestSummarySchema } from '@/api/schema'
-import type { SessionDetail, SessionSummary, StreamEvent } from '@/api/schema'
+import type { AgentProxy, SessionDetail, SessionSummary, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import AppHeader from '@/components/AppHeader.vue'
+import ChatForkCard from '@/components/ChatForkCard.vue'
 import ChatSessionList from '@/components/ChatSessionList.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import SessionChatPanel from '@/components/SessionChatPanel.vue'
-import { sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
+import { pickForkAgent, sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
+import { resumeTargetId } from '@/components/agentPanelModel'
 import { useRealtimeStore } from '@/stores/realtime'
 
 // WIDE_QUERY 桌面双栏断点：≥900px 双栏，窄屏单栏两态。CHROME_QUERY 是
@@ -93,8 +99,70 @@ function unwatchMedia(): void {
 const showSide = computed(() => isWide.value || sessionID.value === '')
 const showMain = computed(() => isWide.value || sessionID.value !== '')
 
-// chatReady 远程会话才渲染对话面板（与会话详情页的页签显隐同一把关）。
-const chatReady = computed(() => session.value !== null && session.value.source === 'agent' && !sessionMissing.value)
+// chatReady 不再按来源 gate（票 15，spec 决策 21）：所有会话渲染同一面
+// 板；hook 会话的 composer 形态由 isAgentSession 分流——代理会话走缺省
+// 输入区，hook 会话换分叉续开卡。
+const chatReady = computed(() => session.value !== null && !sessionMissing.value)
+
+// isAgentSession 代理托管会话判定：composer 形态与顶部说明行的开关。
+const isAgentSession = computed(() => session.value?.source === 'agent')
+
+// —— 分叉续开（票 15，spec 决策 21 / ADR-0014）——
+// hook 会话的“接着聊”只有分叉一条路：目标代理从代理面板挑（hook 行不
+// 带代理归属），fork=true 服务端按会话键分叉出新代理托管行。proxies 是
+// 代理面板的快照：只在选中非代理会话时拉取（代理会话用不到它）；404
+// （旧服务端没有代理通道）与失败都按 null 收——分叉卡禁用，布局不打断。
+const proxies = ref<AgentProxy[] | null>(null)
+
+async function loadProxies(): Promise<void> {
+  try {
+    proxies.value = await listAgentProxies()
+  } catch {
+    proxies.value = null
+  }
+}
+
+// forkTarget 分叉目标的纯判定：会话键缺（旧服务端没暴露 session_key）与
+// 目录无法唯一命中一样按目标不明收——不出猜测性请求，服务端的 409 留给
+// 真实在线/白名单错误。
+const forkTarget = computed(() => {
+  const detail = session.value
+  if (detail === null || isAgentSession.value) return { state: 'offline' as const, agentId: '' }
+  if (detail.session_key === undefined || detail.session_key === '') return { state: 'ambiguous' as const, agentId: '' }
+  return pickForkAgent(proxies.value ?? [], detail.cwd ?? '')
+})
+
+// forking 分叉请求在途：分叉卡转加载态并禁用，防重复提交（与发送的
+// sending 门同一风格）。
+const forking = ref(false)
+
+// forkSession 执行分叉续开：成功后 replace 到分叉出的新会话行（不留在返
+// 回链里——旧会话没有“返回”价值，新行即代理托管会话）；失败 toast 服务
+// 端消息（离线/白名单外都是它的权威语义），停在原会话可重试。
+async function forkSession(): Promise<void> {
+  const target = forkTarget.value
+  const detail = session.value
+  if (target.state !== 'ready' || target.agentId === '' || detail === null || forking.value) return
+  forking.value = true
+  try {
+    const created = await resumeAgentSession(target.agentId, detail.session_key ?? '', true)
+    await router.replace(`/chat/${resumeTargetId(created.claude_session_id, sessionID.value)}`)
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('agentPanel.resumeFailed'))
+  } finally {
+    forking.value = false
+  }
+}
+
+// 选中非代理会话时拉代理面板快照（分叉目标的数据源）；代理会话与未选中
+// 时不拉。详情静默刷新（轮次信号）到达时同样重拉——在线状态跟着收敛。
+watch(
+  () => [sessionID.value, session.value?.source, session.value?.state] as const,
+  () => {
+    if (sessionID.value === '' || session.value === null || isAgentSession.value) return
+    void loadProxies()
+  },
+)
 
 // pendingPerms 是对话面板上报的本会话 pending 权限数（remote-agent 票 09，
 // spec 决策 13）：> 0 时头部徽标显示“等待审批”——等待审批是用户必须
@@ -328,19 +396,29 @@ watch(
           </van-button>
         </EmptyState>
         <van-loading v-else-if="session === null" class="chat-workspace__loading" vertical />
-        <!-- 注意：prop 名带大写 I，绑定必须写 :sessionID（与详情页同一约定）。 -->
-        <SessionChatPanel
-          v-else-if="chatReady"
-          :key="sessionID"
-          class="chat-workspace__chat"
-          full-height
-          :sessionID="sessionID"
-          :running="session?.state === 'running'"
-          :ended="session?.state === 'ended'"
-          @pending-change="onPendingChange"
-        />
-        <!-- 非远程会话没有对话（spec 3.11：页签/工作台仅 source=agent）。 -->
-        <EmptyState v-else compact :text="t('chatWorkspace.nonRemote')" data-testid="chat-non-remote" />
+        <template v-else-if="chatReady">
+          <!-- 顶部说明行（票 15）：hook 会话给一行来源说明，代理会话不给
+               （说明行只服务“这个会话为什么不能直接输入”的疑问）。 -->
+          <p v-if="!isAgentSession" class="chat-workspace__local-note" data-testid="chat-local-note">
+            {{ t('chatWorkspace.localNote') }}
+          </p>
+          <!-- 注意：prop 名带大写 I，绑定必须写 :sessionID（与详情页同一约定）。
+               hook 会话把 composer 换成分叉续开卡（票 15）：布局与消息流同一
+               面板，只有输入端形态不同。 -->
+          <SessionChatPanel
+            :key="sessionID"
+            class="chat-workspace__chat"
+            full-height
+            :sessionID="sessionID"
+            :running="session?.state === 'running'"
+            :ended="session?.state === 'ended'"
+            @pending-change="onPendingChange"
+          >
+            <template v-if="!isAgentSession" #composer>
+              <ChatForkCard :state="forkTarget.state" :busy="forking" @fork="forkSession" />
+            </template>
+          </SessionChatPanel>
+        </template>
       </div>
     </section>
   </div>
@@ -443,6 +521,19 @@ watch(
   &__loading {
     flex: 1;
     padding: var(--sp-6);
+  }
+
+  // 顶部说明行（票 15）：hook 会话的来源说明——一行淡字，不与消息流抢
+  // 空间（面板仍是 flex:1 的主体）。
+  &__local-note {
+    flex-shrink: 0;
+    margin: 0 0 var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--radius-md, 8px);
+    background: var(--surface-2);
+    font-size: var(--fs-12);
+    color: var(--ink-3);
+    text-align: center;
   }
 
   &__chat {

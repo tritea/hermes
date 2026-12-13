@@ -1,12 +1,14 @@
-// 会话详情“对话”页签用例（remote-agent 票 04，spec 3.5/5）：消息流按 seq
+// 会话对话面板用例（remote-agent 票 04 起，spec 3.5/5）：消息流按 seq
 // 升序渲染（user 右对齐气泡 / assistant 左对齐 / system 居中灰字）、text
 // 正文走 markdown 消毒渲染、未知内容类型渲染占位卡、steering 标注、发送
-// 清空输入框、agent.message 事件按 seq 增量拉、非远程会话不出现页签、空
-// 态。端点全部 mock（POST /messages 与 WS 下发是票 02 的服务端范围，客户
-// 端函数照契约就位），schema 断言用真实解析钉住容错语义。
+// 清空输入框、agent.message 事件按 seq 增量拉、空态。端点全部 mock（POST
+// /messages 与 WS 下发是票 02 的服务端范围，客户端函数照契约就位），
+// schema 断言用真实解析钉住容错语义。
 // 票 10：发送即回显（发送中→已送达/发送失败可重发）与“正在生成”指示。
 // 票 09：对话内权限审批卡（挂载 pending、事件驱动、就地决策、已决策态）
 // 与已决策痕迹（场景 A）。红灯记录见各节注释。
+// 票 15：详情页“对话”页签移除（spec 决策 22）——面板成为工作台独占，
+// 视图层断言只剩“详情页不挂面板、不拉消息流”。
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -133,7 +135,7 @@ function stubScrollMetrics(
   return el
 }
 
-// mountDetail 挂会话详情视图（对话页签的显隐与页签序在视图层钉住）。
+// mountDetail 挂会话详情视图（票 15：详情页不承载对话的断言在视图层钉住）。
 function mountDetail(): VueWrapper {
   return mountWithApp(SessionDetailView, { global: { stubs: { RouterLink: RouterLinkStub } } }) as VueWrapper
 }
@@ -152,10 +154,6 @@ function detailRow(overrides: Partial<SessionDetail> = {}): SessionDetail {
     ended_at: null,
     ...overrides,
   }
-}
-
-function chatTab(wrapper: VueWrapper): DOMWrapper<Element> {
-  return wrapper.find('[data-testid="session-chat-tab"]')
 }
 
 beforeEach(() => {
@@ -415,45 +413,29 @@ describe('SessionChatPanel 消息流（票 04）', () => {
   })
 })
 
-describe('SessionDetailView 的对话页签（票 04）', () => {
-  it('远程会话页签序：收件箱/对话/指令队列/时间线，打开页签才拉消息', async () => {
+// —— 票 15 迁移（spec 决策 22）：详情页不再承载对话——页签移除、面板
+// 不在详情页挂载（原票 04 的“对话页签”用例随页签一起退役：面板行为由
+// 上面的面板级用例覆盖，ended/输入禁用断言在那里仍然成立）。详情页的对
+// 话入口只剩“打开对话”跳工作台（跳转断言在 SessionDetailView.spec）。 ——
+describe('SessionDetailView 不再承载对话（票 15，spec 决策 22）', () => {
+  it('远程会话：页签只有 收件箱/指令队列/时间线，详情页不拉消息流也不挂面板', async () => {
     getClaudeSession.mockResolvedValue(detailRow({ source: 'agent' }))
     const wrapper = mountDetail()
     await flush()
 
-    expect(wrapper.findAll('.van-tab').map((tab) => tab.text())).toEqual(['收件箱', '对话', '指令队列', '时间线'])
-    // 契约“打开页签拉”：停在收件箱时不为对话流打接口。
+    expect(wrapper.findAll('.van-tab').map((tab) => tab.text())).toEqual(['收件箱', '指令队列', '时间线'])
     expect(listSessionMessages).not.toHaveBeenCalled()
-
-    listSessionMessages.mockResolvedValue(pageOf([messageRow(1)]))
-    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
-    await flush()
-
-    expect(listSessionMessages).toHaveBeenCalledWith('sess-1', 0, 100)
-    expect(chatTab(wrapper).exists()).toBe(true)
-    expect(chatTab(wrapper).findAll('[data-testid="chat-message"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(false)
   })
 
-  it('非远程会话（hook 来源）隐藏对话页签', async () => {
+  it('hook 会话同样不挂对话面板（工作台是唯一对话界面）', async () => {
     getClaudeSession.mockResolvedValue(detailRow({ source: 'hook' }))
     const wrapper = mountDetail()
     await flush()
 
     expect(wrapper.findAll('.van-tab').map((tab) => tab.text())).toEqual(['收件箱', '指令队列', '时间线'])
     expect(listSessionMessages).not.toHaveBeenCalled()
-  })
-
-  it('会话已结束：视图把 ended 传给对话面板并禁用输入', async () => {
-    getClaudeSession.mockResolvedValue(detailRow({ source: 'agent', state: 'ended' }))
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountDetail()
-    await flush()
-
-    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
-    await flush()
-
-    expect(chatTab(wrapper).find('[data-testid="chat-ended"]').text()).toBe('会话已结束')
-    expect(chatTab(wrapper).find('[data-testid="chat-send"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(false)
   })
 })
 

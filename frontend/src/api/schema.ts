@@ -346,11 +346,15 @@ export const sessionSummarySchema = z.object({
   // 缺键时解析结果仍是 0（不是 undefined），解析不失败；外层 optional 只
   // 放宽静态类型，存量手写 fixture 才能省略这个键。
   pending_requests: z.number().default(0).optional(),
-  // 会话来源（remote-agent 票 04）：agent = 远程代理托管的会话，会话详情
-  // 据此显示“对话”页签，列表用它做“远程”标记。default 在内层 + optional
-  // 在外层（与 pending_requests 同一模式）：旧服务端缺键解析成 'hook'，
-  // 存量手写 fixture 才能省略这个键。
+  // 会话来源（remote-agent 票 04）：agent = 远程代理托管的会话，列表用它
+  // 做“远程”标记（票 15 起对话工作台不再按来源 gate，来源只决定 composer
+  // 形态）。default 在内层 + optional 在外层（与 pending_requests 同一模
+  // 式）：旧服务端缺键解析成 'hook'，存量手写 fixture 才能省略这个键。
   source: z.enum(['hook', 'agent']).default('hook').optional(),
+  // claude 会话键（票 15，spec 决策 21）：工作台对 hook 会话的分叉续开按
+  // 它调 POST /agent/sessions/resume（服务端按会话键反查源行，ADR-0014）。
+  // 旧服务端缺键按空串收——分叉卡在缺键时禁用，不出坏请求。
+  session_key: z.string().default('').optional(),
 })
 
 // 会话详情：列表条目加排队指令数与首见/结束时间点（api.md 第 8 节）。

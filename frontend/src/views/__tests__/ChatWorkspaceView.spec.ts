@@ -1,8 +1,9 @@
-// 对话工作台用例（remote-agent 票 08，spec 3.5/4.4）：桌面（≥900px）双栏
-// ——左栏会话列表（展示名、短标识、状态、相对时间、远程 chip、当前项高
-// 亮）随点随切、右侧对话主区（SessionChatPanel 全高形态）；窄屏单栏两态
-// （列表 ↔ 对话，返回回列表）；列表顶部“新建远程会话”入口跳回会话页签；
-// 非远程会话给提示不渲染对话面板；切换会话面板重挂、流式气泡不串场。
+// 对话工作台用例（remote-agent 票 08 + 票 15，spec 3.5/4.4/决策 21）：桌面
+// （≥900px）双栏——左栏会话列表（展示名、短标识、状态、相对时间、远程
+// chip、当前项高亮）随点随切、右侧对话主区（SessionChatPanel 全高形态）；
+// 窄屏单栏两态（列表 ↔ 对话，返回回列表）；列表顶部“新建远程会话”入口
+// 跳回会话页签；hook 会话与代理会话同一布局（过程痕迹 + 分叉续开卡），
+// 点分叉调既有 fork 续开并跳新会话行；切换会话面板重挂、流式气泡不串场。
 // 端点全部 mock；宽窄断点用可换的 matchMedia 替身驱动。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
@@ -13,7 +14,7 @@ import { mountWithApp } from '@/test-utils/mount'
 import { dispatchEvent } from '@/realtime/wiring'
 import { ApiError } from '@/api/client'
 import { StreamEventType } from '@/api/schema'
-import type { SessionDetail, SessionSummary, StreamEvent } from '@/api/schema'
+import type { AgentProxy, SessionDetail, SessionSummary, StreamEvent } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
 
 vi.mock('@/api/endpoints', () => ({
@@ -25,6 +26,8 @@ vi.mock('@/api/endpoints', () => ({
   listRequestsHistory: vi.fn(),
   getRequestDetail: vi.fn(),
   submitDecision: vi.fn(),
+  listAgentProxies: vi.fn(),
+  resumeAgentSession: vi.fn(),
 }))
 
 // vant 只替身 showToast（jsdom 里 toast 异步挂载，节点断言不稳）：组件
@@ -44,15 +47,18 @@ const getSettings = vi.mocked(endpoints.getSettings)
 const listRequestsHistory = vi.mocked(endpoints.listRequestsHistory)
 const getRequestDetail = vi.mocked(endpoints.getRequestDetail)
 const submitDecision = vi.mocked(endpoints.submitDecision)
+const listAgentProxies = vi.mocked(endpoints.listAgentProxies)
+const resumeAgentSession = vi.mocked(endpoints.resumeAgentSession)
 
-const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
+const { pushMock, replaceMock } = vi.hoisted(() => ({ pushMock: vi.fn(), replaceMock: vi.fn() }))
 
 // routeParams 用 Vue ref 做可换壳：视图在 computed 里读 route.params.id
 //（依赖收集），用例换成新值即模拟“导航完成”，组件随之响应。
 const routeParams = ref<Record<string, unknown>>({ id: 'sess-a' })
 
-// vue-router：工作台按路由参数取会话 ID，切换与返回都走 push。params 走
-// getter：每次读取都落到 ref 当前值，视图 computed 的依赖收集才成立。
+// vue-router：工作台按路由参数取会话 ID，切换与返回都走 push，分叉成功
+// 后跳新会话行走 replace（票 15：分叉出的会话行不该留在返回链里）。params
+// 走 getter：每次读取都落到 ref 当前值，视图 computed 的依赖收集才成立。
 vi.mock('vue-router', () => ({
   useRoute: () => ({
     get params() {
@@ -60,7 +66,7 @@ vi.mock('vue-router', () => ({
     },
     query: {},
   }),
-  useRouter: () => ({ push: pushMock, replace: vi.fn() }),
+  useRouter: () => ({ push: pushMock, replace: replaceMock }),
 }))
 
 async function flush(times = 4): Promise<void> {
@@ -108,12 +114,20 @@ function detailRow(overrides: Partial<SessionDetail> = {}): SessionDetail {
     display_name: 'hermes',
     short_key: 'c3d4',
     sub_agent: false,
-    // 缺省远程会话：工作台的对话面板只对 source=agent 渲染。
+    // 缺省远程会话：对话面板按会话详情渲染，来源只影响 composer 形态
+    // （票 15 起 hook 会话同布局，composer 换分叉卡）。
     source: 'agent',
+    session_key: 'claude-key-a',
     queued_instructions: 0,
     created_at: '2026-01-01T00:00:00Z',
     ...overrides,
   }
+}
+
+// proxyRow 造一行代理面板数据（票 15 的分叉目标候选，与 agentPanelModel
+// 的 fixture 同形）。
+function proxyRow(overrides: Partial<AgentProxy> = {}): AgentProxy {
+  return { agent_id: 'agent-1', name: '工作机', online: true, folders: ['C:/work'], running_sessions: 0, ...overrides }
 }
 
 // deltaEvent 造一条 agent.delta 流式片段（票 08 契约：载荷只有会话 ID、
@@ -163,7 +177,10 @@ beforeEach(() => {
   listRequestsHistory.mockReset()
   getRequestDetail.mockReset()
   submitDecision.mockReset()
+  listAgentProxies.mockReset()
+  resumeAgentSession.mockReset()
   pushMock.mockReset()
+  replaceMock.mockReset()
   showToastMock.mockReset()
   listClaudeSessions.mockResolvedValue([sessionRow()])
   getClaudeSession.mockImplementation(async (id: string) => detailRow({ id }))
@@ -173,6 +190,10 @@ beforeEach(() => {
   listRequestsHistory.mockResolvedValue({ items: [], total: 0 })
   getRequestDetail.mockRejectedValue(new Error('no detail in this test'))
   submitDecision.mockResolvedValue({ status: 'approved', response_status: 'sent' })
+  // 票 15：分叉卡只对非代理会话拉代理面板（默认一个在线代理，hook 用例
+  // 按需覆盖）。
+  listAgentProxies.mockResolvedValue([proxyRow()])
+  resumeAgentSession.mockResolvedValue({ claude_session_id: 'sess-forked' })
 })
 
 afterEach(() => {
@@ -298,17 +319,6 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     // ui 评审修复 5②：桌面有全局侧栏（/chat 唯一需要返回箭头的是无
     // chrome 的窄屏列表态），列表头不放返回箭头。
     expect(wrapper.find('[data-testid="chat-side-back"]').exists()).toBe(false)
-  })
-
-  it('非远程会话：主区提示不渲染对话面板，也不拉消息流', async () => {
-    stubWide(true)
-    getClaudeSession.mockResolvedValue(detailRow({ source: 'hook' }))
-    const wrapper = mountWorkspace()
-    await flush()
-
-    expect(wrapper.find('[data-testid="chat-non-remote"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(false)
-    expect(listSessionMessages).not.toHaveBeenCalled()
   })
 
   it('列表顶部“新建远程会话”入口跳回会话页签（完整代理面板所在）', async () => {
@@ -567,5 +577,159 @@ describe('等待审批徽标与 request 事件收敛（票 09）', () => {
 
     expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('进行中')
     expect(getClaudeSession.mock.calls.length).toBe(detailCalls)
+  })
+})
+
+// —— remote-agent 票 15 / spec 决策 21：会话界面统一 ——
+//
+// 红灯记录（BDD）：实现前工作台 gate source=agent（hook 会话只有
+// “非远程会话没有对话”提示）。本节用例先红：hook 会话应与代理会话同
+// 布局——过程痕迹（已决策权限请求）插回消息流，composer 位置换成分叉
+// 续开卡，点分叉调既有 fork 续开并跳到分叉出的新会话行。
+
+// hookDetail 造一个 hook 来源的会话详情：session_key 是分叉续开的源会话
+// 键（服务端按它反查源行，票 15 前端契约新增）。
+function hookDetail(overrides: Partial<SessionDetail> = {}): SessionDetail {
+  return detailRow({ source: 'hook', session_key: 'hook-claude-key', cwd: 'C:/work', state: 'idle', ...overrides })
+}
+
+describe('会话界面统一：hook 会话同布局 + 分叉续开（票 15）', () => {
+  it('hook 会话与代理会话同一布局：全高对话面板渲染，顶部给本地来源说明行', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail())
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-non-remote"]').exists()).toBe(false)
+    const panel = wrapper.find('[data-testid="session-chat-tab"]')
+    expect(panel.exists()).toBe(true)
+    expect(panel.classes()).toContain('session-chat--full')
+    // composer 位置换成分叉卡：没有输入框和发送按钮。
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-fork-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-fork-title"]').text()).toBe('分叉续开此对话')
+    // 顶部说明行只对非代理会话出现。
+    expect(wrapper.find('[data-testid="chat-local-note"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-local-note"]').text()).toContain('本机')
+  })
+
+  it('代理会话不出现说明行与分叉卡，composer 照旧', async () => {
+    stubWide(true)
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-local-note"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-fork-card"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(true)
+  })
+
+  it('hook 会话挂载即拉过程痕迹（GET /requests?status=done&kind=permission，上限同票 09）', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail())
+    listRequestsHistory.mockResolvedValue({
+      items: [
+        {
+          id: 'req-done-1',
+          kind: 'permission',
+          status: 'approved',
+          tool_name: 'Bash',
+          summary: 'command=npm test',
+          created_at: '2026-01-02T00:10:00Z',
+          session: { id: 'sess-a', project_name: 'hermes', cwd: 'C:/work', state: 'idle', title: '', short_key: 'c3d4', sub_agent: false },
+          token: { id: 'tok-1', name: 'hooks' },
+          wait_until: null,
+          seconds_left: 0,
+        },
+      ],
+      total: 1,
+    })
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(listRequestsHistory).toHaveBeenCalledWith({ status: 'done', session_id: 'sess-a', kind: 'permission', limit: 5, page: 1 })
+    // 痕迹以 system 行插回消息流。
+    expect(wrapper.find('[data-testid="chat-request-trace"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-request-trace"]').text()).toContain('Bash')
+  })
+
+  it('点分叉：按唯一在线代理调 fork 续开（源会话键），成功后 replace 到新会话行', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail())
+    const wrapper = mountWorkspace()
+    await flush()
+
+    await wrapper.find('[data-testid="chat-fork-action"]').trigger('click')
+    await flush()
+
+    expect(resumeAgentSession).toHaveBeenCalledTimes(1)
+    expect(resumeAgentSession).toHaveBeenCalledWith('agent-1', 'hook-claude-key', true)
+    expect(replaceMock).toHaveBeenCalledWith('/chat/sess-forked')
+    expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  it('分叉失败：toast 服务端消息，停在原会话', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail())
+    resumeAgentSession.mockRejectedValue(new ApiError(409, 'agent_offline', '代理离线'))
+    const wrapper = mountWorkspace()
+    await flush()
+
+    await wrapper.find('[data-testid="chat-fork-action"]').trigger('click')
+    await flush()
+
+    expect(showToastMock).toHaveBeenCalledWith('代理离线')
+    expect(replaceMock).not.toHaveBeenCalled()
+    // 在途结束：按钮恢复可点。
+    expect(wrapper.find('[data-testid="chat-fork-action"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('无在线代理：分叉卡禁用并给“代理离线”文案，不拉取也不调用 fork', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail())
+    listAgentProxies.mockResolvedValue([proxyRow({ online: false })])
+    const wrapper = mountWorkspace()
+    await flush()
+
+    const button = wrapper.find('[data-testid="chat-fork-action"]')
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="chat-fork-hint"]').text()).toContain('代理离线')
+
+    await button.trigger('click')
+    await flush()
+    expect(resumeAgentSession).not.toHaveBeenCalled()
+  })
+
+  it('多个在线代理：会话目录子树命中者入选；都不命中给目标不明禁用态', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail())
+    listAgentProxies.mockResolvedValue([proxyRow({ agent_id: 'agent-a', folders: ['C:/work'] }), proxyRow({ agent_id: 'agent-b', folders: ['D:/blog'] })])
+    const wrapper = mountWorkspace()
+    await flush()
+
+    await wrapper.find('[data-testid="chat-fork-action"]').trigger('click')
+    await flush()
+    expect(resumeAgentSession).toHaveBeenCalledWith('agent-a', 'hook-claude-key', true)
+
+    // 目录谁的子树都不是：无法确定目标，按钮禁用。
+    getClaudeSession.mockResolvedValue(hookDetail({ id: 'sess-b', cwd: 'E:/misc' }))
+    listAgentProxies.mockResolvedValue([proxyRow({ agent_id: 'agent-a', folders: ['C:/work'] }), proxyRow({ agent_id: 'agent-b', folders: ['D:/blog'] })])
+    routeParams.value = { id: 'sess-b' }
+    listClaudeSessions.mockResolvedValue([sessionRow({ id: 'sess-b' })])
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-fork-action"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="chat-fork-hint"]').exists()).toBe(true)
+  })
+
+  it('代理面板拉取失败（旧服务端 404）：分叉卡禁用但不打断布局', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail())
+    listAgentProxies.mockResolvedValue(null)
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-fork-action"]').attributes('disabled')).toBeDefined()
   })
 })

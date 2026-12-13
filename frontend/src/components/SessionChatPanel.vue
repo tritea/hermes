@@ -22,6 +22,11 @@
 // 正文（工具输入代码块）另拉一次详情。决策提交既有 REST，成功本地转已
 // 决策态，request.updated 到达后再对账。pending 数量经 pendingChange 上
 // 报父层：会话头部“等待审批”徽标优先于 running（spec 决策 13）。
+//
+// composer 槽（remote-agent 票 15，spec 决策 21）：面板对会话来源无感知
+// ——痕迹拉取/消息拉取按会话行 ID 工作，hook 会话同样成立；唯一的来源
+// 差异是输入端（消息端点只认代理会话），以具名插槽把 composer 区域交给
+// 调用方替换（分叉续开卡），缺省内容不变。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
@@ -607,43 +612,48 @@ function nextEchoID(): string {
 
     <!-- 输入框随时可发：会话 running 时给“正在生成…”指示（不等第一个
          delta，票 10）与 steering（并入当前轮）标注；会话已结束则禁用并
-         提示。 -->
+         提示。composer 槽（票 15，spec 决策 21）：非代理会话没有可写的
+         输入端（消息端点只认 source=agent），工作台用同名插槽把这一区域
+         换成分叉续开卡——布局与消息流完全一致，只有 composer 形态不同；
+         缺省槽内容保持代理会话的现状。 -->
     <div class="session-chat__composer">
-      <span v-if="ended" class="session-chat__ended" data-testid="chat-ended">
-        {{ t('sessions.chatEnded') }}
-      </span>
-      <template v-else-if="running">
-        <span class="session-chat__generating" data-testid="chat-generating">
-          <span class="session-chat__generating-dots" aria-hidden="true">●</span>
-          {{ t('sessions.chatGenerating') }}
+      <slot name="composer">
+        <span v-if="ended" class="session-chat__ended" data-testid="chat-ended">
+          {{ t('sessions.chatEnded') }}
         </span>
-        <span class="session-chat__steering" data-testid="chat-steering">
-          {{ t('sessions.chatSteering') }}
-        </span>
-      </template>
-      <div class="session-chat__compose-row">
-        <van-field
-          v-model="draft"
-          class="session-chat__input"
-          type="textarea"
-          rows="1"
-          autosize
-          :disabled="ended"
-          :placeholder="t('sessions.chatPlaceholder')"
-          data-testid="chat-input"
-        />
-        <van-button
-          round
-          type="primary"
-          size="small"
-          :loading="sending"
-          :disabled="sending || ended"
-          data-testid="chat-send"
-          @click="send"
-        >
-          {{ t('sessions.chatSend') }}
-        </van-button>
-      </div>
+        <template v-else-if="running">
+          <span class="session-chat__generating" data-testid="chat-generating">
+            <span class="session-chat__generating-dots" aria-hidden="true">●</span>
+            {{ t('sessions.chatGenerating') }}
+          </span>
+          <span class="session-chat__steering" data-testid="chat-steering">
+            {{ t('sessions.chatSteering') }}
+          </span>
+        </template>
+        <div class="session-chat__compose-row">
+          <van-field
+            v-model="draft"
+            class="session-chat__input"
+            type="textarea"
+            rows="1"
+            autosize
+            :disabled="ended"
+            :placeholder="t('sessions.chatPlaceholder')"
+            data-testid="chat-input"
+          />
+          <van-button
+            round
+            type="primary"
+            size="small"
+            :loading="sending"
+            :disabled="sending || ended"
+            data-testid="chat-send"
+            @click="send"
+          >
+            {{ t('sessions.chatSend') }}
+          </van-button>
+        </div>
+      </slot>
     </div>
   </div>
 </template>

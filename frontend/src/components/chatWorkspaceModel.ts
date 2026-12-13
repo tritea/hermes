@@ -1,7 +1,8 @@
-// 对话工作台的纯逻辑（remote-agent 票 08）：会话行的展示名、状态徽标
-// 文案键与远程来源判定。组件只渲染这里的结果，不掺判定分支；输入数组与
-// 对象全程不被改动（不可变约定，单测钉住）。
-import type { SessionSummary } from '@/api/schema'
+// 对话工作台的纯逻辑（remote-agent 票 08 + 票 15）：会话行的展示名、状态
+// 徽标文案键、远程来源判定、按文件夹分组（票 13），以及分叉续开的目标代
+// 理选取（票 15）。组件只渲染这里的结果，不掺判定分支；输入数组与对象全
+// 程不被改动（不可变约定，单测钉住）。
+import type { AgentProxy, SessionSummary } from '@/api/schema'
 import { formatRelative } from '@/utils/format'
 
 // sessionDisplayName 会话行展示名（与组头/提醒行同一优先级，spec 4.1）：
@@ -120,4 +121,54 @@ export function groupSessions(sessions: SessionSummary[]): SessionGroup[] {
   const newestOf = (group: (typeof groups)[number]): number =>
     group.rows.length > 0 ? activityValue(group.rows[0]!) : 0
   return groups.sort((a, b) => newestOf(b) - newestOf(a) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+}
+
+// —— 分叉续开的目标代理选取（票 15，spec 决策 21 / ADR-0014）——
+// hook 会话行不带代理归属（上报 Token purpose=hooks），目标代理只能从代
+// 理面板的在线代理里挑。这里只做纯判定：组件拿代理列表与会话目录调
+// pickForkAgent，按结果渲染分叉卡的可点与否。
+
+// pathInSubtree 目录子树判定（与代理侧 SameDir 的子树语义一致，spec 决
+// 策 17）：分隔符归一后前缀按目录段匹配（'C:/worker' 不在 'C:/work' 内），
+// Windows 路径大小写不敏感。任一端为空串返回 false（旧数据不做猜测）。
+export function pathInSubtree(child: string, root: string): boolean {
+  const normalize = (value: string): string =>
+    value.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
+  const leaf = normalize(child)
+  const base = normalize(root)
+  if (leaf === '' || base === '') return false
+  return leaf === base || leaf.startsWith(`${base}/`)
+}
+
+// ForkTargetState 是分叉卡的可点判定：ready=有唯一目标代理可发；offline=
+// 没有在线代理；ambiguous=在线代理不止一个且会话目录无法唯一命中白名单
+// 子树（服务端会按白名单拒绝目录不符的续开，选错机器只会白报一次错，
+// 不如如实禁用）。agentId 只在 ready 时非空。
+export type ForkTargetState = 'ready' | 'offline' | 'ambiguous'
+
+export interface ForkTarget {
+  state: ForkTargetState
+  agentId: string
+}
+
+// pickForkAgent 从代理面板数据里选分叉目标：无在线代理返回 offline；唯一
+// 在线代理直接可用（目录是否在白名单交给服务端校验，它有权威清单与明确
+// 的 409 语义）；多个在线代理时按会话目录的子树命中收窄，唯一命中入选，
+// 命中不了或命中多个都返回 ambiguous。输入数组不被改动。
+export function pickForkAgent(proxies: readonly AgentProxy[], cwd: string): ForkTarget {
+  const online = proxies.filter((proxy) => proxy.online === true)
+  if (online.length === 0) return { state: 'offline', agentId: '' }
+  const matched =
+    cwd === ''
+      ? []
+      : online.filter((proxy) => (proxy.folders ?? []).some((folder) => pathInSubtree(cwd, folder)))
+  if (matched.length === 1) {
+    const only = matched[0]!
+    return { state: 'ready', agentId: only.agent_id }
+  }
+  if (matched.length === 0 && online.length === 1) {
+    const only = online[0]!
+    return { state: 'ready', agentId: only.agent_id }
+  }
+  return { state: 'ambiguous', agentId: '' }
 }

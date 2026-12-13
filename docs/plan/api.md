@@ -265,7 +265,9 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 
 会话条目（列表与详情同形）带短标识三元组（票 02，spec 4.1）：`display_name` 是展示名——标题优先（用户在 Claude Code 里 `/rename` 过才有），没有标题回退项目名；`short_key` 是会话标识的末 4 位（主会话取 `session_key`、子代理行取 `agent_id`，转小写，不足 4 位取全长）；`sub_agent` 标记子代理行（子代理是独立的会话行）。短标识只给人对照，分组与跳转一律用会话行 ID。
 
-条目与详情另带 `source`（票 02）：`agent`（远程代理会话，web 据此显示"对话"页签）或 `hook`（本机上报，缺省）。条目与详情另带 `pending_requests`（票 06，spec 4.4）：该会话、该属主仍处 `pending` 的请求行数——不含终态、不含他人、不含值守等待中的提醒（那是“可以继续”，不是“必须处理”），没有就是 0。`state` 是读视图层校正后的值：有 pending 请求就是 `waiting`；`ended_at` 非空就是 `ended`；存的是 `waiting` 但已无 pending 就是 `running`；其余照存值。校正只影响回应，不改库里的状态机，也不发 `session.updated`。`state` 查询参数仍按存值过滤。
+条目与详情另带 `session_key`（票 15，spec 决策 21）：claude 会话键。web 工作台对所有来源的会话开放（`/chat/{行ID}`，票 15 起不再按来源 gate）：代理会话直接收发；hook 会话的消息流呈现过程痕迹（`GET /requests?session_id={行ID}&kind=permission&status=done`），composer 位置是“分叉续开”卡——按 `session_key` 调 `POST /agent/sessions/resume`（fork=true，ADR-0014：终端会话原地续开有并发写风险，一律分叉成代理托管的新会话），成功后跳 `/chat/{新行ID}`。
+
+条目与详情另带 `source`（票 02）：`agent`（远程代理会话）或 `hook`（本机上报，缺省）。票 15 起它只用于列表的“远程”标记与工作台 composer 形态（代理会话=输入框，hook 会话=分叉续开卡），不再 gate 对话入口；详情页没有对话页签，头部“打开对话”跳 `/chat/{行ID}`（spec 决策 22）。条目与详情另带 `pending_requests`（票 06，spec 4.4）：该会话、该属主仍处 `pending` 的请求行数——不含终态、不含他人、不含值守等待中的提醒（那是“可以继续”，不是“必须处理”），没有就是 0。`state` 是读视图层校正后的值：有 pending 请求就是 `waiting`；`ended_at` 非空就是 `ended`；存的是 `waiting` 但已无 pending 就是 `running`；其余照存值。校正只影响回应，不改库里的状态机，也不发 `session.updated`。`state` 查询参数仍按存值过滤。
 
 ## 9. 事件流
 

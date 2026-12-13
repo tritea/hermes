@@ -1,17 +1,21 @@
-// 对话工作台列表行的纯逻辑用例（remote-agent 票 08 + 票 13）：展示名兜底
-// 优先级、状态徽标文案键、远程来源判定，以及票 13 的按文件夹分组（组键、
-// 组头文案、组内排序与组间排序）。输入不被改动的约定顺带钉住。
+// 对话工作台列表行的纯逻辑用例（remote-agent 票 08 + 票 13 + 票 15）：
+// 展示名兜底优先级、状态徽标文案键、远程来源判定、票 13 的按文件夹分组
+// （组键、组头文案、组内排序与组间排序），以及票 15 的分叉续开目标代理
+// 选取（唯一在线代理 / 目录子树命中 / 离线与多候选）。输入不被改动的约
+// 定顺带钉住。
 import { describe, expect, it } from 'vitest'
 import {
   groupLabel,
   groupSessions,
   isRemoteSession,
+  pathInSubtree,
+  pickForkAgent,
   sessionActivityISO,
   sessionDisplayName,
   sessionGroupKey,
   stateLabelKey,
 } from '@/components/chatWorkspaceModel'
-import type { SessionSummary } from '@/api/schema'
+import type { AgentProxy, SessionSummary } from '@/api/schema'
 
 function row(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -133,5 +137,51 @@ describe('会话分组（票 13，spec 决策 19）', () => {
     expect(groups[0]!.label).toBe('w')
     expect(groups[0]!.rows).toHaveLength(2)
     expect(sessions).toEqual(snapshot)
+  })
+})
+
+// —— 票 15（spec 决策 21）：分叉续开的目标代理选取 ——
+// hook 会话行不带代理归属（token purpose=hooks），目标代理只能从在线代
+// 理里挑：唯一在线直接用；多个在线时目录子树命中者优先且唯一命中才可用；
+// 其余一律不给可点按钮（offline / ambiguous），让服务端契约兜底。
+
+function proxy(overrides: Partial<AgentProxy> = {}): AgentProxy {
+  return { agent_id: 'agent-a', name: '工作机', online: true, folders: ['C:/work'], running_sessions: 0, ...overrides }
+}
+
+describe('pickForkAgent（票 15，spec 决策 21）', () => {
+  it('唯一在线代理：直接可用，目录不在白名单也交给服务端校验', () => {
+    expect(pickForkAgent([proxy()], 'D:/elsewhere')).toEqual({ state: 'ready', agentId: 'agent-a' })
+    expect(pickForkAgent([proxy()], '')).toEqual({ state: 'ready', agentId: 'agent-a' })
+  })
+
+  it('无在线代理：offline，不给 agent_id（分叉卡禁用）', () => {
+    expect(pickForkAgent([proxy({ online: false })], 'C:/work')).toEqual({ state: 'offline', agentId: '' })
+    expect(pickForkAgent([], 'C:/work')).toEqual({ state: 'offline', agentId: '' })
+    // 旧服务端缺 online 键按离线收（与 agentPanelModel.onlineAgents 同一口径）。
+    expect(pickForkAgent([proxy({ online: undefined })], 'C:/work')).toEqual({ state: 'offline', agentId: '' })
+  })
+
+  it('多个在线代理：目录子树唯一命中者优先；无命中或多个命中都 ambiguous', () => {
+    const online = [proxy({ agent_id: 'agent-a', folders: ['C:/work'] }), proxy({ agent_id: 'agent-b', folders: ['D:/blog'] })]
+    expect(pickForkAgent(online, 'C:/work/demo')).toEqual({ state: 'ready', agentId: 'agent-a' })
+    expect(pickForkAgent(online, 'd:/blog/2024')).toEqual({ state: 'ready', agentId: 'agent-b' })
+    // 会话目录谁的子树都不是：无法收敛。
+    expect(pickForkAgent(online, 'E:/misc')).toEqual({ state: 'ambiguous', agentId: '' })
+    // 会话目录在两个代理的白名单交集里：同样无法收敛。
+    expect(pickForkAgent([proxy({ agent_id: 'agent-a', folders: ['C:/work'] }), proxy({ agent_id: 'agent-b', folders: ['C:/work/demo'] })], 'C:/work/demo')).toEqual({
+      state: 'ambiguous',
+      agentId: '',
+    })
+  })
+
+  it('pathInSubtree：前缀按目录段匹配，Windows 大小写不敏感，反斜杠混用可判', () => {
+    expect(pathInSubtree('C:/work/demo', 'C:/work')).toBe(true)
+    expect(pathInSubtree('C:\\work\\demo', 'c:/WORK')).toBe(true)
+    expect(pathInSubtree('C:/work', 'C:/work')).toBe(true)
+    expect(pathInSubtree('C:/worker', 'C:/work')).toBe(false)
+    expect(pathInSubtree('C:/work', 'C:/work/demo')).toBe(false)
+    expect(pathInSubtree('', 'C:/work')).toBe(false)
+    expect(pathInSubtree('C:/work', '')).toBe(false)
   })
 })
