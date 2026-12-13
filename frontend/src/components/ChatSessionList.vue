@@ -20,6 +20,7 @@ import {
   sessionActivityISO,
   sessionDisplayName,
   stateLabelKey,
+  takenOverSessionIDs,
   type SessionGroup,
 } from '@/components/chatWorkspaceModel'
 
@@ -42,6 +43,10 @@ interface RowView {
   // 语义（票 16）：在哪里等、是不是子代理行，两个页面都要看得到。
   subAgent: boolean
   pending: number
+  // takenOver“已接管”标记（票 22，spec 决策 34）：与 agent 行同键的
+  // hooks 行——接管后两行并存、各自演进，agent 行是主要的活动对话行，
+  // hooks 行只弱标注提醒“远程对话在那一行”。
+  takenOver: boolean
   stateKey: string | null
   state: string
   time: string
@@ -49,7 +54,9 @@ interface RowView {
 }
 
 // toRow 行的展示视图全部新对象：输入数组与对象不被改动（不可变约定）。
-function toRow(session: SessionSummary): RowView {
+// takenOver 是整表判定（takenOverSessionIDs）里查自己——判定一次算好
+// 传进来，行内不做跨行比较。
+function toRow(session: SessionSummary, takenOver: ReadonlySet<string>): RowView {
   // 活动时间（ui 评审修复 3）：last_event_at 优先、created_at 兜底（远程
   // 链路的服务端目前不回填 last_event_at）；都缺为空串，不渲染时间。
   const activityISO = sessionActivityISO(session)
@@ -61,6 +68,7 @@ function toRow(session: SessionSummary): RowView {
     agent: isRemoteSession(session) ? (session.token_name ?? '') : '',
     subAgent: session.sub_agent === true,
     pending: session.pending_requests ?? 0,
+    takenOver: takenOver.has(session.id),
     stateKey: stateLabelKey(session.state),
     state: session.state ?? 'idle',
     time: activityISO === '' ? '' : relativeLabel(activityISO, new Date(), t),
@@ -83,15 +91,17 @@ function groupHasActive(group: SessionGroup): boolean {
 }
 
 // groups 分组视图（票 13）：groupSessions 纯函数负责分桶与排序（组内/组间
-// 都按最近活动倒序），行视图在这里一次拼好，模板只渲染。
-const groups = computed<GroupView[]>(() =>
-  groupSessions(props.sessions).map((group) => ({
+// 都按最近活动倒序），行视图在这里一次拼好，模板只渲染。“已接管”判定
+// （票 22）对整表算一次：同键 agent 行存在即 hooks 行已接管。
+const groups = computed<GroupView[]>(() => {
+  const takenOver = takenOverSessionIDs(props.sessions)
+  return groupSessions(props.sessions).map((group) => ({
     key: group.key,
     label: group.label,
     hasActive: groupHasActive(group),
-    rows: group.rows.map(toRow),
-  })),
-)
+    rows: group.rows.map((session) => toRow(session, takenOver)),
+  }))
+})
 
 // collapsed 折叠记忆（组件内存，不持久化）：记录被手动收起或默认收起的组
 // 键。只增改整个 Set（不可变更新），不原地改。
@@ -177,6 +187,13 @@ function toggle(key: string): void {
           <span v-if="row.agent !== ''" class="chat-session-list__agent" data-testid="chat-session-agent">{{ row.agent }}</span>
           <span v-if="row.remote" class="chat-session-list__remote" data-testid="chat-session-remote">{{ t('sessions.remoteSource') }}</span>
           <span v-if="row.subAgent" class="chat-session-list__sub" data-testid="chat-session-subagent">{{ t('inbox.subAgent') }}</span>
+          <!-- “已接管”（票 22，spec 决策 34）：与 agent 行同键的 hooks 行弱
+               标注——远程对话以 agent 行为准，这里只提示血统。 -->
+          <span
+            v-if="row.takenOver"
+            class="chat-session-list__taken"
+            data-testid="chat-session-taken-over"
+          >{{ t('agentPanel.takenOverMark') }}</span>
         </span>
         <span class="chat-session-list__meta">
           <span
@@ -355,6 +372,18 @@ function toggle(key: string): void {
     font-size: var(--fs-11);
     color: var(--warning);
     background: var(--warning-tint);
+    border-radius: 4px;
+    padding: 0 5px;
+    line-height: 18px;
+  }
+
+  // “已接管”（票 22，spec 决策 34）：低调的中性徽标——只提示血统归属，
+  // 不与状态/警示徽标抢视觉（远程对话行才是主对话）。
+  &__taken {
+    flex-shrink: 0;
+    font-size: var(--fs-11);
+    color: var(--ink-4);
+    background: var(--surface-2);
     border-radius: 4px;
     padding: 0 5px;
     line-height: 18px;

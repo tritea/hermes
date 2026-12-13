@@ -224,3 +224,33 @@ describe('ChatSessionList 行语义随迁（票 16）', () => {
     expect(item.classes().some((c) => c.includes('ended'))).toBe(true)
   })
 })
+
+// 票 22（spec 决策 34）：双行血统——接管 hook 会话后 hooks 行与 agent 行
+// 并存，工作台以 agent 行为准，hooks 行标“已接管”。
+describe('ChatSessionList 已接管标记（票 22，spec 决策 34）', () => {
+  it('与 agent 行同键的 hooks 行标“已接管”；agent 行本身不标', () => {
+    const wrapper = mountList([
+      row({ id: 'hook-row', source: 'hook', session_key: 'same-key', state: 'idle' }),
+      row({ id: 'agent-row', source: 'agent', session_key: 'same-key' }),
+    ])
+    // 排序会让活动更新的行在前，按 id 找行，不依赖顺序。
+    const items = wrapper.findAll('[data-testid="chat-session-item"]')
+    const hookRow = items.find((n) => n.attributes('data-session-id') === 'hook-row')!
+    const agentRow = items.find((n) => n.attributes('data-session-id') === 'agent-row')!
+    expect(hookRow.find('[data-testid="chat-session-taken-over"]').exists()).toBe(true)
+    expect(hookRow.find('[data-testid="chat-session-taken-over"]').text()).toBe('已接管')
+    expect(agentRow.find('[data-testid="chat-session-taken-over"]').exists()).toBe(false)
+  })
+
+  it('键不同（未接管）或键缺失的 hooks 行不标', () => {
+    const wrapper = mountList([
+      row({ id: 'hook-other', source: 'hook', session_key: 'key-a', state: 'idle' }),
+      row({ id: 'agent-other', source: 'agent', session_key: 'key-b' }),
+      row({ id: 'hook-no-key', source: 'hook', state: 'idle' }),
+    ])
+    for (const id of ['hook-other', 'hook-no-key']) {
+      const rowNode = wrapper.findAll('[data-testid="chat-session-item"]').find((n) => n.attributes('data-session-id') === id)!
+      expect(rowNode.find('[data-testid="chat-session-taken-over"]').exists()).toBe(false)
+    }
+  })
+})

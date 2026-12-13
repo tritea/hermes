@@ -449,14 +449,22 @@ export default {
     resumableEmpty: 'Nothing to continue here',
     // Take over the original conversation (ticket 19 plan C): secondary action
     // per resumable row; the confirm dialog spells out the concurrent-write
-    // risk and the call only fires after the user confirms.
+    // risk and the call only fires after the user confirms. Ticket 22 (spec
+    // decision 34) adds two required points: confirm Claude on the computer
+    // (including its interactive window) has fully stopped, and that what was
+    // chatted on this computer enters the remote conversation's context.
     takeover: 'Take over original conversation',
     takeoverTitle: 'Take over this conversation?',
     takeoverWarn:
-      'After taking over, do not continue this conversation on this computer at the same time: two programs writing to the same transcript can corrupt it. Take over now?',
+      'Before taking over, make sure Claude for this conversation on this computer (including its interactive window) has fully stopped, so both sides never write to the same record at once; after taking over, what was previously chatted on this computer enters the remote conversation context. Take over now?',
     takeoverConfirm: 'Take over anyway',
     // Local terminal conversations continue as a brand-new conversation (ADR-0014).
     forkMark: 'Starts a new conversation',
+    // "Taken over" (ticket 22, spec decision 34): after a takeover the local
+    // row and the remote conversation row coexist and evolve separately; this
+    // subtle badge marks the local row — the remote conversation lives on the
+    // row sharing the same key.
+    takenOverMark: 'Taken over',
     resumeFailed: 'Could not continue',
   },
   settings: {

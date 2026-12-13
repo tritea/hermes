@@ -37,6 +37,11 @@ type SessionConfig struct {
 	// DeltaFlush 是增量合帧窗口（票 07）：0 用 DefaultDeltaFlush（200ms），
 	// 负数禁用定时冲刷（只靠事件边界）——测试用。
 	DeltaFlush time.Duration
+	// Now 是接管的 transcript 活跃守卫取“现在”用的时钟（票 22）：生产留
+	// 空（NewSessionManager 回 time.Now），测试注入固定时刻——60 秒窗口
+	// 两侧的用例不靠真实等待。与 Clock 分立：守卫是取一次现在时刻的纯读，
+	// 用不到 Clock 的计时器能力。
+	Now func() time.Time
 }
 
 // sessionState 是代理侧会话状态（agentserver 的封闭词汇）。
@@ -58,6 +63,17 @@ const flushThreshold = 20
 // 上传帧量太大，整轮等 result 又失去“逐字到达”。事件边界（assistant/
 // user/result 等非增量事件）同样触发冲刷。
 const DefaultDeltaFlush = 200 * time.Millisecond
+
+// TakeoverActiveWindow 是接管的 transcript 活跃窗口（票 22，spec 决策 34）：
+// 目标 transcript 在该窗口内有写入即视为“本机可能仍在跑”——Hermes 只能
+// 看见行状态，看不见本机交互窗口；mtime 是唯一可得的“本地是否活跃”硬
+// 信号。窗口取 60 秒：正常轮间隙的静默几乎都超过它，而刚发生的写入逃不掉。
+const TakeoverActiveWindow = 60 * time.Second
+
+// takeoverActiveReason 是接管被拒时错误帧附带的面向用户原因（票 22）：
+// 错误码 session_active_locally 是封闭词汇（api.md 代理通道），服务器侧
+// 只记日志，带上具体文案让排障日志直接可读。
+const takeoverActiveReason = "该会话最近仍有活动，可能正在电脑上运行；确认停止后重试"
 
 // managedSession 是一个托管中的会话。
 type managedSession struct {
@@ -131,6 +147,9 @@ func NewSessionManager(cfg SessionConfig) *SessionManager {
 	}
 	if cfg.DeltaFlush == 0 {
 		cfg.DeltaFlush = DefaultDeltaFlush
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
 	return &SessionManager{
 		sessions:     map[string]*managedSession{},
@@ -232,9 +251,26 @@ func (m *SessionManager) handleStart(frame agentserver.Frame) {
 // handleResume 处理 session.resume：原地续开（同 id）或分叉续开
 // （--fork-session，新 id，ADR-0014）。续开必须在原目录（research 第 3 节：
 // 跨目录 resume 失败），目录仍走白名单校验。
+//
+// 票 22（spec 决策 34）：fork=false 的原地续开就是接管路径（有行 hook 源、
+// 无行+folder 单线，两路同帧）——spawn 前先过 transcript 活跃守卫：目标
+// transcript 60 秒内有写入即拒绝（本机交互窗口可能还在跑，两个进程并发
+// 写同一文件会损坏记录，且不可逆）。fork=true 写新文件，无并发风险，不
+// 检查。拒绝发生在 spawn 之前：白名单/占位都还没碰，零清理成本。
 func (m *SessionManager) handleResume(frame agentserver.Frame) {
 	if frame.SessionRowID == "" || frame.ClaudeSessionID == "" {
 		m.sessionError(frame, "invalid_frame")
+		return
+	}
+	if !frame.Fork && m.takeoverBlockedByActivity(frame.Cwd, frame.ClaudeSessionID) {
+		m.cfg.Log.Warn("takeover rejected: transcript active recently",
+			"row_id", frame.SessionRowID, "claude_session_id", frame.ClaudeSessionID)
+		m.SendFrame(agentserver.Frame{
+			Type:     agentserver.FrameError,
+			Error:    "session_active_locally",
+			Received: frame.Type,
+			Message:  takeoverActiveReason,
+		})
 		return
 	}
 	kind := "resume"
@@ -244,6 +280,41 @@ func (m *SessionManager) handleResume(frame agentserver.Frame) {
 	if err := m.spawnAndRun(frame, kind, frame.Text); err != nil {
 		m.sessionError(frame, err.Error())
 	}
+}
+
+// transcriptRecentlyActive 纯判定（票 22）：transcript 的修改时刻距 now
+// 是否落在接管的活跃窗口内——严格小于（恰好 60 秒整已出窗，放行），阈值
+// 两侧的行为由注入时钟的用例钉住。
+func transcriptRecentlyActive(modTime, now time.Time) bool {
+	return now.Sub(modTime) < TakeoverActiveWindow
+}
+
+// transcriptPath 是 cwd+会话键对应的本机 transcript 文件（~/.claude/
+// projects/<编码目录>/<会话键>.jsonl）。回填（票 20）与接管守卫（票 22）
+// 必须看同一个文件——定位收口在这里，两处不可能漂移。
+func (m *SessionManager) transcriptPath(cwd, claudeSID string) string {
+	return filepath.Join(m.projectsRoot, encodeProjectDir(cwd), claudeSID+".jsonl")
+}
+
+// takeoverBlockedByActivity 报告接管目标 transcript 是否在活跃窗口内有写
+// 入（票 22）。文件缺失（本机从未跑过该会话/已被清理）与 cwd 缺失（无法
+// 定位）都不拦——守卫只挡“确实活跃”的并发写，证据拿不到不能锁死正常
+// 续开；权限等其他 stat 错误同样放行并记日志（与回填的“读不到只跳过”
+// 同一取舍：增强不该拖垮主路径）。
+func (m *SessionManager) takeoverBlockedByActivity(cwd, claudeSID string) bool {
+	if cwd == "" {
+		return false
+	}
+	path := m.transcriptPath(cwd, claudeSID)
+	info, err := os.Stat(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			m.cfg.Log.Warn("takeover guard could not stat transcript, allowing resume",
+				"path", path, "err", err)
+		}
+		return false
+	}
+	return transcriptRecentlyActive(info.ModTime(), m.cfg.Now())
 }
 
 // spawnAndRun 是 start/resume/自动续开共用的注册式 spawn：白名单校验（不
@@ -598,7 +669,7 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 // transcript 读不到（文件被清/路径漂移）只记日志跳过：回填是增强，不该
 // 拖垮续开本身；解析出错保留已解析部分（parseTranscriptMessages 契约）。
 func (m *SessionManager) backfillHistory(sess *managedSession) {
-	path := filepath.Join(m.projectsRoot, encodeProjectDir(sess.cwd), sess.claudeSID+".jsonl")
+	path := m.transcriptPath(sess.cwd, sess.claudeSID)
 	file, err := os.Open(path)
 	if err != nil {
 		m.cfg.Log.Warn("history backfill skipped: transcript unreadable",

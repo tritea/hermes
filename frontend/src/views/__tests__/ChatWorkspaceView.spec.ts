@@ -681,8 +681,13 @@ describe('会话界面统一：hook 会话同布局 + 分叉续开（票 15）',
     await wrapper.find('[data-testid="chat-fork-takeover"]').trigger('click')
     await flush()
     expect(showConfirmDialogMock).toHaveBeenCalledTimes(1)
-    // 弹窗文案醒目写明并发写风险（票 19 方案 C 验收）。
-    expect(showConfirmDialogMock.mock.calls[0]![0]).toMatchObject({ message: expect.stringContaining('同时') })
+    // 弹窗文案醒目写明并发写风险（票 19 方案 C 验收），并含票 22 的两条
+    // 补强：①确认电脑上的 Claude（含交互窗口）已完全停止；②本机聊过的
+    // 内容会进入远程对话上下文。
+    const takeoverMessage = showConfirmDialogMock.mock.calls[0]![0].message as string
+    expect(takeoverMessage).toContain('同时')
+    expect(takeoverMessage).toContain('完全停止')
+    expect(takeoverMessage).toContain('聊过的内容')
     expect(resumeAgentSession).not.toHaveBeenCalled()
 
     // 用户确认：以 mode=takeover 调用（原地 --resume，单线），成功 replace。

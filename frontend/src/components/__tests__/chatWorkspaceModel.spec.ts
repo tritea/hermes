@@ -15,6 +15,7 @@ import {
   sessionDisplayName,
   sessionGroupKey,
   stateLabelKey,
+  takenOverSessionIDs,
 } from '@/components/chatWorkspaceModel'
 import type { AgentProxy, SessionSummary } from '@/api/schema'
 
@@ -184,6 +185,54 @@ describe('pickForkAgent（票 15，spec 决策 21）', () => {
     expect(pathInSubtree('C:/work', 'C:/work/demo')).toBe(false)
     expect(pathInSubtree('', 'C:/work')).toBe(false)
     expect(pathInSubtree('C:/work', '')).toBe(false)
+  })
+})
+
+// —— 票 22（spec 决策 34）：双行血统——“已接管”标记 ——
+// 接管 hook 会话后 hooks 行与 agent 行并存（同一 session_key 两行，各自
+// 演进）：hooks 行标“已接管”，agent 行仍是主要的活动对话行。判定是纯
+// 客户端投影（列表字段已带 session_key/source，不新增请求）。
+describe('takenOverSessionIDs（票 22，spec 决策 34）', () => {
+  it('同键 agent 行存在 → hooks 行进集合；agent 行永不进集合', () => {
+    const sessions = [
+      row({ id: 'hook-row', source: 'hook', session_key: 'same-key' }),
+      row({ id: 'agent-row', source: 'agent', session_key: 'same-key' }),
+    ]
+    expect(takenOverSessionIDs(sessions)).toEqual(new Set(['hook-row']))
+  })
+
+  it('键不同（未接管）两个来源都不标', () => {
+    const sessions = [
+      row({ id: 'hook-row', source: 'hook', session_key: 'key-a' }),
+      row({ id: 'agent-row', source: 'agent', session_key: 'key-b' }),
+    ]
+    expect(takenOverSessionIDs(sessions)).toEqual(new Set())
+  })
+
+  it('键缺失或空串（旧服务端/分叉临时键）不参与判定', () => {
+    const sessions = [
+      row({ id: 'hook-no-key', source: 'hook' }),
+      row({ id: 'agent-empty-key', source: 'agent', session_key: '' }),
+      row({ id: 'hook-empty-key', source: 'hook', session_key: '' }),
+      row({ id: 'hook-other', source: 'hook', session_key: 'key-c' }),
+      row({ id: 'agent-real', source: 'agent', session_key: 'key-c' }),
+    ]
+    expect(takenOverSessionIDs(sessions)).toEqual(new Set(['hook-other']))
+  })
+
+  it('多个 hook 行同键并存（子代理行等）一起标；输入数组与对象不被改动', () => {
+    const sessions = [
+      row({ id: 'hook-1', source: 'hook', session_key: 'key-d' }),
+      row({ id: 'hook-2', source: 'hook', session_key: 'key-d' }),
+      row({ id: 'agent-1', source: 'agent', session_key: 'key-d' }),
+    ]
+    const snapshot = sessions.map((s) => ({ ...s }))
+    expect(takenOverSessionIDs(sessions)).toEqual(new Set(['hook-1', 'hook-2']))
+    expect(sessions).toEqual(snapshot)
+  })
+
+  it('空列表返回空集合', () => {
+    expect(takenOverSessionIDs([])).toEqual(new Set())
   })
 })
 

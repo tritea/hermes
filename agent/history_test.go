@@ -18,12 +18,17 @@ import (
 )
 
 // seedTranscript 在 projectsRoot 的编码目录下种一份 transcript，返回路径。
+// mtime 一并钉到内容里的历史时刻附近（票 22 起）：刚写入的文件会被接管
+// 活跃守卫判为“本机仍在跑”而拒绝续开——回填用例模拟的是“历史早已写完”
+// 的接管，不是并发写中的会话，夹具必须如实。
 func seedTranscript(t *testing.T, m *SessionManager, folder, sid, content string) string {
 	t.Helper()
 	dir := filepath.Join(m.cfg.ProjectsRoot, encodeProjectDir(folder))
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	path := filepath.Join(dir, sid+".jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	old := time.Date(2026, 12, 13, 1, 1, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(path, old, old))
 	return path
 }
 
