@@ -165,3 +165,28 @@ server:
 - **验证通过后的行为**：可信地区直接替换为新城市（查不到归属地的 `unknown` 不写入），该账号的全部其他登录被吊销（`revoke_reason=region_changed`），并发“登录地区已变更”通知邮件；新登录同时获得 5.1 的高危操作解锁态（邮箱刚刚验证过，不再重复要码）。
 - **内网与回环**：`127/8`、`10/8`、`172.16/12`、`192.168/16`、`169.254/16`、`::1`、`fc00::/7` 与链路本地地址直接放行，且绝不覆盖可信地区。
 - **安全降级**：缺 `geoip_db`、数据库加载失败或没有可用 SMTP 时，守卫自动关闭并打 WARN——部署失误不应把管理员锁在门外。
+
+### 5.3 远程代理 WebSocket 部署（同域名、同证书）
+
+远程代理的 WebSocket 端点 `GET /api/v1/agent/ws` 与 Web 控制台走**同一域名、同一张证书**：现有 Ingress（`spec.rules[].http.paths[]` 的 `path: /` + `spec.tls[].secretName`，例如 `hermes-podcode-crt`）已经覆盖它。**不需要**单独申请证书、单独域名或额外 Ingress 路由——Traefik 的 HTTP 路由原生支持 WebSocket 升级，同一 router 自动处理 `Upgrade` 头，无需额外注解；证书 SAN 只需包含该域名。
+
+两个必须项：
+
+1. **代理必须用 `wss://`**。票 23 起，代理拒绝非本机回环地址的明文 `ws://`；`server: https://…` 会被归一成 `wss://…/api/v1/agent/ws`，直接写 `wss://` 更直观。
+2. **反向代理读超时要大于聊天等待窗口**。沿用第 1 节的约定：Traefik `transport.respondingTimeouts.readTimeout` ≥ `hooks.wait_seconds` + 30 秒（默认 ≥ 330s）。代理每 30 秒发送一次保活 ping，能让空闲连接穿越更短的 idle 超时，但挂起中的权限请求仍受读超时约束，所以这条不能省。
+
+代理侧最小配置（完整键清单与注释见仓库 `etc/agent.example.yaml`）：
+
+```yaml
+server: "wss://<域名>"        # 与控制台同一个域名
+security:
+  server_fingerprint: ""      # 可选：私有 CA/自签证书时填 SHA-256 指纹做钉扎
+```
+
+连通性自检（在代理所在电脑执行）：
+
+```bash
+curl -i "https://<域名>/api/v1/agent/ws"
+```
+
+返回 `426 Upgrade Required` 或 `400 Bad Request` 都说明升级端点可达（普通 HTTP 请求本来就不会完成 WebSocket 握手）；`404`/`502` 才说明路由或后端有问题。

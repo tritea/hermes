@@ -2,12 +2,15 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 )
 
 func TestLoadConfig_FlagsAndDefaults(t *testing.T) {
@@ -52,6 +55,40 @@ func TestLoadConfig_RequiredFields(t *testing.T) {
 	require.Error(t, err, "缺 server 应报错")
 	_, err = loadConfig("", Config{Server: "https://x"})
 	require.Error(t, err, "缺 token 应报错")
+}
+
+// TestLoadConfig_ExampleTemplate 钉住 etc/agent.example.yaml（票 29）：模板
+// 必须能被真实加载器原样解析，且全部键与 Config/SecurityConfig 的 yaml 标签
+// 对齐。路径用 runtime.Caller 从仓库根定位（测试工作目录是 agent/）。
+func TestLoadConfig_ExampleTemplate(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	path := filepath.Join(filepath.Dir(file), "..", "etc", "agent.example.yaml")
+	if _, err := os.Stat(path); err != nil {
+		t.Skipf("模板不可达（%v），跳过", err)
+	}
+
+	// 1) 真实加载器解析：模板里的 server/token 是示例值，这里用占位覆盖，
+	//    确保断言不依赖具体示例内容。
+	cfg, err := loadConfig(path, Config{Server: "wss://placeholder.invalid", Token: "hermes_placeholder"})
+	require.NoError(t, err)
+	assert.Equal(t, SecurityModeStandard, cfg.Security.Mode)
+	assert.Equal(t, SecurityRedAsk, cfg.Security.Red)
+	assert.Equal(t, SecuritySignAll, cfg.Security.RequireSigned)
+	assert.Equal(t, SecurityLocalDeny, cfg.Security.WhenLocalActive)
+	assert.Equal(t, DefaultMaxSessions, cfg.MaxSessions)
+	assert.Equal(t, DefaultMaxMessagesPerHour, cfg.Security.MaxMessagesPerHour)
+	assert.Equal(t, DefaultAlwaysAsk, cfg.Security.AlwaysAsk)
+
+	// 2) 严格键名校验：KnownFields 让拼错或已删除的键直接报错——yaml.v3 默认
+	//    会静默忽略未知键，只靠上面按值断言会漏掉空值键；这条钉住“模板与
+	//    加载器结构永远同步”。
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	dec := yaml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte("\xEF\xBB\xBF"))))
+	dec.KnownFields(true)
+	var strict Config
+	require.NoError(t, dec.Decode(&strict), "模板含加载器不认识的键")
 }
 
 func TestLoadConfig_Defaults(t *testing.T) {

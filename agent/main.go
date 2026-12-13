@@ -383,13 +383,12 @@ func runPairingSwitchPaths(in pairingSwitchInput, paths pairingPaths, log *slog.
 	devices := NewDeviceStore(paths.paired)
 	switch {
 	case in.pair:
-		sess, err := CreatePairSession(paths.pairSession, identity.Fingerprint())
+		sess, err := pairSessionOrCreate(paths.pairSession, identity.Fingerprint())
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "生成配对码失败："+err.Error())
 			return 1
 		}
-		fmt.Printf("配对串（5 分钟内有效，在网页“设置 → 设备配对与安全”里粘贴）:\n%s\n", PairingString(identity.Fingerprint(), sess.Code))
-		fmt.Printf("本机指纹: %s（请核对网页上显示的一致）\n", identity.FingerprintShort())
+		fmt.Print(pairingMessage(identity, sess))
 		return 0
 	case in.devices:
 		list, err := devices.List()
@@ -421,4 +420,35 @@ func runPairingSwitchPaths(in pairingSwitchInput, paths pairingPaths, log *slog.
 		fmt.Printf("已撤销设备 %s（运行中的代理立即拒绝它，无需重启）\n", in.revoke)
 		return 0
 	}
+}
+
+// pairSessionOrCreate 取本次 --pair 要展示的配对会话（票 29）：已有有效会话
+// （存在、未过期、未锁定/未消费）时原样复用——用户离开控制台再回来仍能看到
+// 同一个码，重复运行也不会互相作废；只有缺失/过期/锁定/已消费才生成新码
+// （仍保持 128-bit code 与 5 分钟 TTL，见 CreatePairSession）。
+func pairSessionOrCreate(path, proxyFP string) (PairSession, error) {
+	file := &PairSessionFile{path: path}
+	// 只有同一本机身份下的有效会话才复用：身份密钥换过之后旧码的
+	// proxy_fp 对不上，网页按新指纹算出的证明必然验不过，直接发新码。
+	if sess, ok := file.active(); ok && sess.ProxyFP == proxyFP {
+		return sess, nil
+	}
+	created, err := CreatePairSession(path, proxyFP)
+	if err != nil {
+		return PairSession{}, err
+	}
+	return *created, nil
+}
+
+// pairingMessage 拼 --pair 的控制台输出（票 29）：配对串 + 绝对到期时间 +
+// “配对是一次性的、按设备一次”的说明。时间按本机时区展示，用户对照手表即可；
+// 配对成功后不再需要任何配对码，后续设备管理都在本机完成。
+func pairingMessage(identity *Identity, sess PairSession) string {
+	expires := sess.ExpiresAt.Local().Format("2006-01-02 15:04:05")
+	return fmt.Sprintf(
+		"配对串（有效期至 %s，在网页“设置 → 设备配对与安全”里粘贴）:\n%s\n"+
+			"本机指纹: %s（请核对网页上显示的一致）\n"+
+			"配对是一次性的：每台设备只需配对一次，配对成功后不再需要任何配对码；\n"+
+			"之后在本机用 hermes-agent --devices 查看设备、hermes-agent --revoke-device <id> 撤销。\n",
+		expires, PairingString(identity.Fingerprint(), sess.Code), identity.FingerprintShort())
 }

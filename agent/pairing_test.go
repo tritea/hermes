@@ -6,9 +6,12 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -215,6 +218,105 @@ func TestPairingString_RoundTrip(t *testing.T) {
 	fp := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	got := PairingString(fp, "code-xyz")
 	assert.Equal(t, "hermes-pair:v1:"+fp+":code-xyz", got)
+}
+
+// TestPairSessionOrCreate_ReusesActive 有效会话复用（票 29 验收）：连续两次
+// --pair 得到同一配对码（用户离开控制台回来还能看到同一个码），输出含绝对
+// 到期时间与“配对后不再需要配对码”的一次性说明。
+func TestPairSessionOrCreate_ReusesActive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pair_session.json")
+	created, err := CreatePairSession(path, "fp")
+	require.NoError(t, err)
+
+	first, err := pairSessionOrCreate(path, "fp")
+	require.NoError(t, err)
+	second, err := pairSessionOrCreate(path, "fp")
+	require.NoError(t, err)
+	assert.Equal(t, created.Code, first.Code)
+	assert.Equal(t, first.Code, second.Code, "有效会话必须复用同一配对码")
+	assert.WithinDuration(t, created.ExpiresAt, second.ExpiresAt, time.Second, "复用不延长有效期")
+
+	identity := newTestIdentity(t)
+	msg := pairingMessage(identity, second)
+	assert.Contains(t, msg, "有效期至 "+second.ExpiresAt.Local().Format("2006-01-02 15:04:05"))
+	assert.Contains(t, msg, PairingString(identity.Fingerprint(), second.Code))
+	assert.True(t, strings.Contains(msg, "--devices"))
+	assert.True(t, strings.Contains(msg, "--revoke-device"))
+	assert.Contains(t, msg, "不再需要任何配对码")
+}
+
+// TestPairCommand_PrintsSamePairingStringTwice 端到端复现用户场景（票 29）：
+// 连续两次运行 --pair，控制台输出完全相同（同一配对串 + 同一绝对到期时间），
+// 不会因为“人离开又回来”互相作废。
+func TestPairCommand_PrintsSamePairingStringTwice(t *testing.T) {
+	dir := t.TempDir()
+	paths := pairingPaths{
+		identity:    filepath.Join(dir, "agent_identity.key"),
+		paired:      filepath.Join(dir, "paired_devices.json"),
+		pairSession: filepath.Join(dir, "pair_session.json"),
+	}
+	run := func() string {
+		return captureStdout(t, func() {
+			require.Equal(t, 0, runPairingSwitchPaths(pairingSwitchInput{pair: true}, paths, slog.Default()))
+		})
+	}
+	first := run()
+	second := run()
+	assert.Equal(t, first, second, "两次 --pair 应打印同一配对串")
+	assert.Contains(t, first, "有效期至 ")
+	assert.Contains(t, first, "不再需要任何配对码")
+}
+
+// captureStdout 临时替换 os.Stdout，收集 fn 的打印输出（测试辅助）。
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+	fn()
+	require.NoError(t, w.Close())
+	raw, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+	return string(raw)
+}
+
+// TestPairSessionOrCreate_ExpiredCreatesNew 过期会话不复活（票 29）：重新
+// 生成新码，到期时间落在未来。
+func TestPairSessionOrCreate_ExpiredCreatesNew(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pair_session.json")
+	require.NoError(t, writePairSession(path, PairSession{
+		Code: "expired-code", ProxyFP: "fp", ExpiresAt: time.Now().Add(-time.Minute),
+	}))
+	got, err := pairSessionOrCreate(path, "fp")
+	require.NoError(t, err)
+	assert.NotEqual(t, "expired-code", got.Code)
+	assert.True(t, got.ExpiresAt.After(time.Now()))
+}
+
+// TestPairSessionOrCreate_LockedCreatesNew 锁定会话不复活（票 29）。
+func TestPairSessionOrCreate_LockedCreatesNew(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pair_session.json")
+	require.NoError(t, writePairSession(path, PairSession{
+		Code: "locked-code", ProxyFP: "fp", ExpiresAt: time.Now().Add(time.Minute), Locked: true,
+	}))
+	got, err := pairSessionOrCreate(path, "fp")
+	require.NoError(t, err)
+	assert.NotEqual(t, "locked-code", got.Code)
+}
+
+// TestPairSessionOrCreate_ConsumedCreatesNew 已消费会话不复活（票 29）：
+// Consume 写入 locked 标记，下一次 --pair 必须发新码。
+func TestPairSessionOrCreate_ConsumedCreatesNew(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pair_session.json")
+	created, err := CreatePairSession(path, "fp")
+	require.NoError(t, err)
+	(&PairSessionFile{path: path}).Consume()
+	got, err := pairSessionOrCreate(path, "fp")
+	require.NoError(t, err)
+	assert.NotEqual(t, created.Code, got.Code)
 }
 
 // TestPairedDevicesFilePerm 设备清单文件权限 0600（票 24）。

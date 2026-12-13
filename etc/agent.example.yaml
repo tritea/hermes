@@ -1,0 +1,34 @@
+# Hermes 远程代理（hermes-agent）配置模板。
+#
+# 用法：复制为任意本机路径（例如 ~/.hermes-agent/agent.yaml），然后
+#   hermes-agent --config <该文件>
+# 启动。优先级：命令行 flags > 本文件 > 内置默认值——只写需要改的键即可。
+# 这份配置只在代理所在电脑上，网页与服务器都改不了（票 23/24 的安全边界）。
+# 下面先给最小可运行示例，再给“标准安全档”（全部默认值）的完整键清单。
+
+# ===== 最小可运行示例（把地址与 Token 换成你的） =====
+server: "wss://hermes.example.com"          # 必填：Hermes 服务器地址；非本机回环必须 wss://（票 23）
+token: "hermes_REPLACE_with_agent_token"    # 必填：purpose=agent 的 API Token（网页“代理接入码”生成）
+folders:                                    # 白名单目录（本机权威）；远程会话只能在这些子树内工作
+  - "C:/workspace"
+max_sessions: 3                             # 并发会话上限（默认 3）；机器吃紧时调小
+claude_path: "claude"                       # claude 可执行文件（默认 PATH 里的 claude）；不在 PATH 时写绝对路径
+
+# ===== 标准安全档（以下全部是默认值；按需修改，不需要的键可以删掉） =====
+security:
+  mode: standard                            # off=拒绝一切远程指令 | observe=只读 | standard=默认 | strict=红色一律禁止
+  always_ask: [Bash, Edit, Write, WebFetch] # 即使本机 allow 规则放行也强制审批（默认四件套）；按工作流增减
+  deny: []                                  # 工具名或 "Bash(命令模式)"，直接拒绝不询问；高风险命令写这里
+  red: ask                                  # ask=红色走审批（默认）| deny=红色一律禁止；strict 档强制 deny
+  require_signed: all                       # 签名门禁：all=全部指令+批准（默认）| write_and_approve | red_only | off
+  server_fingerprint: ""                    # 服务器证书 SHA-256 指纹；公网自签/私有 CA 时填写以钉扎（空=走系统 CA）
+  env_allow: []                             # 子进程环境白名单；空=内置安全基线（OS + Claude 运行/认证必需项）
+  mcp: []                                   # 远程会话允许的 MCP 服务器；空=不加载任何本机 MCP（默认隔离）
+  max_sessions: 3                           # 并发会话上限（顶层 max_sessions 未写时生效）
+  max_messages_per_hour: 60                 # 远程指令滑动窗口限额（默认 60）；负数关闭
+  when_local_active: deny                   # 本机 Claude 仍在活动时：deny=拒绝接管（默认）| allow=放行
+  audit_log: ""                             # 本机审计 JSONL 路径；空=~/.hermes-agent/audit.jsonl
+  pause_file: ""                            # 急停哨兵路径；空=~/.hermes-agent/paused
+  identity_file: ""                         # 本机身份密钥；空=~/.hermes-agent/agent_identity.key（缺文件自动生成）
+  paired_devices_file: ""                   # 已配对设备清单；空=~/.hermes-agent/paired_devices.json
+  pair_session_file: ""                     # 一次性配对会话；空=~/.hermes-agent/pair_session.json
