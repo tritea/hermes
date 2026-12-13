@@ -63,7 +63,15 @@ export function useChatPermCards(deps: PermCardsDeps) {
       const state = challenge == null ? undefined : await challengeStateOf(challenge, requestID, detail.tool_name)
       permCards.value = permCards.value.map((card) =>
         card.id === requestID
-            ? { ...card, contentText: text, challenge: challenge ?? undefined, challengeState: state, toolInput: detail.content ?? undefined }
+            ? {
+                ...card,
+                contentText: text,
+                challenge: challenge ?? undefined,
+                challengeState: state,
+                toolInput: detail.content ?? undefined,
+                // 票 27：本机判定的风险分级（red 显示醒目警示条）。
+                agentRisk: detail.agent_risk,
+              }
             : card,
       )
     } catch {

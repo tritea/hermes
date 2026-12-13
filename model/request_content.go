@@ -178,6 +178,10 @@ const (
 	RiskFlagWriteClaudeSettings = "write_claude_settings"
 	RiskFlagWriteEnvFile        = "write_env_file"
 	RiskFlagUseSudo             = "use_sudo"
+	// 票 27（只增不改）：代理本机风险分级给出的原因并入现有 risk_flags，
+	// 现有界面提示自动覆盖。文本标签在 i18n 的 risk.* 下。
+	RiskFlagOutOfWhitelist = "out_of_whitelist"
+	RiskFlagDisallowedMCP  = "disallowed_mcp"
 )
 
 // fileToolNames 是携带路径参数的编辑类工具：高风险路径匹配也看它们

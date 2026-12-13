@@ -15,6 +15,9 @@ type Registry struct {
 	// online 在有新连接登记时触发（nil 时忽略）：票 03 用它补投离线期间
 	// 排队的决策回执。
 	online func(tokenID string)
+	// replaced 在同 Token 的新连接替换旧连接时触发（nil 时忽略）：票 27 用
+	// 它在重连登记处对账残留 running 行（替换路径不会触发下线回调）。
+	replaced func(tokenID string)
 }
 
 // newRegistry 构造空注册表。
@@ -43,17 +46,29 @@ func (r *Registry) SetOnlineHook(fn func(tokenID string)) {
 	r.online = fn
 }
 
+// SetReplacedHook 登记“旧连接被替换”回调（只保留最后一个；nil 清除）。
+func (r *Registry) SetReplacedHook(fn func(tokenID string)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.replaced = fn
+}
+
 // register 登记一条连接：同 token 已有连接时关闭旧连接（替换语义）。
 func (r *Registry) register(tokenID string, entry *registryEntry) {
 	r.mu.Lock()
 	old := r.entries[tokenID]
 	r.entries[tokenID] = entry
 	online := r.online
+	replaced := r.replaced
 	r.mu.Unlock()
 	if old != nil && old.done != entry.done {
 		// 替换：旧连接就地关闭，它的读循环随即退出并“移除自己”——
-		// remove 的比较会把这次移除变成 no-op（done 不同）。
+		// remove 的比较会把这次移除变成 no-op（done 不同），因此下线回调
+		// 不会为旧连接触发；残留 running 的对账由 replaced 回调补上（票 27）。
 		old.close()
+		if replaced != nil {
+			replaced(tokenID)
+		}
 	}
 	// 上线回调在锁外触发（与下线回调同一做法）：flush 会回调 registry.Send。
 	if online != nil {

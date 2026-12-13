@@ -433,3 +433,15 @@
   color: var(--warning);
   font-size: var(--fs-12);
 }
+
+// 票 27：远程助手在本机暂停（急停）的提示条：与 blocked 同形态，用中性
+// 警示色——用户需要回到电脑上恢复。
+.session-chat__paused {
+  display: block;
+  margin-bottom: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--radius-sm);
+  background: var(--warning-tint);
+  color: var(--warning);
+  font-size: var(--fs-12);
+}

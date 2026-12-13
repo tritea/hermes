@@ -201,6 +201,8 @@ export default {
     expand: 'Expand',
     collapse: 'Collapse',
     riskTitle: 'High-risk patterns',
+    // Ticket 27: prominent warning when the computer judges an action as high risk (inbox request detail).
+    agentHighRisk: 'The computer flagged this as a high-risk action',
     decisionTitle: 'Decision',
     decidedAs: 'Decision',
     decisionMessage: 'Message',
@@ -311,6 +313,26 @@ export default {
     chatEcho_failed: 'Failed',
     chatEchoResend: 'Resend',
     chatEchoDismiss: 'Dismiss',
+    // Ticket 27: the remote assistant rejected message.send — the echo turns into "Not delivered: <reason>".
+    chatEchoRejected: 'Not delivered: {reason}',
+    chatEchoRejectedToast: 'This message could not be delivered: {reason}',
+    // Ticket 27: the remote assistant rejected session.start / session.resume (the conversation converges to "Ended").
+    chatSessionRejected: 'The conversation could not be started: {reason}',
+    // Ticket 27: the remote assistant is paused on the computer — sending is disabled until it resumes.
+    chatPaused: 'The remote assistant is paused on the computer. Turn it back on there before continuing.',
+    // Ticket 27: plain-language reasons for the closed rejection vocabulary (codes come from the server, add-only).
+    chatReject_pairing_required: 'This computer requires device pairing first',
+    chatReject_invalid_signature: 'This request did not pass the computer verification',
+    chatReject_invalid_approval: 'This approval did not pass the computer verification',
+    chatReject_agent_paused: 'The remote assistant is paused on the computer',
+    chatReject_mode_off: 'The remote assistant has remote control turned off',
+    chatReject_rate_limited: 'Too many actions; try again shortly',
+    chatReject_session_limit: 'Too many conversations are running at once',
+    chatReject_folder_not_allowed: 'This folder is not in the allowed range',
+    chatReject_session_active_locally: 'This conversation may still be running on the computer',
+    chatReject_unknown_session: 'This conversation has already ended on the computer',
+    chatReject_spawn_failed: 'The assistant could not start this conversation on the computer',
+    chatReject_internal: 'Something went wrong on the computer; try again shortly',
     chatGenerating: 'Generating…',
     chatAutoResumed: 'Conversation continued — message delivered',
     // In-chat stop button (remote-agent ticket 21, spec decision 33): interrupts the current generation (process stays alive), not "stop session".
@@ -333,6 +355,8 @@ export default {
     chatPermTampered: 'This request did not pass the computer signature check — it may have been tampered with',
     chatPermNeedsPairing: 'Pair this browser with the computer before approving this request',
     chatPermUnverified: 'This request failed verification; approval is blocked',
+    // Ticket 27: prominent warning when the computer judges this a high-risk action.
+    chatPermHighRisk: 'The computer flagged this as a high-risk action',
     chatNeedsPairing: 'This assistant requires device pairing first. Pair it under Settings → Device pairing & security, then send again.',
     chatNeedsHTTPS: 'Sending requires HTTPS (or localhost). Reopen this page over a secure connection and try again.',
     chatPermDecided_approved: 'Approved',
@@ -436,6 +460,8 @@ export default {
     createFailed: 'Failed to create',
     online: 'Online',
     offline: 'Offline',
+    // Ticket 27: the remote assistant is paused on the computer.
+    paused: 'Paused',
     runningSessions: '{n} working',
     noOnlineAgent: 'No assistant online yet. New conversations wait until one is.',
     // L1 assistant cards (ticket 17, spec decision 26): allowed folder count;
@@ -650,5 +676,8 @@ export default {
     write_claude_settings: 'Writes to .claude/settings.json',
     write_env_file: 'Writes to .env',
     use_sudo: 'Uses sudo',
+    // Ticket 27: reasons from the computer's risk tiers (merged into existing risk hints).
+    out_of_whitelist: 'Accesses a path outside the allowed folders',
+    disallowed_mcp: 'Uses a tool that was not allowed',
   },
 } as const

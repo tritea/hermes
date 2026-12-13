@@ -2,7 +2,7 @@
 // 服务端回放到达后按 role=user + 文本相同 + seq > 发送时刻水位 对账。
 // 全部用例直接钉纯函数行为，不挂组件（组件层集成在 SessionChatPanel.spec）。
 import { describe, expect, it } from 'vitest'
-import { makeEcho, reconcileEchoes } from '@/components/chatEchoModel'
+import { failPendingEcho, makeEcho, reconcileEchoes } from '@/components/chatEchoModel'
 import type { AgentMessage } from '@/api/schema'
 
 function row(seq: number, text: string, role = 'user'): AgentMessage {
@@ -59,5 +59,22 @@ describe('reconcileEchoes', () => {
     expect(matched[0]).not.toBe(echo)
     expect(echo.status).toBe('sending')
     expect(messages).toHaveLength(1)
+  })
+})
+
+describe('failPendingEcho（票 27：远程助手拒绝 message.send）', () => {
+  it('最早一条等待回执的副本转 failed 并带原因码', () => {
+    const a = makeEcho('e-1', '第一条', 0, false)
+    const b = makeEcho('e-2', '第二条', 0, false)
+    const next = failPendingEcho([a, b], 'agent_paused')
+    expect(next[0]).toMatchObject({ id: 'e-1', status: 'failed', rejectCode: 'agent_paused' })
+    expect(next[1]).toBe(b)
+    expect(a.status).toBe('sending')
+  })
+
+  it('没有在途副本时原样返回（幂等/迟到事件无害）', () => {
+    const sent = { ...makeEcho('e-1', '已送达', 0, false), status: 'sent' as const, matchedSeq: 1 }
+    const echoes = [sent]
+    expect(failPendingEcho(echoes, 'rate_limited')).toBe(echoes)
   })
 })

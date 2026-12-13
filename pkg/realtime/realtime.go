@@ -112,3 +112,11 @@ const EventNoticeCreated = "notice.created"
 // user_events、不占事件 seq 序列，由长轮询的透传旁路立即投递给前端；终稿
 // 由 agent.message 权威落库，断线/重连不补发 delta。
 const EventAgentDelta = "agent.delta"
+
+// EventAgentMessageRejected / EventAgentSessionRejected 是代理拒绝的唤醒
+// 信号（票 27）：与 agent.message 同一模式——权威载荷已落 user_events，
+// 这里只唤醒长轮询立即重查。事件类型字符串与 model.UserEventType 同值。
+const (
+	EventAgentMessageRejected = "agent.message_rejected"
+	EventAgentSessionRejected = "agent.session_rejected"
+)

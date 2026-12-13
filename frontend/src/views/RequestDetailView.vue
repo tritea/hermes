@@ -220,6 +220,13 @@ function goBack(): void {
         </div>
         <p class="request-detail__summary">{{ detail.summary }}</p>
 
+        <!-- 票 27：代理本机判定红色高风险——醒目警示条（yellow 维持现状）。 -->
+        <p
+          v-if="detail.agent_risk === 'red'"
+          class="request-detail__high-risk"
+          data-testid="request-high-risk"
+        >{{ t('request.agentHighRisk') }}</p>
+
         <RiskFlagList :flags="detail.risk_flags" />
 
         <!-- 桌面端两栏：左列命令与元信息，右列吸顶决策面板；窄宽度自动堆叠 -->
@@ -332,6 +339,17 @@ function goBack(): void {
 
   &__meta {
     margin: var(--sp-3) 0;
+  }
+
+  // 票 27：本机判定高风险——实心红条（与对话内审批卡同一视觉）。
+  &__high-risk {
+    margin: var(--sp-2) 0 0;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--radius-sm);
+    background: var(--danger, #e5484d);
+    color: #fff;
+    font-size: var(--fs-13);
+    font-weight: 700;
   }
 
   &__wait-label {

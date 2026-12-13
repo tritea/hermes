@@ -178,6 +178,10 @@ type RequestView struct {
 	// AgentChallenge 是代理随 permission.request 发来的签名挑战（票 24，
 	// 方向 2，可选）：网页用本地保存的代理公钥验签，失败即禁用批准。
 	AgentChallenge *RequestAgentChallenge
+	// AgentRisk / AgentRiskReasons 是代理在本机判定的风险分级与原因
+	// （票 27）：green/yellow/red；只随 pending 请求的内存挑战存在。
+	AgentRisk        string
+	AgentRiskReasons []string
 }
 
 // RequestAgentChallenge 是 permission.request 的代理签名挑战（票 24）：

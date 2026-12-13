@@ -200,6 +200,8 @@ export default {
     expand: '展开',
     collapse: '收起',
     riskTitle: '高风险写法',
+    // 票 27：代理本机判定红色高风险时的醒目警示条（收件箱请求详情）。
+    agentHighRisk: '本机判定：高风险操作',
     decisionTitle: '决策',
     decidedAs: '决策结果',
     decisionMessage: '附言',
@@ -313,6 +315,26 @@ export default {
     chatEcho_failed: '发送失败',
     chatEchoResend: '重发',
     chatEchoDismiss: '撤下',
+    // 票 27：远程助手拒绝 message.send——回显从“发送中”转“未送达：<原因>”。
+    chatEchoRejected: '未送达：{reason}',
+    chatEchoRejectedToast: '这条消息没能送到：{reason}',
+    // 票 27：远程助手拒绝 session.start / session.resume（会话已收敛“已结束”）。
+    chatSessionRejected: '对话没能建立：{reason}',
+    // 票 27：远程助手在本机暂停（急停）——对话禁用发送，恢复后自动解除。
+    chatPaused: '远程助手已在电脑上暂停，需要在电脑上恢复后才能继续',
+    // 票 27：拒绝原因封闭词汇的白话文案（code 由服务端下发，只增不改）。
+    chatReject_pairing_required: '这台电脑要求先完成设备配对',
+    chatReject_invalid_signature: '这次请求没有通过电脑的验证',
+    chatReject_invalid_approval: '这次批准没有通过电脑的验证',
+    chatReject_agent_paused: '远程助手已在电脑上暂停',
+    chatReject_mode_off: '远程助手已关闭远程操作',
+    chatReject_rate_limited: '操作太频繁，请稍后再试',
+    chatReject_session_limit: '同时在运行的对话太多',
+    chatReject_folder_not_allowed: '这个文件夹不在允许的范围内',
+    chatReject_session_active_locally: '这个对话可能正在电脑上运行',
+    chatReject_unknown_session: '这个对话在电脑上已经结束',
+    chatReject_spawn_failed: '电脑上的助手没能启动这个对话',
+    chatReject_internal: '电脑上出了点问题，请稍后再试',
     chatGenerating: '正在生成…',
     chatAutoResumed: '会话已续开，消息已送达',
     // 对话内停止键（remote-agent 票 21，spec 决策 33）：打断当前生成（进程
@@ -339,6 +361,8 @@ export default {
     chatPermTampered: '这条请求未通过电脑签名验证，可能被篡改',
     chatPermNeedsPairing: '这条请求需要先在电脑上完成配对，才能批准',
     chatPermUnverified: '这条请求未通过验证，已阻止批准',
+    // 票 27：代理本机判定红色高风险时的醒目警示条。
+    chatPermHighRisk: '本机判定：高风险操作',
     chatNeedsPairing: '这台助手要求先完成设备配对；请在“设置 → 设备配对与安全”里配对后再发送',
     chatNeedsHTTPS: '发送需要 HTTPS（或 localhost）访问；请用安全连接打开本页后重试',
     chatPermDecided_approved: '已批准',
@@ -439,6 +463,8 @@ export default {
     createFailed: '创建失败',
     online: '在线',
     offline: '离线',
+    // 票 27：远程助手在本机急停。
+    paused: '已暂停',
     runningSessions: '{n} 个工作中',
     noOnlineAgent: '远程助手不在线，等它上线后再新建',
     // L1 助手卡片（票 17，spec 决策 26）：允许的文件夹数；L2 的空态；行
@@ -646,5 +672,8 @@ export default {
     write_claude_settings: '写入 .claude/settings.json',
     write_env_file: '写入 .env',
     use_sudo: '使用 sudo',
+    // 票 27：代理本机风险分级给出的原因（并入现有风险提示）。
+    out_of_whitelist: '访问了允许文件夹之外的路径',
+    disallowed_mcp: '使用了未获允许的外部工具',
   },
 } as const

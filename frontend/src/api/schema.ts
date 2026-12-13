@@ -56,6 +56,11 @@ export const StreamEventType = {
   // agent.message 回拉。载荷 {claude_session_id, stream_id, block_index,
   // text}，前端按 (stream_id||'noid')+':'+block_index 累积成流式气泡。
   AgentDelta: 'agent.delta',
+  // 远程助手拒绝的可见结果（remote-agent 票 27）：载荷
+  // {claude_session_id, code}。message_rejected 让等待回执的回显转“未送达”，
+  // session_rejected 让会话状态收敛“已结束”并提示原因。
+  AgentMessageRejected: 'agent.message_rejected',
+  AgentSessionRejected: 'agent.session_rejected',
 } as const
 
 // —— 认证与用户（api.md 第 5 节） ——
@@ -163,6 +168,10 @@ export const requestSummarySchema = z.object({
   wait_until: z.iso.datetime().nullable().optional(),
   seconds_left: z.number(),
   content_available: z.boolean().optional(),
+  // 票 27：代理本机风险分级（green/yellow/red）与原因；只随 pending 请求
+  // 的内存挑战存在，旧服务端/已结束请求缺键。
+  agent_risk: z.string().default('').optional(),
+  agent_risk_reasons: z.array(z.string()).default([]).optional(),
 })
 
 // agent_challenge 是代理随 permission.request 发来的签名挑战（票 24 方向 2）：
@@ -435,6 +444,8 @@ export const agentProxySchema = z.object({
   // 票 24：代理上报的本机指纹与签名门禁档位（网页据此提示配对/禁用发送）。
   proxy_fp: z.string().default('').optional(),
   require_signed: z.string().default('').optional(),
+  // 票 27：本机急停状态（网页助手卡片显示“已暂停”、对话禁用发送）。
+  paused: z.boolean().default(false).optional(),
 })
 
 // 可续开条目（GET /agent/resumable）：代理对白名单目录下本地 transcripts

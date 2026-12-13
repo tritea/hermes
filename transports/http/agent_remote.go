@@ -66,6 +66,8 @@ func (h *agentHandlers) listProxies(c *gin.Context) {
 			"running_sessions": row.RunningSessions,
 			"proxy_fp":         row.ProxyFP,
 			"require_signed":   row.RequireSigned,
+			// 票 27：本机急停状态（网页显示“已暂停”并禁用发送）。
+			"paused": row.Paused,
 		})
 	}
 	httpx.OK(c, http.StatusOK, items)

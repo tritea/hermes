@@ -169,7 +169,6 @@ func run() int {
 		Pairing:     &PairSessionFile{path: pairSessPath},
 	})
 	manager.cfg.Security.PauseFile = pauseFile
-	go manager.WatchPause(ctx, time.Second)
 
 	client := NewClient(ClientConfig{
 		ServerURL:         cfg.Server,
@@ -184,12 +183,22 @@ func run() int {
 	// 门禁档位（网页据此提示配对）+ 已配对设备清单 + 重报会话状态（断线
 	// 期间被标 ended 的行由重连纠正）。
 	announce := agentAnnouncer{client: client, folders: cfg.Folders, version: versionLine, log: logger,
-		proxyFP: identity.Fingerprint(), requireSigned: cfg.Security.Resolved().RequireSigned}
+		proxyFP: identity.Fingerprint(), requireSigned: cfg.Security.Resolved().RequireSigned,
+		// 票 27：announce 带急停状态（每次发送时读哨兵，连接时与状态切换
+		// 时都准确）。
+		paused: func() bool { return PauseActive(pauseFile) }}
 	client.cfg.OnConnected = func() {
 		announce.send()
 		announce.sendDevicesReport(manager)
 		manager.AnnounceStates()
 	}
+	// 票 27：急停状态切换时立即重发 announce（web 的“已暂停”自动出现/解除）。
+	// 在 WatchPause 启动前接好回调，避免与轮询协程的数据竞争。
+	manager.cfg.OnPauseChange = func(bool) { announce.send() }
+
+	// 急停轮询（票 23）：哨兵出现即打断会话并进入拒绝态；票 27 起状态切换
+	// 经 OnPauseChange 立即重发 announce。
+	go manager.WatchPause(ctx, time.Second)
 
 	// 连接循环放后台：信号到达时取消 ctx（断开 WS），主流程等它退出。
 	connDone := make(chan struct{})
@@ -269,6 +278,8 @@ type agentAnnouncer struct {
 	// 票 24：whitelist.announce 附带本机指纹与签名门禁档位（网页展示）。
 	proxyFP       string
 	requireSigned string
+	// 票 27：paused 是急停哨兵读数（每次发送时取，保证与切换同步）。
+	paused func() bool
 }
 
 func (a agentAnnouncer) send() {
@@ -278,6 +289,7 @@ func (a agentAnnouncer) send() {
 		ClaudeVersion: a.version,
 		ProxyFP:       a.proxyFP,
 		RequireSigned: a.requireSigned,
+		Paused:        a.paused != nil && a.paused(),
 	}
 	if err := a.client.Send(frame); err != nil {
 		a.log.Warn("failed to announce whitelist", "err", err)

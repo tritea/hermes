@@ -205,7 +205,34 @@ func New(cfg Config) *Service {
 	svc.registry.SetOfflineHook(svc.onOffline)
 	// 票 03：重连登记时补投离线期间排队的决策回执（断联兜底的另一半）。
 	svc.registry.SetOnlineHook(svc.flushPendingDecisions)
+	// 票 27：同 Token 的新连接替换旧连接时旧连接不会触发下线回调（见
+	// registry.register），在替换处补一次残留 running 对账。
+	svc.registry.SetReplacedHook(svc.reconcileActiveSessions)
 	return svc
+}
+
+// reconcileActiveSessions 把 Token 名下未结束的 running/waiting 行标 ended。
+// 只在“旧连接被新连接替换”时触发（票 27 实测：这条路径不会走下线回调，
+// 旧会话因此永远停在“正在工作”）。先标 ended 是安全的：代理认证通过后
+// 立刻重报存活会话（OnConnected → AnnounceStates），活行被 session.state
+// 写回 running（该路径清 ended_at），未重报的行保持 ended；idle 行走自己
+// 的状态上报，不在这里动。states 缺省（最小装配）时只跳过。
+func (s *Service) reconcileActiveSessions(tokenID string) {
+	if s.states == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	n, err := s.states.EndActiveSessionsByToken(ctx, tokenID, s.clock.Now())
+	if err != nil {
+		s.log.Warn("failed to reconcile active agent sessions on reconnect",
+			"token_id", tokenID, "err", err)
+		return
+	}
+	if n > 0 {
+		s.log.Info("reconciled stale running agent sessions on reconnect",
+			"token_id", tokenID, "rows", n)
+	}
 }
 
 // onOffline 在一条连接下线时跑：清白名单登记，并把该 Token 名下未结束的

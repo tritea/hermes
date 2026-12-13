@@ -238,6 +238,14 @@ func requestSummaryView(v *model.RequestView, now time.Time) gin.H {
 	if v.AgentChallenge != nil {
 		item["agent_challenge"] = v.AgentChallenge
 	}
+	// 票 27：代理本机风险分级随视图带出（红色显示醒目警示）。只在代理
+	// 给出判定时出现；旧数据/非代理请求没有该键。
+	if v.AgentRisk != "" {
+		item["agent_risk"] = v.AgentRisk
+	}
+	if len(v.AgentRiskReasons) > 0 {
+		item["agent_risk_reasons"] = append([]string(nil), v.AgentRiskReasons...)
+	}
 	return item
 }
 

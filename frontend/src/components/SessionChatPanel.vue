@@ -42,8 +42,10 @@ import type { AgentMessage, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import ChatPermissionCard from '@/components/ChatPermissionCard.vue'
 import { traceLabelKey } from '@/components/chatPermissions'
-import { makeEcho, reconcileEchoes } from '@/components/chatEchoModel'
+import { failPendingEcho, makeEcho, reconcileEchoes } from '@/components/chatEchoModel'
 import type { ChatEcho } from '@/components/chatEchoModel'
+import { rejectionOf, rejectionReasonKey } from '@/components/agentRejections'
+import type { AgentRejection } from '@/components/agentRejections'
 import { buildTimelineItems } from '@/components/chatTimeline'
 import type { TimelineItem } from '@/components/chatTimeline'
 import { toolStepOfMessage } from '@/components/chatToolSteps'
@@ -71,11 +73,15 @@ const props = withDefaults(
     // 票 24：会话工作目录——message.send 的签名载荷要绑 cwd（代理按它自动
     // 续开，cwd 对不上会被本机验签拒绝）。缺省空串，调用方应从会话详情带入。
     cwd?: string
+    // 票 27：所在远程助手在本机暂停（急停）——显示提示条并禁用发送；
+    // 查看历史、拒绝、停止不受限。
+    paused?: boolean
   }>(),
   {
     ended: false,
     fullHeight: false,
     cwd: '',
+    paused: false,
     signing: () => ({ proxyFP: '', requireSigned: '', paired: false, blocked: false, needsHTTPS: false }),
   },
 )
@@ -287,6 +293,20 @@ function isAgentMessageForSession(ev: StreamEvent): boolean {
   return payload.claude_session_id === props.sessionID
 }
 
+// rejectionOfEvent 只认本会话的代理拒绝事件（票 27）：载荷 {claude_session_id,
+// code}，未知码已收敛 internal，坏载荷返回 null（不触发 UI）。
+function rejectionOfEvent(ev: StreamEvent, type: string): AgentRejection | null {
+  if (ev.type !== type) return null
+  const rejection = rejectionOf(ev.payload)
+  if (rejection === null || rejection.sessionID !== props.sessionID) return null
+  return rejection
+}
+
+// rejectReasonText 原因码 → 白话文案（i18n）。
+function rejectReasonText(code: string): string {
+  return t(rejectionReasonKey(code))
+}
+
 // —— 权限卡的装配（remote-agent 票 09）——
 // IO 编排在 useChatPermCards（拉取/决策/事件并卡），时间线合成在
 // chatTimeline（纯函数）。这里只接线：pending 数量上报父层（工作台头部
@@ -397,7 +417,16 @@ watch(
     const fresh = realtime.events.filter((ev) => typeof ev.seq === 'number' && ev.seq > seenEventSeq)
     seenEventSeq = realtime.lastSeq
     if (fresh.some(isAgentMessageForSession)) enqueuePull({ clearStreamingAfter: true })
-    for (const ev of fresh) onStreamEvent(ev)
+    for (const ev of fresh) {
+      onStreamEvent(ev)
+      // 票 27：远程助手拒绝 message.send——仍在等回执的回显转“未送达：
+      // <原因>”（不会再有回放行到达，不能继续假装发送中）。
+      const rejection = rejectionOfEvent(ev, StreamEventType.AgentMessageRejected)
+      if (rejection !== null) {
+        echoes.value = failPendingEcho(echoes.value, rejection.code)
+        showToast(t('sessions.chatEchoRejectedToast', { reason: rejectReasonText(rejection.code) }))
+      }
+    }
   },
 )
 
@@ -577,7 +606,13 @@ watch(
             <div class="session-chat__bubble session-chat__bubble--echo">
               <span class="session-chat__echo-text">{{ item.echo.text }}</span>
               <span class="session-chat__echo-meta">
-                <span class="session-chat__echo-status" data-testid="chat-echo-status">{{ t(`sessions.chatEcho_${item.echo.status}`) }}</span>
+                <span class="session-chat__echo-status" data-testid="chat-echo-status">
+                  {{
+                    item.echo.status === 'failed' && item.echo.rejectCode !== undefined
+                      ? t('sessions.chatEchoRejected', { reason: rejectReasonText(item.echo.rejectCode) })
+                      : t(`sessions.chatEcho_${item.echo.status}`)
+                  }}
+                </span>
                 <template v-if="item.echo.status === 'failed'">
                   <button type="button" class="session-chat__echo-action" data-testid="chat-echo-resend" @click="resendEcho(item.echo)">
                     {{ t('sessions.chatEchoResend') }}
@@ -691,6 +726,11 @@ watch(
          缺省槽内容保持代理会话的现状。 -->
     <div class="session-chat__composer">
       <slot name="composer">
+        <!-- 票 27：所在远程助手在本机暂停（急停）——说明原因并禁用发送；
+             查看历史、拒绝、停止不受限（停止键仍在运行态显示）。 -->
+        <span v-if="paused" class="session-chat__paused" data-testid="chat-paused">
+          {{ t('sessions.chatPaused') }}
+        </span>
         <span v-if="props.signing.blocked" class="session-chat__blocked" data-testid="chat-signing-blocked">
           {{ t(props.signing.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing') }}
         </span>
@@ -713,7 +753,7 @@ watch(
             type="textarea"
             rows="1"
             autosize
-            :disabled="ended || props.signing.blocked"
+            :disabled="ended || props.signing.blocked || paused"
             :placeholder="t('sessions.chatPlaceholder')"
             data-testid="chat-input"
           />
@@ -741,7 +781,7 @@ watch(
             type="primary"
             size="small"
             :loading="sending"
-            :disabled="sending || ended || props.signing.blocked"
+            :disabled="sending || ended || props.signing.blocked || paused"
             data-testid="chat-send"
             @click="send"
           >

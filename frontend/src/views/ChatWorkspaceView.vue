@@ -29,6 +29,7 @@ import ChatSessionList from '@/components/ChatSessionList.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import SessionChatPanel from '@/components/SessionChatPanel.vue'
 import { pickForkAgent, sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
+import { rejectionOf, rejectionReasonKey } from '@/components/agentRejections'
 import { resumeTargetId } from '@/components/agentPanelModel'
 import { findProxyByTokenName, proxySigningStateOf, UNSIGNED_STATE } from '@/security/sessionSigning'
 import type { ProxySigningState } from '@/security/sessionSigning'
@@ -147,6 +148,15 @@ async function refreshSigningState(): Promise<void> {
   const proxy = findProxyByTokenName(proxies.value ?? [], detail.token_name)
   signingState.value = await proxySigningStateOf(proxy)
 }
+
+// sessionPaused 当前会话所在远程助手是否在本机暂停（票 27）：面板据此
+// 显示提示条并禁用发送（查看历史、拒绝、停止不受限）。
+const sessionPaused = computed(() => {
+  const detail = session.value
+  if (detail === null) return false
+  const proxy = findProxyByTokenName(proxies.value ?? [], detail.token_name ?? '')
+  return proxy?.paused === true
+})
 
 // forking 分叉请求在途：分叉卡转加载态并禁用，防重复提交（与发送的
 // sending 门同一风格）。
@@ -306,6 +316,11 @@ function touchesCurrentSession(ev: StreamEvent): boolean {
     const parsed = requestSummarySchema.safeParse(ev.payload)
     return parsed.success && parsed.data.session.id === sessionID.value
   }
+  // 票 27：建会话/续开被远程助手拒绝——会话行已被服务端收敛 ended，
+  // 这里重拉详情让状态徽标落到“已结束”。
+  if (ev.type === StreamEventType.AgentSessionRejected) {
+    return rejectionOf(ev.payload)?.sessionID === sessionID.value
+  }
   return false
 }
 
@@ -349,15 +364,25 @@ function goSessions(): void {
 // 拉平，不需要再反应一次）。
 let seenEventSeq = 0
 
+// proxyPoll 是代理面板的轻量轮询（票 27）：急停状态切换没有用户事件
+// （announce 只是连接帧），轮询 GET /agent/proxies 让“已暂停”提示条在
+// 恢复后自动解除，不依赖用户手动刷新。
+let proxyPoll: ReturnType<typeof setInterval> | null = null
+
 onMounted(() => {
   watchMedia()
   seenEventSeq = realtime.lastSeq
   void loadList()
   void loadSession()
+  proxyPoll = setInterval(() => {
+    if (sessionID.value !== '') void loadProxies().then(refreshSigningState)
+  }, 15000)
 })
 
 onBeforeUnmount(() => {
   unwatchMedia()
+  if (proxyPoll !== null) clearInterval(proxyPoll)
+  proxyPoll = null
 })
 
 // 路由参数变化（点行切换/返回列表）：重拉选中会话的详情；列表不重拉，
@@ -377,6 +402,14 @@ watch(
     if (fresh.some(touchesCurrentSession)) {
       void refreshSessionQuiet()
       void refreshListQuiet()
+    }
+    // 票 27：建会话/续开被拒的 toast（事务性提示；状态徽标由上面的
+    // 详情重拉收敛到“已结束”）。
+    for (const ev of fresh) {
+      if (ev.type !== StreamEventType.AgentSessionRejected) continue
+      const rejection = rejectionOf(ev.payload)
+      if (rejection === null || rejection.sessionID !== sessionID.value) continue
+      showToast(t('sessions.chatSessionRejected', { reason: t(rejectionReasonKey(rejection.code)) }))
     }
   },
 )
@@ -460,6 +493,7 @@ watch(
             :sessionID="sessionID"
             :running="session?.state === 'running'"
             :ended="session?.state === 'ended'"
+            :paused="sessionPaused"
             :signing="signingState"
             :cwd="session?.cwd ?? ''"
             @pending-change="onPendingChange"

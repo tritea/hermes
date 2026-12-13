@@ -31,6 +31,8 @@ type AnnouncedWhitelist struct {
 	ClaudeVersion string
 	ProxyFP       string
 	RequireSigned string
+	// Paused 是代理本机急停状态（票 27）：true 表示远程助手暂停接单。
+	Paused bool
 }
 
 // handleAnnounce 处理 whitelist.announce：按 Token 登记（连接级生命周期，
@@ -47,6 +49,7 @@ func (s *Service) handleAnnounce(tokenID string, frame Frame, watermark *int64) 
 		ClaudeVersion: frame.ClaudeVersion,
 		ProxyFP:       frame.ProxyFP,
 		RequireSigned: frame.RequireSigned,
+		Paused:        frame.Paused,
 	}
 	s.annMu.Unlock()
 	*watermark = frame.Seq
@@ -68,6 +71,7 @@ func (s *Service) Announced(tokenID string) (AnnouncedWhitelist, bool) {
 		ClaudeVersion: got.ClaudeVersion,
 		ProxyFP:       got.ProxyFP,
 		RequireSigned: got.RequireSigned,
+		Paused:        got.Paused,
 	}, true
 }
 

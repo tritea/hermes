@@ -24,6 +24,10 @@ const { t } = useI18n({ useScope: 'global' })
 // online 缺 online 键（旧服务端缺省）按离线处理，与 agentPanelModel 同一口径。
 const online = computed(() => props.proxy.online === true)
 
+// paused 是远程助手在本机急停（票 27）：卡片显示“已暂停”，对应对话禁用
+// 发送；缺键（旧服务端/离线）按未暂停处理。
+const paused = computed(() => props.proxy.paused === true)
+
 // folders 白名单根的去重副本（脏数据防御，folderOptions 同款）。
 const folders = computed(() => folderOptions(props.proxy))
 
@@ -52,6 +56,9 @@ const overflow = computed(() => Math.max(0, folders.value.length - previewLimit)
         :class="online ? 'proxy-card__state--online' : 'proxy-card__state--offline'"
         data-testid="agent-proxy-state"
       >{{ online ? t('agentPanel.online') : t('agentPanel.offline') }}</span>
+      <span v-if="paused" class="proxy-card__paused" data-testid="agent-proxy-paused">
+        {{ t('agentPanel.paused') }}
+      </span>
       <span class="proxy-card__running tabular" data-testid="agent-proxy-sessions">
         {{ t('agentPanel.runningSessions', { n: props.proxy.running_sessions ?? 0 }) }}
       </span>
@@ -135,6 +142,17 @@ const overflow = computed(() => Math.max(0, folders.value.length - previewLimit)
       background: var(--surface-2);
       color: var(--ink-4);
     }
+  }
+
+  // 已暂停（票 27）：警示色小徽标，与在线状态并列。
+  &__paused {
+    flex-shrink: 0;
+    font-size: var(--fs-11);
+    font-weight: 600;
+    border-radius: 6px;
+    padding: 1px 7px;
+    background: var(--warning-tint);
+    color: var(--warning);
   }
 
   &__running {

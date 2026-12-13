@@ -27,6 +27,9 @@ export interface ChatPermCard {
   challenge?: AgentChallenge
   challengeState?: ChallengeState
   toolInput?: unknown
+  // 票 27：代理本机风险分级（green/yellow/red），详情拉到后填；red 时
+  // 卡片显示醒目警示条。
+  agentRisk?: string
 }
 
 export interface ChatPermTrace {
@@ -74,6 +77,7 @@ export function upsertPermCard(cards: ChatPermCard[], item: RequestSummary): Cha
     challenge: previous.challenge,
     challengeState: previous.challengeState,
     toolInput: previous.toolInput,
+    agentRisk: previous.agentRisk,
   }
   return next
 }

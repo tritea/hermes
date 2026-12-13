@@ -454,6 +454,7 @@ func TestPermissionGate_TamperedInputRejected(t *testing.T) {
 	})
 	assert.Contains(t, texts, "PERM_DENIED")
 	assert.Contains(t, texts, "工具出错："+approvalRejectMessage, "验签失败回给 claude 的是 deny")
+	assert.Contains(t, texts, "批准未通过本机签名验证，已拒绝：Bash", "票 27：验签失败在对话里留说明行")
 	assert.Contains(t, errorCodesOf(frames), ErrInvalidApproval, "发 invalid_approval 错误帧给服务器")
 }
 

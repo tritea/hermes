@@ -18,6 +18,9 @@ export interface ChatEcho {
   // wasEnded 记发送时会话是否已结束（claude 进程退出）：这类消息走代理
   // 的自动续开（ADR-0014 原地续开），送达后给一次性提示。
   wasEnded: boolean
+  // rejectCode 是远程助手拒绝这条消息的原因码（票 27，封闭词汇）：
+  // 非空表示 failed 是“未送达：<原因>”，而不是普通发送失败。
+  rejectCode?: string
 }
 
 // makeEcho 构造一条发送中的副本。id 由调用方生成（crypto.randomUUID）。
@@ -46,4 +49,16 @@ export function reconcileEchoes(echoes: ChatEcho[], messages: AgentMessage[]): C
     return { ...echo, status: 'sent' as const, matchedSeq: hit.seq }
   })
   return changed ? next : echoes
+}
+
+// failPendingEcho 把最早一条仍在等待回执（sending）的副本转成“未送达”
+// （票 27）：远程助手拒绝了 message.send，不会再有回放行到达——继续显示
+// “发送中”就是假象。一条拒绝事件对应一条消息（事件载荷没有文本），多条
+// 在途时按发送顺序各拒一条。返回新数组；没有在途副本时原样返回。
+export function failPendingEcho(echoes: ChatEcho[], rejectCode: string): ChatEcho[] {
+  const index = echoes.findIndex((echo) => echo.status === 'sending')
+  if (index === -1) return echoes
+  const next = [...echoes]
+  next[index] = { ...next[index]!, status: 'failed' as const, rejectCode }
+  return next
 }

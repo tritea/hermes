@@ -136,6 +136,10 @@ type Frame struct {
 	Folders       []string `json:"folders,omitempty"` // whitelist.announce 的白名单目录
 	// ClaudeVersion 是 whitelist.announce 附带的 claude 版本（排障可见）。
 	ClaudeVersion string `json:"claude_version,omitempty"`
+	// Paused 是 whitelist.announce 附带的急停状态（票 27）：true 表示本机
+	// 急停哨兵激活，远程助手会拒绝一切远程指令。网页据此显示“已暂停”
+	// 并禁用发送（查看历史、拒绝、停止不受限）。
+	Paused bool `json:"paused,omitempty"`
 	// 以下为票 03 的权限转发字段。ToolUseID 是 can_use_tool 的
 	// tool_use_id（关联键，决策帧原样带回）；ToolInput 是工具输入的原样
 	// 字节（allow 的 updatedInput 从请求行回填，不经代理）；Decision 取
@@ -166,7 +170,9 @@ type Frame struct {
 	Dirs []DirEntry `json:"dirs,omitempty"`
 	// Error 是错误帧的错误键（unknown_frame / invalid_frame / bad_frame /
 	// unknown_session / internal / mode_off / agent_paused / rate_limited，
-	// 票 23）；Received 回显收到的未知帧类型。
+	// 票 23；票 27 起配对/签名门禁的拒绝也走这里）；Received 回显收到的
+	// 帧型；SessionRowID（见上）带回被拒指令的会话行 ID，服务器据此把
+	// 拒绝变成可见结果。
 	Error    string `json:"error,omitempty"`
 	Received string `json:"received,omitempty"`
 	// 以下为票 23 的安全字段（只增不改）。Risk/RiskReasons 是代理在本机

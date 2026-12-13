@@ -59,6 +59,8 @@ func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame,
 			if frame.Error == ErrInvalidSignatureAgent || frame.Error == ErrInvalidApprovalAgent {
 				s.alertSecurity(ctx, tok.UserID, frame)
 			}
+			// 票 27：把会话/消息类拒绝变成用户可见结果（收敛 ended、发事件）。
+			s.handleAgentError(ctx, tok, frame)
 		}
 		// WHY 推进水位：代理的出站写循环给每一帧盖连接内自增 seq，保活帧
 		// 与错误回执也消耗序号（agent/client.go 的 clientSeq）。这里不推进

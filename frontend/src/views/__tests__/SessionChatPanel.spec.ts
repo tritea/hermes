@@ -908,6 +908,75 @@ describe('发送回显对账（票 10）', () => {
     expect(wrapper.findAll('[data-testid="chat-echo"]')).toHaveLength(0)
   })
 
+  it('远程助手拒绝 message.send：等待回执的回显转“未送达：<原因>”，可撤下（票 27）', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanel()
+    await flush()
+    await wrapper.find('[data-testid="chat-input"] textarea').setValue('发不出去的消息')
+    await wrapper.find('[data-testid="chat-send"]').trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="chat-echo"]').attributes('data-status')).toBe('sending')
+
+    dispatchEvent({
+      seq: 1,
+      type: StreamEventType.AgentMessageRejected,
+      ref_id: 'sess-1',
+      payload: { claude_session_id: 'sess-1', code: 'agent_paused' },
+      created_at: '2026-01-02T00:00:00Z',
+    })
+    await flush()
+
+    const echo = wrapper.find('[data-testid="chat-echo"]')
+    expect(echo.attributes('data-status')).toBe('failed')
+    expect(echo.find('[data-testid="chat-echo-status"]').text()).toBe('未送达：远程助手已在电脑上暂停')
+    expect(echo.find('[data-testid="chat-echo-dismiss"]').exists()).toBe(true)
+
+    await echo.find('[data-testid="chat-echo-dismiss"]').trigger('click')
+    await flush()
+    expect(wrapper.findAll('[data-testid="chat-echo"]')).toHaveLength(0)
+  })
+
+  it('其他会话的拒绝事件不影响本会话回显（票 27）', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanel()
+    await flush()
+    await wrapper.find('[data-testid="chat-input"] textarea').setValue('等回执')
+    await wrapper.find('[data-testid="chat-send"]').trigger('click')
+    await flush()
+
+    dispatchEvent({
+      seq: 1,
+      type: StreamEventType.AgentMessageRejected,
+      ref_id: 'other-sess',
+      payload: { claude_session_id: 'other-sess', code: 'agent_paused' },
+      created_at: '2026-01-02T00:00:00Z',
+    })
+    await flush()
+    expect(wrapper.find('[data-testid="chat-echo"]').attributes('data-status')).toBe('sending')
+  })
+
+  it('所在远程助手暂停：提示条 + 输入禁用，运行态仍可停止（票 27）', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'sess-1', running: true, paused: true },
+    }) as VueWrapper
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-paused"]').text()).toContain('远程助手已在电脑上暂停')
+    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeDefined()
+    // 停止不受限：运行态仍是停止键。
+    expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(true)
+  })
+
+  it('暂停且非运行态：发送键禁用（票 27）', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'sess-1', running: false, paused: true },
+    }) as VueWrapper
+    await flush()
+    expect(wrapper.find('[data-testid="chat-send"]').attributes('disabled')).toBeDefined()
+  })
+
   it('发送到已结束会话：面板禁用发送（自动续开由 Go 侧用例与实测覆盖）', async () => {
     listSessionMessages.mockResolvedValue(pageOf([]))
     const wrapper = mountPanel(false, true) // ended

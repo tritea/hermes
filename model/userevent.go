@@ -41,6 +41,14 @@ const (
 	// payload 只带 claude_session_id 与 max_seq（轻量信号）：客户端按
 	// REST 增量接口按 seq 拉取，事件本身不带消息内容。
 	UserEventAgentMessage UserEventType = "agent.message"
+	// UserEventAgentMessageRejected 远程助手拒绝了 message.send（票 27）：
+	// payload {claude_session_id, code}，code 是封闭词汇（agent/reject.go）。
+	// 网页据此把仍等待回执的回显从“发送中”切到“未送达：<原因>”。
+	UserEventAgentMessageRejected UserEventType = "agent.message_rejected"
+	// UserEventAgentSessionRejected 远程助手拒绝了 session.start / session.resume
+	// （票 27）：payload {claude_session_id, code}。对应会话行已被服务器标
+	// ended，网页据此收敛状态徽标并提示原因。
+	UserEventAgentSessionRejected UserEventType = "agent.session_rejected"
 )
 
 // ValidUserEventType 报告类型是否在封闭词汇内。边界校验用：
@@ -53,7 +61,9 @@ func ValidUserEventType(t string) bool {
 		UserEventNoticeUpdated,
 		UserEventSessionUpdated,
 		UserEventInstructionUpdated,
-		UserEventAgentMessage:
+		UserEventAgentMessage,
+		UserEventAgentMessageRejected,
+		UserEventAgentSessionRejected:
 		return true
 	}
 	return false

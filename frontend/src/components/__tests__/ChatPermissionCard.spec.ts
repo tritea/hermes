@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import ChatPermissionCard from '@/components/ChatPermissionCard.vue'
 import { mountWithApp } from '@/test-utils/mount'
 
-function card(challengeState?: 'verified' | 'invalid' | 'no_pairing') {
+function card(challengeState?: 'verified' | 'invalid' | 'no_pairing', agentRisk?: string) {
   return {
     id: 'req-1',
     toolName: 'Bash',
@@ -16,11 +16,12 @@ function card(challengeState?: 'verified' | 'invalid' | 'no_pairing') {
     deciding: false,
     contentText: 'echo hi',
     challengeState,
+    agentRisk,
   }
 }
 
-function mountCard(challengeState?: 'verified' | 'invalid' | 'no_pairing') {
-  return mountWithApp(ChatPermissionCard, { props: { card: card(challengeState), denyOnTimeout: false } })
+function mountCard(challengeState?: 'verified' | 'invalid' | 'no_pairing', agentRisk?: string) {
+  return mountWithApp(ChatPermissionCard, { props: { card: card(challengeState, agentRisk), denyOnTimeout: false } })
 }
 
 describe('ChatPermissionCard 的挑战验签状态（票 24）', () => {
@@ -54,5 +55,17 @@ describe('ChatPermissionCard 的挑战验签状态（票 24）', () => {
   it('旧助手（无挑战）：保持原行为，批准可点', async () => {
     const wrapper = mountCard(undefined)
     expect(wrapper.find('[data-testid="chat-perm-allow"]').attributes('disabled')).toBeUndefined()
+  })
+})
+
+describe('ChatPermissionCard 的本机风险分级（票 27）', () => {
+  it('红色：显示醒目警示条', () => {
+    const wrapper = mountCard('verified', 'red')
+    expect(wrapper.find('[data-testid="chat-perm-high-risk"]').text()).toBe('本机判定：高风险操作')
+  })
+
+  it('黄色/绿色：不显示警示条（维持现状）', () => {
+    expect(mountCard('verified', 'yellow').find('[data-testid="chat-perm-high-risk"]').exists()).toBe(false)
+    expect(mountCard('verified', 'green').find('[data-testid="chat-perm-high-risk"]').exists()).toBe(false)
   })
 })

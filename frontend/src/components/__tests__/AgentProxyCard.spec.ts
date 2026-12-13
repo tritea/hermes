@@ -85,6 +85,17 @@ describe('AgentProxyCard（票 17，spec 决策 26）', () => {
     expect(wrapper.emitted('open')).toBeUndefined()
   })
 
+  it('已暂停（票 27）：在线卡显示“已暂停”徽标', () => {
+    const wrapper = mountCard(card({ paused: true }))
+    expect(wrapper.find('[data-testid="agent-proxy-paused"]').text()).toBe('已暂停')
+    expect(wrapper.find('[data-testid="agent-proxy-row"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('未暂停/缺键：不渲染暂停徽标', () => {
+    expect(mountCard(card()).find('[data-testid="agent-proxy-paused"]').exists()).toBe(false)
+    expect(mountCard(card({ paused: false })).find('[data-testid="agent-proxy-paused"]').exists()).toBe(false)
+  })
+
   it('缺 online 键（旧服务端缺省）按离线处理', () => {
     const wrapper = mountCard(card({ online: undefined }))
     expect(wrapper.find('[data-testid="agent-proxy-state"]').text()).toBe('离线')

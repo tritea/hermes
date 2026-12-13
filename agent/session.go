@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -55,6 +56,10 @@ type SessionConfig struct {
 	Identity *Identity
 	Devices  *DeviceStore
 	Pairing  *PairSessionFile
+	// OnPauseChange 是急停状态切换回调（票 27）：PauseCheck 观察到
+	// false→true 或 true→false 时调用一次（锁外）。main 用它立即重发
+	// whitelist.announce（paused 字段），网页据此显示/解除“已暂停”。
+	OnPauseChange func(paused bool)
 }
 
 // sessionState 是代理侧会话状态（agentserver 的封闭词汇）。
@@ -197,9 +202,16 @@ func (m *SessionManager) Count() int {
 	return len(m.sessions)
 }
 
-// sessionError 回一帧错误（代理→服务器的 error 帧；服务器侧只记日志）。
+// sessionError 回一帧错误（代理→服务器的 error 帧）。票 27 起同帧带回
+// 被拒指令的会话行 ID（session_row_id）与帧型，服务器据此把拒绝路由成
+// 用户可见的结果（会话收敛 ended / 回显标未送达）。
 func (m *SessionManager) sessionError(frame agentserver.Frame, code string) {
-	m.SendFrame(agentserver.Frame{Type: agentserver.FrameError, Error: code, Received: frame.Type})
+	m.SendFrame(agentserver.Frame{
+		Type:         agentserver.FrameError,
+		Error:        code,
+		Received:     frame.Type,
+		SessionRowID: frame.SessionRowID,
+	})
 }
 
 // HandleCommand 处理服务器下发的一条指令帧（client 的读循环串行调用）。
@@ -310,10 +322,11 @@ func (m *SessionManager) handleResume(frame agentserver.Frame) {
 		m.cfg.Log.Warn("takeover rejected: transcript active recently",
 			"row_id", frame.SessionRowID, "claude_session_id", frame.ClaudeSessionID)
 		m.SendFrame(agentserver.Frame{
-			Type:     agentserver.FrameError,
-			Error:    "session_active_locally",
-			Received: frame.Type,
-			Message:  takeoverActiveReason,
+			Type:         agentserver.FrameError,
+			Error:        "session_active_locally",
+			Received:     frame.Type,
+			SessionRowID: frame.SessionRowID,
+			Message:      takeoverActiveReason,
 		})
 		return
 	}
@@ -866,6 +879,9 @@ func (m *SessionManager) relayPermission(sess *managedSession, ask permissionAsk
 			Reason:       denyReason,
 			SessionRowID: sess.rowID,
 		})
+		// 票 27：本机就地拒绝也要在远程对话里留痕——否则用户只看到一条
+		// 工具报错，不知道是本机策略挡下的。文本契约只增不改。
+		m.appendSystemNote(sess, fmt.Sprintf("本机安全策略已拒绝：%s（%s）", ask.ToolName, denyReason))
 		return
 	}
 	// 放行：请求帧带本机判定的 risk / risk_reasons（服务器与网页只展示）。
@@ -903,6 +919,8 @@ func (m *SessionManager) relayPermission(sess *managedSession, ask permissionAsk
 				decision.UpdatedInput = nil
 				decision.Interrupt = false
 				m.sessionError(decision, reason)
+				// 票 27：验签失败的批准在对话里留一行说明（文本契约只增不改）。
+				m.appendSystemNote(sess, fmt.Sprintf("批准未通过本机签名验证，已拒绝：%s", ask.ToolName))
 			}
 		}
 		m.cfg.Audit.Record(AuditEntry{
@@ -963,6 +981,26 @@ func (m *SessionManager) sendAppend(rowID string, batch []agentserver.IncomingMe
 		ClaudeSessionID: rowID,
 		Messages:        batch,
 	})
+}
+
+// appendSystemNote 立即上传一条 role=system 的对话说明（票 27）：本机策略
+// 拒绝与验签失败的批准走既有 messages.append 路径，远程对话里看得到为什么
+// 工具没执行。与轮次批量分开走（不经 sess.batch）：这是即时事件，不该等
+// 下一个轮边界。批内序号由 msgSeqCounter 锁内分配（与 toIncomingLocked
+// 同一来源）；SendFrame 的出站队列是并发安全的。
+func (m *SessionManager) appendSystemNote(sess *managedSession, text string) {
+	m.mu.Lock()
+	m.msgSeqCounter++
+	seq := m.msgSeqCounter
+	now := m.cfg.Clock.Now()
+	m.mu.Unlock()
+	m.sendAppend(sess.rowID, []agentserver.IncomingMessage{{
+		Role:        "system",
+		ContentType: "text",
+		Text:        text,
+		Seq:         seq,
+		CreatedAt:   uploadTime(now),
+	}})
 }
 
 // reportState 上报会话状态（代理→服务器的 session.state）。
@@ -1129,8 +1167,9 @@ func (m *SessionManager) allowMessageRate() bool {
 }
 
 // PauseCheck 复核急停哨兵（票 23）：哨兵新出现（false→true）时打断全部
-// 运行中的会话并落审计；哨兵清除即解除（不发任何东西——被打断的会话由
-// claude 吐 result 收尾，状态照常收敛）。
+// 运行中的会话并落审计；哨兵清除即解除（被打断的会话由 claude 吐 result
+// 收尾，状态照常收敛）。票 27 起状态切换（任一方向）额外经 OnPauseChange
+// 通知上层立即重发 whitelist.announce（paused 字段）。
 func (m *SessionManager) PauseCheck() bool {
 	active := PauseActive(m.cfg.Security.PauseFile)
 	m.mu.Lock()
@@ -1153,6 +1192,11 @@ func (m *SessionManager) PauseCheck() bool {
 		if err := p.Interrupt(); err != nil {
 			m.cfg.Log.Warn("failed to interrupt claude on pause", "err", err)
 		}
+	}
+	// 票 27：状态切换（任一方向）后立即通知上层重发 announce——网页的
+	// “已暂停”与禁用发送据此自动出现/解除，不靠下一次别的上报。
+	if active != was && m.cfg.OnPauseChange != nil {
+		m.cfg.OnPauseChange(active)
 	}
 	return active
 }

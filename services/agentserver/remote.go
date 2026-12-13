@@ -59,6 +59,9 @@ type AgentProxy struct {
 	// “需要配对”）；未上报为空串。
 	ProxyFP       string
 	RequireSigned string
+	// Paused 是代理当前连接上报的本机急停状态（票 27）：网页助手卡片显示
+	// “已暂停”、该助手的对话禁用发送。未上报（离线/旧代理）为 false。
+	Paused bool
 }
 
 // internalErr 是远程入口缺依赖时的兜底：生产装配恒有依赖，缺省只出现在
@@ -132,8 +135,10 @@ func (s *Service) ListProxies(ctx context.Context, userID string) ([]AgentProxy,
 			folders = ann.Folders
 		}
 		proxyFP, requireSigned := "", ""
+		paused := false
 		if ann, ok := s.Announced(tok.ID); ok {
 			proxyFP, requireSigned = ann.ProxyFP, ann.RequireSigned
+			paused = ann.Paused
 		}
 		out = append(out, AgentProxy{
 			AgentID:         tok.PublicID,
@@ -143,6 +148,7 @@ func (s *Service) ListProxies(ctx context.Context, userID string) ([]AgentProxy,
 			RunningSessions: counts[tok.ID],
 			ProxyFP:         proxyFP,
 			RequireSigned:   requireSigned,
+			Paused:          paused,
 		})
 	}
 	return out, nil

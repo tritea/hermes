@@ -29,6 +29,8 @@ export interface PermCardView {
   contentText: string
   // 票 24：代理挑战的本地验签结果（undefined=旧助手，无挑战）。
   challengeState?: ChallengeState
+  // 票 27：代理本机判定的风险分级（red 显示醒目警示条）。
+  agentRisk?: string
 }
 
 const props = defineProps<{ card: PermCardView; denyOnTimeout: boolean }>()
@@ -37,6 +39,9 @@ const emit = defineEmits<{ decide: [body: DecisionBody] }>()
 const { t } = useI18n({ useScope: 'global' })
 
 const isPending = computed(() => props.card.status === 'pending')
+
+// 票 27：代理本机判定为红色高风险——醒目警示条（yellow 维持现状）。
+const highRisk = computed(() => props.card.agentRisk === 'red')
 
 // 票 24（方向 2）：挑战验签失败或本机未配对时禁止批准（Deny 永远可用）；
 // 验签失败给出红色警告“可能被篡改”。
@@ -98,6 +103,11 @@ function submitDenyWithMessage(): void {
         data-testid="chat-perm-decided"
       >{{ t(`sessions.chatPermDecided_${props.card.status}`) }}</span>
     </header>
+
+    <!-- 票 27：本机判定高风险（红）的醒目警示条。 -->
+    <p v-if="highRisk" class="chat-perm__high-risk" data-testid="chat-perm-high-risk">
+      {{ t('sessions.chatPermHighRisk') }}
+    </p>
 
     <p class="chat-perm__summary">{{ props.card.summary }}</p>
 
@@ -256,6 +266,17 @@ function submitDenyWithMessage(): void {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     word-break: break-word;
+  }
+
+  // 票 27：本机判定高风险——实心红条，比普通提示更醒目。
+  &__high-risk {
+    margin: var(--sp-2) 0 0;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--radius-sm);
+    background: var(--danger, #e5484d);
+    color: #fff;
+    font-size: var(--fs-12);
+    font-weight: 700;
   }
 
   &__warn {

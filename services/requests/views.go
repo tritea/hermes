@@ -62,4 +62,32 @@ func (s *Service) attachChallenge(view *model.RequestView) {
 		ExpiresAt:   ch.ExpiresAt,
 		ProxySig:    ch.ProxySig,
 	}
+	// 票 27：代理本机判定随请求视图暴露（红色警示用），原因并入现有
+	// risk_flags——现有 UI 提示自动覆盖 out_of_whitelist/disallowed_mcp。
+	view.AgentRisk = ch.Risk
+	view.AgentRiskReasons = append([]string(nil), ch.RiskReasons...)
+	view.Request.RiskFlags = mergeRiskFlags(view.Request.RiskFlags, ch.RiskReasons)
+}
+
+// mergeRiskFlags 把代理原因去重并入现有风险标记（票 27）：保持原顺序，
+// 只追加不存在的项；输入不被改动（新切片）。请求行只用于回应，不改库。
+func mergeRiskFlags(existing, extra []string) []string {
+	merged := append([]string(nil), existing...)
+	for _, flag := range extra {
+		if flag == "" || containsFlag(merged, flag) {
+			continue
+		}
+		merged = append(merged, flag)
+	}
+	return merged
+}
+
+// containsFlag 报告列表里是否已有该标记。
+func containsFlag(flags []string, want string) bool {
+	for _, flag := range flags {
+		if flag == want {
+			return true
+		}
+	}
+	return false
 }
