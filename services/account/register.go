@@ -68,6 +68,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) error {
 		ID:        newID(),
 		UserID:    user.ID,
 		CodeHash:  codeHash,
+		Purpose:   model.EmailCodePurposeVerifyEmail,
 		ExpiresAt: now.Add(CodeTTL),
 		CreatedAt: now,
 	}

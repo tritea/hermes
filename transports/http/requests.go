@@ -15,6 +15,7 @@ import (
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/clock"
 	"git.podcode.net/podcode/hermes/pkg/httpx"
+	servicesauth "git.podcode.net/podcode/hermes/services/auth"
 	"git.podcode.net/podcode/hermes/services/requests"
 )
 
@@ -27,7 +28,7 @@ const (
 
 // registerRequestRoutes 挂请求与决策接口，全部要登录（api.md 第 3 节）。
 func registerRequestRoutes(r gin.IRouter, deps Deps) {
-	h := &requestHandlers{requests: deps.Requests, clock: deps.Clock, log: deps.Log}
+	h := &requestHandlers{requests: deps.Requests, auth: deps.Auth, clock: deps.Clock, log: deps.Log}
 	// r 已是 /api/v1 组（router.go），这里只挂 /requests 前缀。
 	// stats 与 export.csv 是 /requests 下的静态段，与 /:id 参数段共存。
 	g := r.Group("/requests", requestMeta(), requireAuth(deps))
@@ -49,6 +50,7 @@ type requestsService interface {
 
 type requestHandlers struct {
 	requests requestsService
+	auth     *servicesauth.Service
 	clock    clock.Clock // 列表与详情的 seconds_left 用
 	log      *slog.Logger
 }
@@ -156,6 +158,11 @@ func (h *requestHandlers) decide(c *gin.Context) {
 		httpx.Error(c, 400, model.CodeValidationFailed, "请求体无法解析为合法 JSON")
 		return
 	}
+	// 拒绝与交回永远免拦截（止损通道）；批准权限与回答提问会让本机 AI
+	// 继续执行内容，属于高危操作（票 26）。
+	if decisionRequiresStepUp(in) && !requireStepUp(c, h.auth, h.log) {
+		return
+	}
 	req, err := h.requests.ApplyDecision(c.Request.Context(), userIDOf(c), c.Param("id"), in, decisionViaOf(c))
 	if err != nil {
 		if errors.Is(err, requests.ErrRequestNotPending) {
@@ -166,6 +173,13 @@ func (h *requestHandlers) decide(c *gin.Context) {
 		return
 	}
 	httpx.OK(c, 200, gin.H{"status": req.Status, "response_status": req.ResponseStatus})
+}
+
+// decisionRequiresStepUp 报告一次决策是否需要先通过邮箱安全验证：
+// allow（权限批准与计划批准）和 answer（回答提问后 AI 会继续执行）需要；
+// deny 与 handback 是止损/交回本地的通道，永远放行。
+func decisionRequiresStepUp(in model.DecisionInput) bool {
+	return in.Type == model.DecisionTypeAllow || in.Type == model.DecisionTypeAnswer
 }
 
 // decisionViaOf 记录决策来源。网页与 API 客户端共用同一个接口、用同一种

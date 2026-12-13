@@ -18,5 +18,8 @@ const (
 	CodePayloadTooLarge    = "payload_too_large"
 	CodeRateLimited        = "rate_limited"
 	CodeAgentOffline       = "agent_offline"
-	CodeInternal           = "internal"
+	// 高危操作邮箱二次验证（票 26）：未解锁时 403，账号被锁定时 429。
+	CodeStepUpRequired = "step_up_required"
+	CodeStepUpLocked   = "step_up_locked"
+	CodeInternal       = "internal"
 )

@@ -17,8 +17,11 @@ const (
 	SubjectPasswordReset    = "Hermes 重置口令"
 	SubjectNewDeviceLogin   = "Hermes 新设备登录提醒"
 	SubjectRefreshReuse     = "Hermes 安全提醒：登录已全部下线"
-	SubjectRequestPending   = "Hermes 有请求等待处理"
-	SubjectNoticeFinished   = "Hermes 提醒：一轮工作结束"
+	// 高危操作邮箱二次验证（票 26）。
+	SubjectStepUpCode     = "Hermes 邮箱安全验证码"
+	SubjectStepUpLocked   = "Hermes 安全提醒：高危操作已临时锁定"
+	SubjectRequestPending = "Hermes 有请求等待处理"
+	SubjectNoticeFinished = "Hermes 提醒：一轮工作结束"
 	// 提醒按类型分派主题（票 P2-02）：异常结束与本机确认各有自己的主题；
 	// 未知类型用中性主题，标题在正文里。
 	SubjectNoticeTurnFailed     = "Hermes 提醒：一轮工作异常结束"
@@ -105,6 +108,37 @@ type NoticeFinishedData struct {
 	Title  string
 	Source string
 	Link   string
+}
+
+// StepUpCodeData 是高危操作二次验证码邮件的数据：验证码、时间、客户
+// 地址、设备、有效期与尝试上限。验证码明文只出现在邮件里。
+type StepUpCodeData struct {
+	Code        string
+	Purpose     string
+	Time        string
+	IP          string
+	UserAgent   string
+	TTLMinutes  int
+	MaxAttempts int
+}
+
+// RenderStepUpCode 渲染高危操作二次验证码邮件正文。
+func RenderStepUpCode(data StepUpCodeData) (string, error) {
+	return render("step_up_code.txt", data)
+}
+
+// StepUpLockedData 是账号被锁定时的安全告警邮件数据。
+type StepUpLockedData struct {
+	Time        string
+	IP          string
+	UserAgent   string
+	MaxAttempts int
+	LockMinutes int
+}
+
+// RenderStepUpLocked 渲染账号被锁定的安全告警邮件正文。
+func RenderStepUpLocked(data StepUpLockedData) (string, error) {
+	return render("step_up_locked.txt", data)
 }
 
 // RenderRequestPending 渲染请求等待处理的邮件正文。

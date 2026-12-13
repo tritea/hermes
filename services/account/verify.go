@@ -44,7 +44,7 @@ func (s *Service) VerifyEmail(ctx context.Context, in VerifyInput) (model.Issued
 				"账号已被停用")
 		}
 	}
-	code, err := s.users.LatestEmailCodeByUser(ctx, user.ID)
+	code, err := s.users.LatestEmailCodeByUser(ctx, user.ID, model.EmailCodePurposeVerifyEmail)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			return model.IssuedLogin{}, invalidCode("验证码不正确或已过期")
@@ -84,12 +84,12 @@ func codeProblem(code *model.EmailCode, now time.Time) string {
 
 // registerFailedAttempt 记一次错码尝试；满 5 次时把验证码烧掉。
 func (s *Service) registerFailedAttempt(ctx context.Context, user *model.User, code *model.EmailCode) error {
-	attempts, err := s.users.BumpEmailCodeAttempts(ctx, user.ID, code.ID)
+	attempts, err := s.users.BumpEmailCodeAttempts(ctx, user.ID, code.ID, model.EmailCodePurposeVerifyEmail)
 	if err != nil {
 		return fmt.Errorf("failed to bump code attempts: %w", err)
 	}
 	if attempts >= CodeMaxAttempts {
-		_, _ = s.users.ConsumeEmailCodeByID(ctx, user.ID, code.ID, s.nowAt())
+		_, _ = s.users.ConsumeEmailCodeByID(ctx, user.ID, code.ID, model.EmailCodePurposeVerifyEmail, s.nowAt())
 		return invalidCode("错误次数过多，请重新获取验证码")
 	}
 	return invalidCode("验证码不正确")
@@ -100,7 +100,7 @@ func (s *Service) registerFailedAttempt(ctx context.Context, user *model.User, c
 func (s *Service) activateAndLogin(ctx context.Context, user *model.User, code *model.EmailCode, now time.Time) (model.IssuedLogin, error) {
 	var issued model.IssuedLogin
 	err := s.tx.WithinTx(ctx, func(ctx context.Context) error {
-		consumed, err := s.users.ConsumeEmailCodeByID(ctx, user.ID, code.ID, now)
+		consumed, err := s.users.ConsumeEmailCodeByID(ctx, user.ID, code.ID, model.EmailCodePurposeVerifyEmail, now)
 		if err != nil {
 			return err
 		}

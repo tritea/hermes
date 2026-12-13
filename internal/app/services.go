@@ -122,6 +122,13 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 	} else {
 		pushChannel = pushClient(cfg.WebPush)
 	}
+	// 高危操作邮箱二次验证（票 26）：配置开启但没有任何可用的发信渠道时
+	// 安全降级为关闭并打 WARN——守卫依赖邮件验证码，发不出信会把用户锁死。
+	stepUpEnabled := cfg.Auth.StepUp.Enabled
+	if stepUpEnabled && deps.Mail == nil && cfg.Mail.SMTP.Host == "" {
+		deps.Log.Warn("auth.step_up.enabled=true 但没有配置 SMTP，邮箱安全验证已安全降级为关闭")
+		stepUpEnabled = false
+	}
 	authSvc := servicesauth.New(servicesauth.Config{
 		Clock:      deps.Clock,
 		JWTSecret:  cfg.Auth.JWTSecret,
@@ -133,7 +140,15 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Hasher:     hasher,
 		Tx:         tx,
 		Mail:       sender,
-		Log:        deps.Log,
+		StepUp: servicesauth.StepUpConfig{
+			Enabled:        stepUpEnabled,
+			UnlockTTL:      cfg.Auth.StepUp.UnlockTTL,
+			CodeTTL:        cfg.Auth.StepUp.CodeTTL,
+			ResendCooldown: cfg.Auth.StepUp.ResendCooldown,
+			MaxAttempts:    cfg.Auth.StepUp.MaxAttempts,
+			LockDuration:   cfg.Auth.StepUp.LockDuration,
+		},
+		Log: deps.Log,
 	})
 	// 注册开关（票 14）：account 的注册闸门读 system_settings 行。装配层的
 	// 适配器解开 account 与 admin 之间的循环（admin 需要 account 做重置

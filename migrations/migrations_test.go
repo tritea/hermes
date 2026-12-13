@@ -223,3 +223,67 @@ func TestUp00012_AddsTurnNoticeIdleMinutes(t *testing.T) {
 	require.NoError(t, db.QueryRow(`SELECT turn_notice_idle_minutes FROM user_settings WHERE user_id = 'u1'`).Scan(&threshold))
 	assert.Equal(t, 10, threshold, "旧设置行的在场阈值默认 10")
 }
+
+// TestUp00013_AddsStepUpGuardColumns 迁移往返：版本 1 之后插入已有行，
+// 再执行版本 13，验证三张表的新列存在且旧行取到安全默认值（票 26）：
+// 已有验证码一律是 verify_email，解锁态与锁定态为空，失败计数为 0。
+func TestUp00013_AddsStepUpGuardColumns(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "mig13.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	require.NoError(t, SetDialect(goose.DialectSQLite3))
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00001(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	now := "2026-01-01T00:00:00Z"
+	_, err = db.Exec(`INSERT INTO users
+		(id, email, password_hash, role, status, created_at, updated_at)
+		VALUES ('u1', 'old@example.com', 'hash', 'user', 'active', ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO email_codes
+		(id, user_id, code_hash, attempts, expires_at, created_at)
+		VALUES ('c1', 'u1', 'hash', 0, ?, ?)`, now, now)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO login_sessions
+		(id, user_id, family_id, refresh_hash, user_agent, ip, last_seen_at, expires_at, created_at)
+		VALUES ('s1', 'u1', 's1', 'rh', 'ua', '1.1.1.1', ?, ?, ?)`, now, now, now)
+	require.NoError(t, err)
+
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00013(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	for table, columns := range map[string][]string{
+		"email_codes":    {"purpose", "login_session_id"},
+		"login_sessions": {"step_up_verified_until"},
+		"users":          {"step_up_fail_count", "step_up_locked_until"},
+	} {
+		for _, column := range columns {
+			var name string
+			require.NoError(t, db.QueryRow(
+				`SELECT name FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&name))
+			assert.Equal(t, column, name, "%s 缺少列 %s", table, column)
+		}
+	}
+
+	var purpose, loginSessionID string
+	require.NoError(t, db.QueryRow(`SELECT purpose, login_session_id FROM email_codes WHERE id = 'c1'`).
+		Scan(&purpose, &loginSessionID))
+	assert.Equal(t, "verify_email", purpose, "旧验证码按注册激活用途处理")
+	assert.Empty(t, loginSessionID)
+
+	var failCount int
+	var lockedUntil, verifiedUntil any
+	require.NoError(t, db.QueryRow(`SELECT step_up_fail_count, step_up_locked_until FROM users WHERE id = 'u1'`).
+		Scan(&failCount, &lockedUntil))
+	assert.Zero(t, failCount, "旧用户的二次验证失败计数默认 0")
+	assert.Nil(t, lockedUntil)
+	require.NoError(t, db.QueryRow(`SELECT step_up_verified_until FROM login_sessions WHERE id = 's1'`).
+		Scan(&verifiedUntil))
+	assert.Nil(t, verifiedUntil, "旧登录没有解锁态")
+}

@@ -70,6 +70,13 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("auth.jwt_secret", "")
 	v.SetDefault("auth.access_ttl", "2h")
 	v.SetDefault("auth.refresh_ttl", "720h")
+	// auth.step_up：高危操作邮箱二次验证（票 26）。
+	v.SetDefault("auth.step_up.enabled", true)
+	v.SetDefault("auth.step_up.unlock_ttl", "30m")
+	v.SetDefault("auth.step_up.code_ttl", "10m")
+	v.SetDefault("auth.step_up.resend_cooldown", "60s")
+	v.SetDefault("auth.step_up.max_attempts", 5)
+	v.SetDefault("auth.step_up.lock_duration", "30m")
 	// mail：必填项默认空值，Validate 报错
 	v.SetDefault("mail.smtp.host", "")
 	v.SetDefault("mail.smtp.port", 0)

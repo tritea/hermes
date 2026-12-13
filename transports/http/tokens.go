@@ -13,6 +13,7 @@ import (
 
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/httpx"
+	servicesauth "git.podcode.net/podcode/hermes/services/auth"
 	servicestoken "git.podcode.net/podcode/hermes/services/token"
 )
 
@@ -38,7 +39,7 @@ type updateTokenPolicyReq struct {
 
 // registerTokenRoutes 挂 Token 接口：requireAuth 通过后处理器从上下文取属主。
 func registerTokenRoutes(api gin.IRouter, deps Deps) {
-	h := &tokenHandlers{tokens: deps.Token, log: deps.Log}
+	h := &tokenHandlers{tokens: deps.Token, auth: deps.Auth, log: deps.Log}
 	g := api.Group("", requireAuth(deps))
 	g.POST("/tokens", h.create)
 	g.GET("/tokens", h.list)
@@ -49,6 +50,7 @@ func registerTokenRoutes(api gin.IRouter, deps Deps) {
 
 type tokenHandlers struct {
 	tokens *servicestoken.Service
+	auth   *servicesauth.Service
 	log    *slog.Logger
 }
 
@@ -70,6 +72,9 @@ type tokenHandlers struct {
 func (h *tokenHandlers) create(c *gin.Context) {
 	var req createTokenReq
 	if !bindJSON(c, &req) {
+		return
+	}
+	if !requireStepUp(c, h.auth, h.log) {
 		return
 	}
 	issued, err := h.tokens.Create(c.Request.Context(), userIDOf(c), servicestoken.CreateInput{

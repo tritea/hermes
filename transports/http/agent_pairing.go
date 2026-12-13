@@ -44,6 +44,11 @@ func (h *agentHandlers) pairProxy(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
+	// 票 26：配对会把新设备写进代理本机信任清单，属于高危操作，先过
+	// 邮箱二次验证（认证由中间件完成，守卫后才是归属校验与转发）。
+	if !requireStepUp(c, h.auth, h.log) {
+		return
+	}
 	result, err := h.agents.PairProxy(c.Request.Context(), userIDOf(c), c.Param("id"), agentserver.PairInput{
 		DeviceName:   req.DeviceName,
 		ClientPubKey: req.ClientPubKey,

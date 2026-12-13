@@ -17,8 +17,12 @@ type User struct {
 	EmailVerifiedAt *time.Time `gorm:"column:email_verified_at"`
 	QuotaMaxTokens  *int       `gorm:"column:quota_max_tokens"`
 	QuotaMaxHolds   *int       `gorm:"column:quota_max_holds"`
-	CreatedAt       time.Time  `gorm:"column:created_at;not null"`
-	UpdatedAt       time.Time  `gorm:"column:updated_at;not null"`
+	// 高危操作二次验证的账号级锁定状态（票 26）：连续输错验证码达到上限
+	// 后锁定一段时间，状态落在数据库里，重启服务也不会被清零。
+	StepUpFailCount   int        `gorm:"column:step_up_fail_count;not null;default:0"`
+	StepUpLockedUntil *time.Time `gorm:"column:step_up_locked_until"`
+	CreatedAt         time.Time  `gorm:"column:created_at;not null"`
+	UpdatedAt         time.Time  `gorm:"column:updated_at;not null"`
 }
 
 // 角色取值（system-design 1.1）。管理员同时也是普通用户（ADR-0005）。

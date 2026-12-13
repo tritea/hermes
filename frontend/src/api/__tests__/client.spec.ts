@@ -163,6 +163,76 @@ describe('api client', () => {
     expect(err?.retryAfter).toBe(42)
   })
 
+  it('403 step_up_required 验证通过后自动重试原请求一次', async () => {
+    let guardedCalls = 0
+    stubFetch((call) => {
+      if (call.url.endsWith('/tokens')) {
+        guardedCalls += 1
+        if (guardedCalls === 1) return jsonResponse(403, errEnvelope('step_up_required', '请先完成邮箱安全验证'))
+        return jsonResponse(201, okEnvelope({ id: 't1' }))
+      }
+      throw new Error(`unexpected ${call.url}`)
+    })
+    const storage = await import('@/api/storage')
+    storage.setTokens('a1', 'r1')
+    const client = await freshClient()
+    // client 与 gate 取自同一次模块注册表：注册的解析器会被 client 看到。
+    const gate = await import('@/api/stepUpGate')
+    const resolver = vi.fn(async () => true)
+    gate.setStepUpResolver(resolver)
+
+    const result = await client.request({ method: 'POST', path: '/tokens', body: { name: 'x' }, schema: z.unknown() })
+
+    expect(resolver).toHaveBeenCalledTimes(1)
+    // 验证通过后只重试一次。
+    expect(guardedCalls).toBe(2)
+    expect(result.data).toEqual({ id: 't1' })
+  })
+
+  it('取消邮箱安全验证：原请求以友好消息失败，不重试', async () => {
+    let guardedCalls = 0
+    stubFetch((call) => {
+      if (call.url.endsWith('/tokens')) {
+        guardedCalls += 1
+        return jsonResponse(403, errEnvelope('step_up_required', '请先完成邮箱安全验证'))
+      }
+      throw new Error(`unexpected ${call.url}`)
+    })
+    const storage = await import('@/api/storage')
+    storage.setTokens('a1', 'r1')
+    const client = await freshClient()
+    const gate = await import('@/api/stepUpGate')
+    gate.setStepUpResolver(async () => false)
+
+    const err = await client
+      .request({ method: 'POST', path: '/tokens', body: { name: 'x' }, schema: z.unknown() })
+      .then(() => null)
+      .catch((e: ApiError) => e)
+
+    expect(err?.code).toBe('step_up_required')
+    expect(err?.message).toContain('邮箱安全验证')
+    // 用户取消后不得自动重试。
+    expect(guardedCalls).toBe(1)
+  })
+
+  it('验证接口自身的 403 不进入弹窗拦截', async () => {
+    stubFetch(() => jsonResponse(403, errEnvelope('step_up_required', '请先完成邮箱安全验证')))
+    const storage = await import('@/api/storage')
+    storage.setTokens('a1', 'r1')
+    const client = await freshClient()
+    const gate = await import('@/api/stepUpGate')
+    const resolver = vi.fn(async () => true)
+    gate.setStepUpResolver(resolver)
+
+    const err = await client
+      .request({ method: 'POST', path: '/auth/step-up/verify', body: { code: '123456' }, schema: z.unknown() })
+      .then(() => null)
+      .catch((e: ApiError) => e)
+
+    expect(err?.status).toBe(403)
+    expect(resolver).not.toHaveBeenCalled()
+  })
+
   it('204 无回应体按成功处理，data 为 null', async () => {
     const { client } = await stubAndImport()
     const result = await client.request({ method: 'DELETE', path: '/tokens/t1', schema: client.voidSchema })

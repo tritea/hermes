@@ -55,6 +55,39 @@ func TestSubjects_AreStable(t *testing.T) {
 	assert.True(t, strings.HasPrefix(SubjectVerificationCode, "Hermes"))
 }
 
+func TestRenderStepUpCode_ContainsCodeContextAndWarning(t *testing.T) {
+	body, err := RenderStepUpCode(StepUpCodeData{
+		Code:        "042917",
+		Purpose:     "远程操作",
+		Time:        "2026-01-01T00:00:00Z",
+		IP:          "1.2.3.4",
+		UserAgent:   "UA/1",
+		TTLMinutes:  10,
+		MaxAttempts: 5,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, body, "验证码：042917")
+	assert.Contains(t, body, "1.2.3.4")
+	assert.Contains(t, body, "UA/1")
+	assert.Contains(t, body, "10 分钟内有效")
+	assert.Contains(t, body, "尝试 5 次")
+	assert.Contains(t, body, "账号密码可能已泄露")
+}
+
+func TestRenderStepUpLocked_ContainsLockPolicyAndWarning(t *testing.T) {
+	body, err := RenderStepUpLocked(StepUpLockedData{
+		Time:        "2026-01-01T00:00:00Z",
+		IP:          "1.2.3.4",
+		UserAgent:   "UA/1",
+		MaxAttempts: 5,
+		LockMinutes: 30,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, body, "锁定 30 分钟")
+	assert.Contains(t, body, "连续 5 次")
+	assert.Contains(t, body, "账号密码可能已泄露")
+}
+
 func TestRenderRequestPending_SummaryOnly(t *testing.T) {
 	body, err := RenderRequestPending(RequestPendingData{
 		TokenName: "工作笔记本",

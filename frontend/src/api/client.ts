@@ -9,6 +9,7 @@ import { envelopeSchema, pageMetaSchema } from '@/api/schema'
 import type { PageMeta } from '@/api/schema'
 import { clearTokens, getAccessToken, getRefreshToken, setTokens } from '@/api/storage'
 import { emitAuthLost, emitAuthRecovered } from '@/api/authEvents'
+import { isStepUpError, resolveStepUp, shouldInterceptStepUp } from '@/api/stepUpGate'
 
 export const API_BASE = '/api/v1'
 
@@ -18,6 +19,17 @@ export const voidSchema = z.unknown()
 // refreshInFlight 是进行中的续期 Promise：并发 401 共享同一次续期，
 // 只有当它 settle 后仍未恢复才各自按掉线处理。
 let refreshInFlight: Promise<boolean> | null = null
+
+// stepUpCancelled 是用户取消或验证失败时的友好错误：保留原状态与错误码，
+// 换一句用户能理解的话，避免把后端的 403/429 原文直接弹给用户。
+function stepUpCancelled(error: ApiError): ApiError {
+  return new ApiError(
+    error.status,
+    error.code,
+    '需要先完成邮箱安全验证才能继续',
+    error.retryAfter,
+  )
+}
 
 // ApiError 是业务失败：带 HTTP 状态、稳定错误码与服务端给用户的消息
 // （api.md 第 2 节）。页面按 code 分支（如 request_not_pending），按
@@ -50,12 +62,22 @@ export interface RequestOptions<T> {
   anonymous?: boolean
 }
 
-// request 发一次 API 调用：401 → single-flight 续期 → 重试一次。
+// request 发一次 API 调用：401 → single-flight 续期 → 重试一次；
+// 403 step_up_required / 429 step_up_locked → 打开邮箱安全验证弹窗，
+// 验证通过后自动重试原请求一次（用户不用重填表单或重发消息）。
 export async function request<T>(options: RequestOptions<T>): Promise<ApiResult<T>> {
   const first = await attempt(options)
-  if (first.error !== null && first.error.status !== 401) throw first.error
   if (first.error === null) return { data: first.data as T, meta: first.meta }
+  if (isStepUpError(first.error) && shouldInterceptStepUp(options.path, options.anonymous)) {
+    const unlocked = await resolveStepUp(first.error)
+    if (!unlocked) throw stepUpCancelled(first.error)
+    const retried = await attempt(options)
+    if (retried.error !== null) throw retried.error
+    return { data: retried.data as T, meta: retried.meta }
+  }
+  // 匿名接口（注册、登录等）带回的 401 是业务失败，不触发续期。
   if (options.anonymous) throw first.error
+  if (first.error.status !== 401) throw first.error
   // 401：续期一次（并发共享），恢复则重试原请求，否则按 401 掉线。
   const recovered = await refreshOnce()
   if (!recovered) {

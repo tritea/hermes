@@ -94,6 +94,10 @@ func (h *agentHandlers) createSession(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
+	// 票 26：高危操作先过邮箱二次验证，再走票 24 的签名透传。
+	if !requireStepUp(c, h.auth, h.log) {
+		return
+	}
 	rowID, err := h.agents.CreateSession(c.Request.Context(), userIDOf(c), req.AgentID, req.Folder, req.Text, req.Auth)
 	if err != nil {
 		writeServiceError(c, h.log, err)
@@ -205,6 +209,10 @@ func (h *agentHandlers) listDirs(c *gin.Context) {
 func (h *agentHandlers) resumeSession(c *gin.Context) {
 	var req agentResumeReq
 	if !bindJSON(c, &req) {
+		return
+	}
+	// 票 26：高危操作先过邮箱二次验证，再走票 19 的模式归一与票 24 签名透传。
+	if !requireStepUp(c, h.auth, h.log) {
 		return
 	}
 	// mode 归一（票 19 方案 C）：mode 字段优先于旧 fork 布尔；缺省按旧布尔

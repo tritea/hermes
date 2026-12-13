@@ -107,6 +107,19 @@ export const issuedLoginSchema = z.object({
   user: userSchema,
 })
 
+// 高危操作邮箱二次验证状态（票 26）：required 表示服务端是否启用守卫；
+// unlocked 是当前登录是否已通过验证；时间与 retry_after 用于弹窗里的
+// 锁定倒计时（服务端未锁定时都是 null/0）。
+export const stepUpStatusSchema = z.object({
+  required: z.boolean(),
+  unlocked: z.boolean(),
+  expires_at: z.string().nullable(),
+  locked_until: z.string().nullable(),
+  retry_after: z.number(),
+})
+
+export type StepUpStatus = z.infer<typeof stepUpStatusSchema>
+
 // —— 首次初始化（票 01 契约） ——
 
 // SMTP 配置视图：status 只带出配置项，口令永远不回传（configured 表示

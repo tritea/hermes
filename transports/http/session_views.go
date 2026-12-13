@@ -15,12 +15,13 @@ import (
 	"git.podcode.net/podcode/hermes/pkg/httpx"
 	"git.podcode.net/podcode/hermes/services"
 	servicesagentserver "git.podcode.net/podcode/hermes/services/agentserver"
+	servicesauth "git.podcode.net/podcode/hermes/services/auth"
 	servicessessions "git.podcode.net/podcode/hermes/services/sessions"
 )
 
 // registerClaudeSessionRoutes 挂会话视图接口。
 func registerClaudeSessionRoutes(api gin.IRouter, deps Deps) {
-	h := &sessionViewHandlers{sessions: deps.Sessions, agents: deps.Agents, log: deps.Log}
+	h := &sessionViewHandlers{sessions: deps.Sessions, agents: deps.Agents, auth: deps.Auth, log: deps.Log}
 	limit := agentRateLimit(agentRateLimitOf(deps))
 	g := api.Group("", requestMeta(), requireAuth(deps))
 	g.GET("/sessions", h.list)
@@ -35,6 +36,7 @@ func registerClaudeSessionRoutes(api gin.IRouter, deps Deps) {
 type sessionViewHandlers struct {
 	sessions *servicessessions.Service
 	agents   *servicesagentserver.Service
+	auth     *servicesauth.Service
 	log      *slog.Logger
 }
 
@@ -226,6 +228,10 @@ func (h *sessionViewHandlers) sendMessage(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
+	// 票 26：发生内容是高危操作，先过邮箱二次验证；随后按票 24 透传签名。
+	if !requireStepUp(c, h.auth, h.log) {
+		return
+	}
 	if err := h.agents.SendMessage(c.Request.Context(), userIDOf(c), c.Param("id"), req.Text, req.Auth); err != nil {
 		writeServiceError(c, h.log, err)
 		return
@@ -237,7 +243,7 @@ func (h *sessionViewHandlers) sendMessage(c *gin.Context) {
 // 打断远程会话的当前生成——进程保留，claude 中断当前动作并回 result，状态
 // 随 idle 事件收敛；杀进程（结束会话）仍走会话详情的既有路径。校验链与
 // sendMessage 完全一致：登录用户、属主 404、source=agent 且代理在线 409
-// agent_offline；204 无正文。
+// agent_offline；204 无正文。打断是止损通道，永远免二次验证（票 26）。
 //
 // @Summary     打断远程会话当前生成
 // @Description 给属主一条远程会话（source=agent）打断当前生成（票 21，spec 决策 33）：校验链与发送端点完全一致（属主 404、非代理会话或代理离线 409 agent_offline），经代理通道下发 session.interrupt 帧——代理只 Interrupt 不关 stdin，进程保留、会话回到可继续状态；claude 吐出的 result 照常落库，状态经既有轮次事件收敛。幂等：已 idle 再点无害（claude 对空闲进程 Interrupt 无害）。

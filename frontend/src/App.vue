@@ -12,15 +12,20 @@ import { onAuthLost } from '@/api/authEvents'
 import { hasTokens } from '@/api/storage'
 import { startRealtime, stopRealtime } from '@/realtime/wiring'
 import SideNav from '@/components/SideNav.vue'
+import StepUpModal from '@/components/StepUpModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useRequestsStore } from '@/stores/requests'
 import { useNoticesStore } from '@/stores/notices'
 import { useRealtimeStore } from '@/stores/realtime'
+import { useStepUpStore } from '@/stores/stepUp'
 
 const { t, locale } = useI18n({ useScope: 'global' })
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const stepUp = useStepUpStore()
+// 注册请求层拦截器：全局只挂一个邮箱安全验证弹窗（票 26）。
+stepUp.install()
 
 // 文档标题跟随界面语言（浏览器标签页与 PWA 标题一致）。
 watchEffect(() => {
@@ -39,12 +44,17 @@ let offLost: (() => void) | null = null
 // 实时循环跟着登录态走：表单登录成功（isAuthed 翻转）立即启动循环——
 // 此前只有“启动时已有凭证”的 bootstrap 路径会启动，登录进来的会话
 // 没有长轮询，收件箱收不到 request.created/updated，只能靠手动刷新。
-// startRealtime/stopRealtime 都幂等，重复触发无副作用。
+// startRealtime/stopRealtime 都幂等，重复触发无副作用。登录后顺带拉一次
+// 邮箱安全验证状态：设置页的“已通过安全验证”指示器用它。
 watch(
   () => auth.isAuthed,
   (authed) => {
-    if (authed) startRealtime()
-    else stopRealtime()
+    if (authed) {
+      startRealtime()
+      stepUp.loadStatus().catch(() => undefined)
+    } else {
+      stopRealtime()
+    }
   },
 )
 
@@ -79,6 +89,8 @@ onBeforeUnmount(() => {
           <component :is="Component" />
         </transition>
       </router-view>
+      <!-- 邮箱安全验证弹窗：全局唯一，验证通过后原请求自动重试。 -->
+      <StepUpModal />
       <van-tabbar v-if="showTabbar" route placeholder>
         <van-tabbar-item to="/" icon="notes-o">{{ t('nav.inbox') }}</van-tabbar-item>
         <van-tabbar-item to="/history" icon="clock-o">{{ t('nav.history') }}</van-tabbar-item>

@@ -121,50 +121,66 @@ func TestUserStore_EmailCodeLifecycle(t *testing.T) {
 	ctx := context.Background()
 	db, store := openStore(t)
 	now := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
-	first := &model.EmailCode{ID: "c1", UserID: "u1", CodeHash: "h1", ExpiresAt: now.Add(time.Hour), CreatedAt: now}
+	first := &model.EmailCode{ID: "c1", UserID: "u1", CodeHash: "h1",
+		Purpose: model.EmailCodePurposeVerifyEmail, ExpiresAt: now.Add(time.Hour), CreatedAt: now}
 	require.NoError(t, store.CreateEmailCode(ctx, first))
 
-	got, err := store.LatestEmailCodeByUser(ctx, "u1")
+	got, err := store.LatestEmailCodeByUser(ctx, "u1", model.EmailCodePurposeVerifyEmail)
 	require.NoError(t, err)
 	assert.Equal(t, "c1", got.ID)
 
+	// 用途隔离：同一用户的 step_up 验证码不会顶掉注册验证码。
+	step := &model.EmailCode{ID: "c2", UserID: "u1", CodeHash: "h2",
+		Purpose: model.EmailCodePurposeStepUp, LoginSessionID: "s1",
+		ExpiresAt: now.Add(time.Hour), CreatedAt: now.Add(time.Second)}
+	require.NoError(t, store.CreateEmailCode(ctx, step))
+	got, err = store.LatestEmailCodeByUser(ctx, "u1", model.EmailCodePurposeVerifyEmail)
+	require.NoError(t, err)
+	assert.Equal(t, "c1", got.ID, "注册流程只看到 verify_email 用途")
+
 	// 属主隔离：别人的验证码查不到。
-	_, err = store.LatestEmailCodeByUser(ctx, "u2")
+	_, err = store.LatestEmailCodeByUser(ctx, "u2", model.EmailCodePurposeVerifyEmail)
 	require.ErrorIs(t, err, model.ErrNotFound, "user B 不能取到 user A 的验证码")
 
 	// 错误尝试计数。
-	attempts, err := store.BumpEmailCodeAttempts(ctx, "u1", "c1")
+	attempts, err := store.BumpEmailCodeAttempts(ctx, "u1", "c1", model.EmailCodePurposeVerifyEmail)
 	require.NoError(t, err)
 	assert.Equal(t, 1, attempts)
-	attempts, err = store.BumpEmailCodeAttempts(ctx, "u1", "c1")
+	attempts, err = store.BumpEmailCodeAttempts(ctx, "u1", "c1", model.EmailCodePurposeVerifyEmail)
 	require.NoError(t, err)
 	assert.Equal(t, 2, attempts)
 
-	// 条件消费：未消费时成功，重复消费返回 false。
-	consumed, err := store.ConsumeEmailCodeByID(ctx, "u1", "c1", now.Add(time.Minute))
+	// 条件消费：未消费时成功，重复消费返回 false；用途不符也不消费。
+	consumed, err := store.ConsumeEmailCodeByID(ctx, "u1", "c1", model.EmailCodePurposeStepUp, now.Add(time.Minute))
+	require.NoError(t, err)
+	assert.False(t, consumed, "用途不符时不能消费")
+	consumed, err = store.ConsumeEmailCodeByID(ctx, "u1", "c1", model.EmailCodePurposeVerifyEmail, now.Add(time.Minute))
 	require.NoError(t, err)
 	assert.True(t, consumed)
-	consumed, err = store.ConsumeEmailCodeByID(ctx, "u1", "c1", now.Add(time.Minute))
+	consumed, err = store.ConsumeEmailCodeByID(ctx, "u1", "c1", model.EmailCodePurposeVerifyEmail, now.Add(time.Minute))
 	require.NoError(t, err)
 	assert.False(t, consumed, "已消费的验证码不能再消费")
 
 	// 时间窗口计数。
-	count, err := store.CountEmailCodesCreatedSince(ctx, "u1", now.Add(-time.Minute))
+	count, err := store.CountEmailCodesCreatedSince(ctx, "u1", model.EmailCodePurposeVerifyEmail, now.Add(-time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), count)
-	count, err = store.CountEmailCodesCreatedSince(ctx, "u1", now.Add(time.Minute))
+	count, err = store.CountEmailCodesCreatedSince(ctx, "u1", model.EmailCodePurposeVerifyEmail, now.Add(time.Minute))
 	require.NoError(t, err)
 	assert.Zero(t, count, "窗口以后的创建不算")
 
 	// 作废全部未消费：不会碰已消费的行。
-	require.NoError(t, store.CreateEmailCode(ctx, &model.EmailCode{ID: "c2", UserID: "u1", CodeHash: "h2", ExpiresAt: now.Add(time.Hour), CreatedAt: now}))
-	require.NoError(t, store.ConsumeEmailCodesOf(ctx, "u1", now.Add(time.Minute)))
+	require.NoError(t, store.CreateEmailCode(ctx, &model.EmailCode{ID: "c3", UserID: "u1", CodeHash: "h3",
+		Purpose: model.EmailCodePurposeVerifyEmail, ExpiresAt: now.Add(time.Hour), CreatedAt: now}))
+	require.NoError(t, store.ConsumeEmailCodesOf(ctx, "u1", model.EmailCodePurposeVerifyEmail, now.Add(time.Minute)))
 	// 复用结构体前清零主键：GORM 会把已存在的主键当查询条件。
-	var c1, c2 model.EmailCode
+	var c1, c2, c3 model.EmailCode
 	require.NoError(t, db.Where("id = ?", "c1").First(&c1).Error)
 	require.NotNil(t, c1.ConsumedAt, "c1 保持已消费")
 	require.NoError(t, db.Where("id = ?", "c2").First(&c2).Error)
-	require.NotNil(t, c2.ConsumedAt, "c2 被作废")
+	require.Nil(t, c2.ConsumedAt, "step_up 验证码不被 verify_email 的作废操作影响")
+	require.NoError(t, db.Where("id = ?", "c3").First(&c3).Error)
+	require.NotNil(t, c3.ConsumedAt, "c3 被作废")
 }
 
 func TestUserStore_SettingsAndLoginSessionAndPasswordReset(t *testing.T) {

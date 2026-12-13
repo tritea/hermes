@@ -3,7 +3,7 @@
 // 节 PATCH /settings）、浏览器推送登记（Service Worker 订阅）、修改口令、
 // 语言切换、退出登录。推送未配置（服务端 404）或浏览器不支持时优雅降级：
 // 提示一句，不报错。
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast, showConfirmDialog, showSuccessToast } from 'vant'
@@ -24,12 +24,52 @@ import { useTokensStore } from '@/stores/tokens'
 import { useRequestsStore } from '@/stores/requests'
 import { useNoticesStore } from '@/stores/notices'
 import { useRealtimeStore } from '@/stores/realtime'
+import { useStepUpStore } from '@/stores/stepUp'
 import { stopRealtime } from '@/realtime/wiring'
 
 const { t, locale } = useI18n({ useScope: 'global' })
 const router = useRouter()
 const auth = useAuthStore()
 const tokens = useTokensStore()
+const stepUp = useStepUpStore()
+
+// —— 邮箱安全验证（票 26）：解锁状态与“立即锁定” ——
+// 剩余分钟数按全页共享的 now 计算，每 30 秒刷新一次；弹窗自己也有倒计时。
+const nowMs = ref(Date.now())
+let stepUpTicker: number | undefined
+
+onMounted(() => {
+  stepUp.loadStatus().catch(() => undefined)
+  stepUpTicker = window.setInterval(() => {
+    nowMs.value = Date.now()
+  }, 30_000)
+})
+
+onBeforeUnmount(() => {
+  if (stepUpTicker !== undefined) window.clearInterval(stepUpTicker)
+})
+
+function remainingMinutes(iso: string | null): number {
+  if (iso === null) return 0
+  const ms = Date.parse(iso) - nowMs.value
+  return Math.max(0, Math.ceil(ms / 60_000))
+}
+
+const stepUpUnlockedMinutes = computed(() => remainingMinutes(stepUp.expiresAt))
+const stepUpLockedMinutes = computed(() =>
+  stepUp.lockUntil > 0
+    ? Math.max(0, Math.ceil((stepUp.lockUntil - nowMs.value) / 60_000))
+    : remainingMinutes(stepUp.lockedUntil),
+)
+
+async function relockNow(): Promise<void> {
+  try {
+    await stepUp.relock()
+    showSuccessToast(t('stepUp.relocked'))
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('settings.changeFailed'))
+  }
+}
 
 // —— 通知渠道（api.md 第 10 节）：开关即部分更新，失败回滚 ——
 const settings = ref<UserSettings | null>(null)
@@ -472,6 +512,31 @@ async function signOut(): Promise<void> {
         </van-cell-group>
       </div>
 
+      <div v-if="stepUp.required" class="settings-page__section">
+        <h2 class="section-title">{{ t('stepUp.statusTitle') }}</h2>
+        <van-cell-group inset>
+          <van-cell
+            :title="t('stepUp.statusTitle')"
+            :label="stepUp.unlocked ? t('stepUp.statusUnlockedHint') : t('stepUp.statusRequired')"
+            data-testid="step-up-status"
+          >
+            <template #value>
+              <span v-if="stepUp.unlocked" class="settings-page__step-up-value">
+                {{ t('stepUp.statusUnlocked', { minutes: stepUpUnlockedMinutes }) }}
+              </span>
+              <span v-else-if="stepUpLockedMinutes > 0" class="settings-page__step-up-value">
+                {{ t('stepUp.statusLocked', { minutes: stepUpLockedMinutes }) }}
+              </span>
+            </template>
+            <template v-if="stepUp.unlocked" #right-icon>
+              <van-button size="mini" plain type="primary" data-testid="step-up-relock" @click="relockNow">
+                {{ t('stepUp.relock') }}
+              </van-button>
+            </template>
+          </van-cell>
+        </van-cell-group>
+      </div>
+
       <div class="settings-page__section">
         <h2 class="section-title">{{ t('settings.changePassword') }}</h2>
         <van-form @submit="changePassword">
@@ -774,6 +839,11 @@ async function signOut(): Promise<void> {
     font-size: var(--fs-13);
     color: var(--ink-3);
     padding-left: var(--sp-1);
+  }
+
+  &__step-up-value {
+    font-size: var(--fs-13);
+    color: var(--ink-2);
   }
 
   &__select {

@@ -89,6 +89,7 @@ func NewRouter(deps Deps) (*gin.Engine, error) {
 	api := r.Group("/api/v1", requestMeta(), bodyLimit(DefaultMaxBodyBytes))
 	registerSetupRoutes(api, deps)
 	registerAuthRoutes(api, deps)
+	registerStepUpRoutes(api, deps)
 	registerSessionRoutes(api, deps)
 	registerTokenRoutes(api, deps)
 	registerRequestRoutes(api, deps)

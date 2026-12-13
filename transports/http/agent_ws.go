@@ -15,6 +15,7 @@ import (
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/httpx"
 	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
+	servicesauth "git.podcode.net/podcode/hermes/services/auth"
 )
 
 // registerAgentRoutes 挂代理通道端点。WS 端点挂在 /api/v1 组下但**不带**
@@ -22,7 +23,7 @@ import (
 // 票 05b 的四个 REST 端点走登录态（requireAuth）：浏览器里操作当前用户的
 // 代理接入，与 WS 的首帧 Token 是两个不同的鉴权域。
 func registerAgentRoutes(api gin.IRouter, deps Deps) {
-	h := &agentHandlers{agents: deps.Agents, log: deps.Log}
+	h := &agentHandlers{agents: deps.Agents, auth: deps.Auth, log: deps.Log}
 	api.GET("/agent/ws", h.ws)
 
 	limit := agentRateLimit(agentRateLimitOf(deps))
@@ -65,6 +66,7 @@ func (h *agentHandlers) stopAllSessions(c *gin.Context) {
 
 type agentHandlers struct {
 	agents *agentserver.Service
+	auth   *servicesauth.Service
 	log    *slog.Logger
 }
 

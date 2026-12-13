@@ -13,13 +13,14 @@ import (
 
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/httpx"
+	servicesauth "git.podcode.net/podcode/hermes/services/auth"
 	"git.podcode.net/podcode/hermes/services/instructions"
 )
 
 // registerInstructionRoutes 挂指令接口：requireAuth 通过后处理器从上下文
 // 取属主。/sessions/{id}/instructions 与 /instructions/{id} 同组。
 func registerInstructionRoutes(api gin.IRouter, deps Deps) {
-	h := &instructionHandlers{instructions: deps.Instructions, log: deps.Log}
+	h := &instructionHandlers{instructions: deps.Instructions, auth: deps.Auth, log: deps.Log}
 	g := api.Group("", requireAuth(deps))
 	g.GET("/sessions/:id/instructions", h.list)
 	g.POST("/sessions/:id/instructions", h.create)
@@ -35,6 +36,7 @@ type instructionsService interface {
 
 type instructionHandlers struct {
 	instructions instructionsService
+	auth         *servicesauth.Service
 	log          *slog.Logger
 }
 
@@ -104,6 +106,9 @@ func (h *instructionHandlers) create(c *gin.Context) {
 	}
 	if req.OnPrompt != nil {
 		onPrompt = *req.OnPrompt
+	}
+	if !requireStepUp(c, h.auth, h.log) {
+		return
 	}
 	row, err := h.instructions.CreateWithDelivery(c.Request.Context(), userIDOf(c), c.Param("id"), req.Body, createdViaOf(), onStop, onPrompt)
 	if err != nil {

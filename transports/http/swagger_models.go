@@ -121,6 +121,21 @@ type EmailRequest struct {
 	Email string `json:"email"`
 }
 
+// StepUpVerifyRequest 是邮箱安全验证的请求体（票 26）。
+type StepUpVerifyRequest struct {
+	Code string `json:"code" example:"123456"`
+}
+
+// StepUpStatusPayload 是邮箱安全验证状态（票 26）：required 表示服务端
+// 是否启用守卫；unlocked 是当前登录是否已解锁。
+type StepUpStatusPayload struct {
+	Required    bool    `json:"required"`
+	Unlocked    bool    `json:"unlocked"`
+	ExpiresAt   *string `json:"expires_at"`
+	LockedUntil *string `json:"locked_until"`
+	RetryAfter  int64   `json:"retry_after"`
+}
+
 // VerifyEmailRequest 是验证邮箱的请求体。
 type VerifyEmailRequest struct {
 	Email string `json:"email"`

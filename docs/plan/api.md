@@ -29,6 +29,8 @@
 | 403 | `forbidden` | 凭证没有权限，例如用 API Token 访问非 hook 接口 |
 | 403 | `registration_closed` | 注册当前没有开放 |
 | 403 | `invalid_setup_code` | 首次初始化的初始化码不正确 |
+| 403 | `step_up_required` | 当前登录还没有通过邮箱安全验证，高危操作被拦下 |
+| 429 | `step_up_locked` | 邮箱安全验证连续输错达到上限，高危功能被临时锁定，`meta.retry_after` 给出秒数 |
 | 404 | `not_found` | 资源不存在，或不属于当前用户 |
 | 409 | `request_not_pending` | 请求已经结束，不再接受决策 |
 | 409 | `already_initialized` | 服务已完成初始化，初始化接口不再可用 |
@@ -121,11 +123,32 @@
 | `POST /auth/change-password` | `{current_password, new_password}` | 204，其它登录全部下线 |
 | `POST /auth/forgot-password` | `{email}` | 202，恒定回应 `{}` |
 | `POST /auth/reset-password` | `{token, new_password}` | 204，所有登录全部下线 |
+| `GET /auth/step-up/status` | | `{required, unlocked, expires_at, locked_until, retry_after}` |
+| `POST /auth/step-up/request` | | 202，恒定回应 `{}`，给当前用户邮箱发 6 位一次性验证码 |
+| `POST /auth/step-up/verify` | `{code}` | 200，解锁状态（形态同 status） |
+| `POST /auth/step-up/lock` | | 204，立即清空当前登录的解锁态 |
 
 - 注册、重发验证码、找回密码三个接口无论邮箱是否存在，回应都一样，避免被用来探测邮箱。
 - `user` 的形态：`{id, email, role, status, email_verified, created_at, settings}`。
 - 口令要求 8 到 128 个字符，不能与邮箱相同。
 - 重置链接的形态是 `<public_url>/reset-password#token=<令牌>`。令牌放在片段里，不会随请求发给服务器，也不会出现在来源页里。
+
+### 5.1 高危操作邮箱安全验证（票 26）
+
+云厂商级的二次验证：即使账号密码或登录凭证全部泄漏，操作远程助手、批准权限、创建接入码、修改密码等高危动作都要求当前登录先收一次邮箱验证码并解锁。
+
+- **解锁态绑定当前登录**（`login_sessions.step_up_verified_until`）：换设备、新登录、登出、到期或主动上锁立即失效；refresh 轮换把解锁态原样带到同一登录族的新行，不因续期丢失，也不会被延长。
+- **滑动续期**：`unlock_ttl` 默认 30 分钟；每次通过守卫的高危操作把到期时间延长到“现在 + `unlock_ttl`”。
+- **发码**：`code_ttl` 默认 10 分钟、`resend_cooldown` 默认 60 秒。同一登录重复发码会把上一条未用的验证码作废。验证码只存 Argon2id 散列，明文只出现在邮件里。
+- **失败锁定**：账号级累计失败次数（`users.step_up_fail_count`）在 10 分钟滚动窗口内达到 `max_attempts`（默认 5）时，烧毁当前验证码、把 `users.step_up_locked_until` 置为“现在 + `lock_duration`”（默认 30 分钟）、发安全告警邮件，并返回 429 `step_up_locked` + `meta.retry_after`。锁定期间禁止发码与验证；计数与锁定状态落库，服务重启不丢失。到期后自动恢复。
+- **受守卫保护的端点**（认证之后、业务处理之前拦截）：
+  - `POST /agent/sessions`、`POST /agent/sessions/resume`、`POST /sessions/{id}/messages`
+  - `POST /sessions/{id}/instructions`
+  - `POST /agent/proxies/{id}/pair`（票 24 设备配对，复用同一守卫）
+  - `POST /tokens`、`POST /auth/change-password`
+  - `POST /requests/{id}/decision`：**仅** `type=allow` 与 `type=answer`（批准权限/计划、回答提问后 AI 会继续执行）；`deny` 与 `handback` 永远免拦截。拒绝可以带附言或 `interrupt`，同样不拦。
+- **永远免拦截的止损通道**：所有只读接口、拒绝权限（`deny`）、打断/停止会话（`interrupt`/`stop`/`stop-all`）、退出登录，以及验证接口自身。
+- **安全降级**：`auth.step_up.enabled` 默认 true；没有可用 SMTP 时装配层把守卫关闭并打 WARN，不把用户锁在门外（status 返回 `required=false`）。
 
 ## 6. API Token 与 hook 配置
 

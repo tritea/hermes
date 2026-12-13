@@ -27,6 +27,12 @@ const (
 	AuditAdminQuotaChanged            = "admin.quota_changed"
 	AuditAdminResetEmailSent          = "admin.reset_email_sent"
 	AuditNotificationSuppressed       = "notification.suppressed"
+	// 高危操作邮箱二次验证（票 26）。
+	AuditAuthStepUpRequested = "auth.step_up_requested"
+	AuditAuthStepUpVerified  = "auth.step_up_verified"
+	AuditAuthStepUpFailed    = "auth.step_up_failed"
+	AuditAuthStepUpLocked    = "auth.step_up_locked"
+	AuditAuthStepUpRelocked  = "auth.step_up_relocked"
 )
 
 // 审计记录的 target_type 取值。v1 是用户与 API Token 两种：Token 动作

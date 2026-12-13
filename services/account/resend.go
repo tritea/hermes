@@ -45,13 +45,14 @@ func (s *Service) ResendCode(ctx context.Context, in ResendInput) error {
 	now := s.nowAt()
 	err = s.tx.WithinTx(ctx, func(ctx context.Context) error {
 		// 旧码立即作废：同一时刻只有一个有效验证码。
-		if err := s.users.ConsumeEmailCodesOf(ctx, user.ID, now); err != nil {
+		if err := s.users.ConsumeEmailCodesOf(ctx, user.ID, model.EmailCodePurposeVerifyEmail, now); err != nil {
 			return err
 		}
 		return s.users.CreateEmailCode(ctx, &model.EmailCode{
 			ID:        newID(),
 			UserID:    user.ID,
 			CodeHash:  codeHash,
+			Purpose:   model.EmailCodePurposeVerifyEmail,
 			ExpiresAt: now.Add(CodeTTL),
 			CreatedAt: now,
 		})

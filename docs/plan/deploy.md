@@ -92,3 +92,22 @@ hermes-agent --resume   # 解除急停
 
 - 每用户对"新建远程会话 / 续开 / 发消息"限流（令牌桶，默认每分钟 60 次、突发 20），超限回 `429 rate_limited`；服务器 YAML 用 `agent.rate_limit_per_minute` / `agent.rate_limit_burst` 调整（0 = 关闭）。打断与"停止全部"是安全操作，不限流。
 - 网页会话页有"停止全部远程对话"按钮：一次性给名下全部活跃远程会话下发停止。
+### 5.1 高危操作邮箱验证（Step-Up，票 26）
+
+票 26 的二次验证：远程操作、批准权限（`allow`/`answer`）、创建接入码、修改密码前，当前登录必须先收一次邮箱验证码解锁。`deny`、打断/停止会话、只读查看与退出登录永远免拦截。
+
+| 配置键 | 默认 | 说明 |
+|---|---|---|
+| `auth.step_up.enabled` | `true` | 总开关；没有可用 SMTP 时装配层自动关闭并打 WARN |
+| `auth.step_up.unlock_ttl` | `30m` | 解锁有效期，滑动续期：每次通过守卫的高危操作延长到“现在 + 本值” |
+| `auth.step_up.code_ttl` | `10m` | 验证码有效期 |
+| `auth.step_up.resend_cooldown` | `60s` | 同一登录两次发码的最小间隔 |
+| `auth.step_up.max_attempts` | `5` | 10 分钟滚动窗口内连续输错的上限 |
+| `auth.step_up.lock_duration` | `30m` | 达到上限后高危功能的锁定时长 |
+
+环境变量覆盖沿用 `HERMES_` 前缀，例如 `HERMES_AUTH_STEP_UP_ENABLED=false`、`HERMES_AUTH_STEP_UP_UNLOCK_TTL=30m`。
+
+- **必须有 SMTP**：验证码只发邮件。未配置 `mail.smtp.*` 且没有注入发信渠道时，服务会把守卫安全降级为关闭并记录 WARN——这是为了让部署失误不至于把管理员锁在门外。要启用二次验证，请先确认 `mail.smtp.host/port/from` 与加密方式可用，并实际收到过注册/找回邮件。
+- **锁定策略**：账号级累计输错达到 `max_attempts` 后烧毁当前验证码、锁定高危功能 `lock_duration`、发安全告警邮件；期间发码与验证都返回 429 `step_up_locked`，并带 `meta.retry_after`。失败计数与锁定时间在数据库里（`users.step_up_fail_count`、`users.step_up_locked_until`），重启服务不会清零。
+- **解锁态绑定登录**：存在 `login_sessions.step_up_verified_until`，换设备、新登录、登出、到期或主动上锁立即失效；refresh 轮换会把状态带到同一登录族的新行。
+- 前端遇到 403 `step_up_required` / 429 `step_up_locked` 会弹出统一的“邮箱安全验证”窗口，验证通过后自动重试原请求；设置页在已解锁时显示剩余时间与“立即锁定”。

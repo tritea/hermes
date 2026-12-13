@@ -79,7 +79,10 @@ func (s *Service) rotateInTx(ctx context.Context, old *model.LoginSession, user 
 		IP:          ip,
 		LastSeenAt:  now,
 		ExpiresAt:   now.Add(s.refreshTTL),
-		CreatedAt:   old.CreatedAt,
+		// 同一登录族内保持邮箱安全验证的解锁态：原样带过去，不延长到
+		// 新的到期时间——到期后仍然要重新验证。
+		StepUpVerifiedUntil: old.StepUpVerifiedUntil,
+		CreatedAt:           old.CreatedAt,
 	}
 	if err := s.sessions.CreateLoginSession(ctx, next); err != nil {
 		return model.IssuedLogin{}, err

@@ -39,11 +39,25 @@ type DatabaseConfig struct {
 	DSN    string `mapstructure:"dsn"`
 }
 
-// AuthConfig 是 Access Token 的签名密钥与有效期。
+// AuthConfig 是 Access Token 的签名密钥与有效期，以及高危操作二次验证
+// （票 26）的参数。
 type AuthConfig struct {
 	JWTSecret  string        `mapstructure:"jwt_secret"` // #nosec G117 -- 配置项本身就是机密
 	AccessTTL  time.Duration `mapstructure:"access_ttl"`
 	RefreshTTL time.Duration `mapstructure:"refresh_ttl"`
+	StepUp     StepUpConfig  `mapstructure:"step_up"`
+}
+
+// StepUpConfig 是云厂商级高危操作邮箱二次验证的参数（票 26）。
+// Enabled 默认为 true；未配置 SMTP 时装配层会安全降级为关闭并打 WARN，
+// 避免把管理员锁在门外。
+type StepUpConfig struct {
+	Enabled        bool          `mapstructure:"enabled"`
+	UnlockTTL      time.Duration `mapstructure:"unlock_ttl"`      // 解锁有效期，滑动续期
+	CodeTTL        time.Duration `mapstructure:"code_ttl"`        // 验证码有效期
+	ResendCooldown time.Duration `mapstructure:"resend_cooldown"` // 两次发码最小间隔
+	MaxAttempts    int           `mapstructure:"max_attempts"`    // 连续失败上限
+	LockDuration   time.Duration `mapstructure:"lock_duration"`   // 达到上限后的锁定时长
 }
 
 // MailConfig 是 SMTP 发信配置。

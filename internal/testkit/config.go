@@ -24,6 +24,16 @@ func NewTestConfig(t *testing.T) *config.Config {
 	cfg.Auth.JWTSecret = "testkit-jwt-secret-0123456789abcdef0123456789abcdef"
 	cfg.Auth.AccessTTL = 2 * time.Hour
 	cfg.Auth.RefreshTTL = 720 * time.Hour
+	// 高危操作二次验证（票 26）：既有 HTTP 用例默认不启用守卫；专门的
+	// 用例把 Enabled 改成 true 并用假邮件渠道收码。
+	cfg.Auth.StepUp = config.StepUpConfig{
+		Enabled:        false,
+		UnlockTTL:      30 * time.Minute,
+		CodeTTL:        10 * time.Minute,
+		ResendCooldown: 60 * time.Second,
+		MaxAttempts:    5,
+		LockDuration:   30 * time.Minute,
+	}
 	cfg.Mail.SMTP.Host = "smtp.test"
 	cfg.Mail.SMTP.Port = 587
 	cfg.Mail.SMTP.Username = "no-reply@hermes.test"

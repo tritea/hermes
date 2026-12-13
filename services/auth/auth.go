@@ -50,6 +50,19 @@ type UserStore interface {
 	GetUserByID(ctx context.Context, userID string) (*model.User, error)
 	GetSettingsByUserID(ctx context.Context, userID string) (*model.UserSettings, error)
 	UpdateUserPasswordByID(ctx context.Context, userID, passwordHash string, now time.Time) error
+
+	// 高危操作邮箱二次验证（票 26）：验证码与账号级锁定状态。
+	CreateEmailCode(ctx context.Context, code *model.EmailCode) error
+	LatestEmailCodeByUser(ctx context.Context, userID, purpose string) (*model.EmailCode, error)
+	LatestStepUpCodeOfSession(ctx context.Context, userID, loginSessionID, purpose string) (*model.EmailCode, error)
+	ConsumeEmailCodeByID(ctx context.Context, userID, codeID, purpose string, now time.Time) (bool, error)
+	BumpEmailCodeAttempts(ctx context.Context, userID, codeID, purpose string) (int, error)
+	ConsumeEmailCodesOfSession(ctx context.Context, userID, loginSessionID, purpose string, now time.Time) error
+	IncrementUserStepUpFailCount(ctx context.Context, userID string) (int, error)
+	ResetUserStepUp(ctx context.Context, userID string, now time.Time) error
+	LockUserStepUp(ctx context.Context, userID string, until, now time.Time) error
+	SetLoginSessionStepUpVerifiedUntil(ctx context.Context, userID, sessionID string, until time.Time) error
+	ClearLoginSessionStepUpVerifiedUntil(ctx context.Context, userID, sessionID string) error
 }
 
 // LoginSessionStore 是登录记录的仓储能力，由 repository/user.Store 实现。
@@ -64,6 +77,17 @@ type LoginSessionStore interface {
 	RevokeLoginSessionsOf(ctx context.Context, userID, keepSessionID, reason string, now time.Time) (int64, error)
 }
 
+// StepUpConfig 是高危操作邮箱二次验证（票 26）的参数。零值 TTL 由 New
+// 兜底成安全默认值；Enabled 由装配层决定（未配置 SMTP 时会被降级为 false）。
+type StepUpConfig struct {
+	Enabled        bool
+	UnlockTTL      time.Duration
+	CodeTTL        time.Duration
+	ResendCooldown time.Duration
+	MaxAttempts    int
+	LockDuration   time.Duration
+}
+
 // Config 是构造参数，全部必填（Log 与 Mail 允许为 nil：Mail 为 nil 时不发信）。
 type Config struct {
 	Clock      clock.Clock
@@ -76,6 +100,7 @@ type Config struct {
 	Hasher     *crypto.PasswordHasher
 	Tx         Transactor
 	Mail       MailSender // nil：不发提醒邮件
+	StepUp     StepUpConfig
 	Log        *slog.Logger
 }
 
@@ -91,6 +116,9 @@ type Service struct {
 	hasher     *crypto.PasswordHasher
 	tx         Transactor
 	mail       MailSender
+	stepUp     StepUpConfig
+	stepUpIP   *ratelimit.Limiter // 发码：每地址每小时上限
+	stepUpVIP  *ratelimit.Limiter // 验证：每地址每小时上限
 	backoff    *ratelimit.Backoff
 	log        *slog.Logger
 
@@ -103,6 +131,7 @@ func New(cfg Config) *Service {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
+	stepUp := normalizeStepUpConfig(cfg.StepUp)
 	return &Service{
 		clock:      cfg.Clock,
 		jwtSecret:  []byte(cfg.JWTSecret),
@@ -114,6 +143,9 @@ func New(cfg Config) *Service {
 		hasher:     cfg.Hasher,
 		tx:         cfg.Tx,
 		mail:       cfg.Mail,
+		stepUp:     stepUp,
+		stepUpIP:   ratelimit.NewLimiter(cfg.Clock, StepUpRequestsPerIPPerHour, time.Hour),
+		stepUpVIP:  ratelimit.NewLimiter(cfg.Clock, StepUpVerifiesPerIPPerHour, time.Hour),
 		backoff: ratelimit.NewBackoff(cfg.Clock, BackoffThreshold, BackoffWindow,
 			BackoffBaseDelay, BackoffMaxDelay),
 		log: cfg.Log,

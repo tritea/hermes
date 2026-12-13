@@ -113,6 +113,9 @@ func (h *authHandlers) changePassword(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
+	if !requireStepUp(c, h.auth, h.log) {
+		return
+	}
 	err := h.auth.ChangePassword(c.Request.Context(), userIDOf(c), sessionIDOf(c),
 		req.CurrentPassword, req.NewPassword)
 	if err != nil {

@@ -64,11 +64,11 @@ type UserStore interface {
 	ActivateUserByID(ctx context.Context, userID string, now time.Time) error
 	CountActiveAdmins(ctx context.Context) (int64, error)
 	CreateEmailCode(ctx context.Context, code *model.EmailCode) error
-	LatestEmailCodeByUser(ctx context.Context, userID string) (*model.EmailCode, error)
-	CountEmailCodesCreatedSince(ctx context.Context, userID string, since time.Time) (int64, error)
-	ConsumeEmailCodeByID(ctx context.Context, userID, codeID string, now time.Time) (bool, error)
-	BumpEmailCodeAttempts(ctx context.Context, userID, codeID string) (int, error)
-	ConsumeEmailCodesOf(ctx context.Context, userID string, now time.Time) error
+	LatestEmailCodeByUser(ctx context.Context, userID, purpose string) (*model.EmailCode, error)
+	CountEmailCodesCreatedSince(ctx context.Context, userID, purpose string, since time.Time) (int64, error)
+	ConsumeEmailCodeByID(ctx context.Context, userID, codeID, purpose string, now time.Time) (bool, error)
+	BumpEmailCodeAttempts(ctx context.Context, userID, codeID, purpose string) (int, error)
+	ConsumeEmailCodesOf(ctx context.Context, userID, purpose string, now time.Time) error
 	CreateSettings(ctx context.Context, settings *model.UserSettings) error
 	CreatePasswordReset(ctx context.Context, reset *model.PasswordReset) error
 	GetPasswordResetByTokenHash(ctx context.Context, tokenHash string) (*model.PasswordReset, error)

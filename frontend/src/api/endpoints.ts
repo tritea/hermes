@@ -28,6 +28,7 @@ import {
   sessionsListSchema,
   sessionSummarySchema,
   setupStatusSchema,
+  stepUpStatusSchema,
   tokenCreatedSchema,
   tokenItemSchema,
   userSchema,
@@ -59,6 +60,7 @@ import type {
   SessionSummary,
   SettingsUpdate,
   SetupStatus,
+  StepUpStatus,
   TokenCreated,
   TokenItem,
   TokenPolicyPatch,
@@ -134,6 +136,31 @@ export function changePassword(currentPassword: string, newPassword: string): Pr
     body: { current_password: currentPassword, new_password: newPassword },
     schema: voidSchema,
   }).then(() => undefined)
+}
+
+// —— 高危操作邮箱二次验证（票 26） ——
+// 这四个接口不经过验证弹窗（stepUpGate 明确跳过 /auth/step-up），
+// 否则验证失败会递归弹窗。
+
+export function getStepUpStatus(): Promise<StepUpStatus> {
+  return request({ method: 'GET', path: '/auth/step-up/status', schema: stepUpStatusSchema }).then((r) => r.data)
+}
+
+export function requestStepUpCode(): Promise<void> {
+  return request({ method: 'POST', path: '/auth/step-up/request', schema: emptyObjectSchema }).then(() => undefined)
+}
+
+export function verifyStepUpCode(code: string): Promise<StepUpStatus> {
+  return request({
+    method: 'POST',
+    path: '/auth/step-up/verify',
+    body: { code },
+    schema: stepUpStatusSchema,
+  }).then((r) => r.data)
+}
+
+export function relockStepUp(): Promise<void> {
+  return request({ method: 'POST', path: '/auth/step-up/lock', schema: voidSchema }).then(() => undefined)
 }
 
 // —— 首次初始化（票 01 契约，匿名接口） ——

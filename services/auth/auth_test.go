@@ -69,6 +69,14 @@ func startAt(t *testing.T, start time.Time) *harness {
 		AccessTTL: 2 * time.Hour, RefreshTTL: 720 * time.Hour,
 		Users: users, Sessions: users, Audit: audits, Hasher: hasher, Tx: tx,
 		Mail: mail,
+		StepUp: servicesauth.StepUpConfig{
+			Enabled:        true,
+			UnlockTTL:      30 * time.Minute,
+			CodeTTL:        10 * time.Minute,
+			ResendCooldown: 60 * time.Second,
+			MaxAttempts:    5,
+			LockDuration:   30 * time.Minute,
+		},
 	})
 	return &harness{DB: db, Clock: fake, Users: users, Mail: mail, Svc: svc}
 }

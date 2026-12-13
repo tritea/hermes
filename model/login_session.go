@@ -16,7 +16,11 @@ type LoginSession struct {
 	ExpiresAt    time.Time  `gorm:"column:expires_at;not null"`
 	RevokedAt    *time.Time `gorm:"column:revoked_at"`
 	RevokeReason string     `gorm:"column:revoke_reason;size:64;not null;default:''"`
-	CreatedAt    time.Time  `gorm:"column:created_at;not null"`
+	// StepUpVerifiedUntil 是这条登录通过邮箱安全验证后的解锁到期时间
+	// （票 26）。解锁严格绑定当前登录：换设备/新登录/登出/到期即失效；
+	// refresh 轮换落新行时原样带过去。
+	StepUpVerifiedUntil *time.Time `gorm:"column:step_up_verified_until"`
+	CreatedAt           time.Time  `gorm:"column:created_at;not null"`
 }
 
 // 吊销原因的封闭词汇：一次登录为什么下线。轮换作废旧的 refresh token，
