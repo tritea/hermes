@@ -155,17 +155,24 @@ hermes-agent --resume   # 解除急停
 
 每个账号只保留一个可信地区（默认城市级）。口语：跨城市登录先收一次邮箱验证码，验证通过后替换可信地区，并把其他设备上的登录全部下线。
 
-**准备离线地区库。** 数据文件约 11 MB，**不入 git**；部署者在服务器上下载后配置绝对路径。需要 IPv6 时再下载 `ip2region_v6.xdb`（可选）。
+**准备离线地区库。** 数据文件约 11 MB，**不入 git**。按部署方式二选一：
+
+- **Docker（开箱即用）**：镜像已内置固定版本的 `/app/ip2region_v4.xdb`（构建时从固定提交下载并校验 SHA-256），**不需要下载、也不需要挂卷**。`auth.region_guard.geoip_db` 留空即可：服务按 `/app/ip2region_v4.xdb` → 相对进程工作目录的 `data/ip2region_v4.xdb` 顺序查找，命中即用并在启动日志写明实际路径；都不存在时守卫安全降级为关闭并打 WARN（绝不拒绝启动）。
+- **非 Docker 安装**：部署者下载后配置绝对路径。需要 IPv6 时再下载 `ip2region_v6.xdb`（可选）。
 
 ```bash
 mkdir -p /var/lib/hermes
+# 固定提交 + 校验值：与 Dockerfile 内置的是同一份内容。
 curl -L -o /var/lib/hermes/ip2region_v4.xdb \
-  https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v4.xdb
+  https://raw.githubusercontent.com/lionsoul2014/ip2region/90ffc814a235c539d554a55fa01593769cbecf1f/data/ip2region_v4.xdb
+echo "a29fb3e8b204dfdf45b9bc082e12845b5eaac18cd467849d2888baa9fde383c8  /var/lib/hermes/ip2region_v4.xdb" | sha256sum -c -
 
 # IPv6（可选）
 curl -L -o /var/lib/hermes/ip2region_v6.xdb \
   https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v6.xdb
 ```
+
+**升级地区库。** 非 Docker：用新文件替换 `geoip_db` 指向的文件并重启服务（解析器在启动时加载）。Docker：更新 `Dockerfile` 里 `ADD --checksum=...` 的提交号与校验值后重建镜像；不要手工替换运行中容器里的文件，否则重建后丢失且不可复现。
 
 服务端 YAML：
 
@@ -186,10 +193,12 @@ server:
     - 172.16.0.0/12              # Traefik/反向代理所在网段
 ```
 
+完整键与逐行说明见 `etc/config.example.yaml` 与 `etc/config.production.yaml.example` 的 `auth.region_guard`、`auth.step_up` 两段（默认值与下表一致）。
+
 | 配置键 | 默认 | 说明 |
 |---|---|---|
 | `auth.region_guard.enabled` | `true` | 总开关；缺地区库、加载失败或没有 SMTP 时装配层自动关闭并打 WARN |
-| `auth.region_guard.geoip_db` | `""` | IPv4 xdb 绝对路径（必填才生效） |
+| `auth.region_guard.geoip_db` | `""` | IPv4 xdb 路径；留空时依次查找内置 `/app/ip2region_v4.xdb` 与 `data/ip2region_v4.xdb`（非 Docker 请填绝对路径） |
 | `auth.region_guard.geoip_db_v6` | `""` | IPv6 xdb 绝对路径，可选 |
 | `auth.region_guard.granularity` | `city` | `city` = 国家/省份/城市；`province` = 国家/省份 |
 | `auth.region_guard.code_ttl` | `10m` | 验证码有效期 |

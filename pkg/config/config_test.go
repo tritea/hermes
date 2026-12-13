@@ -4,12 +4,14 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
 
 	"git.podcode.net/podcode/hermes/pkg/config"
 )
@@ -478,6 +480,79 @@ func TestValidate_RetentionMustBePositive(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.key)
 		})
 	}
+}
+
+// exampleStepUpKeys / exampleRegionGuardKeys 是两份 etc 配置样例里必须出现的
+// 键（与 pkg/config 的 mapstructure 标签一一对应，票 30）。
+var (
+	exampleStepUpKeys = []string{
+		"enabled", "unlock_ttl", "code_ttl", "resend_cooldown",
+		"max_attempts", "lock_duration",
+	}
+	exampleRegionGuardKeys = []string{
+		"enabled", "geoip_db", "geoip_db_v6", "granularity",
+		"code_ttl", "resend_cooldown", "max_attempts", "lock_duration",
+	}
+)
+
+// TestLoad_ExampleConfigsParse 钉住 etc/ 下的两份配置样例（票 30）：必须能被
+// 真实加载器原样解析，且新增的 auth.step_up / auth.region_guard 两段与文档
+// 默认值一致、键名与加载器完全对齐。样例里的 REPLACE/change-me 占位密钥用
+// 环境变量覆盖，断言不依赖示例值本身。
+func TestLoad_ExampleConfigsParse(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	etcDir := filepath.Join(filepath.Dir(file), "..", "..", "etc")
+
+	for _, name := range []string{"config.example.yaml", "config.production.yaml.example"} {
+		t.Run(name, func(t *testing.T) {
+			setRequiredEnv(t)
+			path := filepath.Join(etcDir, name)
+
+			cfg, err := config.Load(path)
+			require.NoError(t, err, "样例 %s 必须能被真实加载器解析", name)
+
+			assert.True(t, cfg.Auth.StepUp.Enabled)
+			assert.Equal(t, 30*time.Minute, cfg.Auth.StepUp.UnlockTTL)
+			assert.Equal(t, 10*time.Minute, cfg.Auth.StepUp.CodeTTL)
+			assert.Equal(t, 60*time.Second, cfg.Auth.StepUp.ResendCooldown)
+			assert.Equal(t, 5, cfg.Auth.StepUp.MaxAttempts)
+			assert.Equal(t, 30*time.Minute, cfg.Auth.StepUp.LockDuration)
+
+			assert.True(t, cfg.Auth.RegionGuard.Enabled)
+			assert.Empty(t, cfg.Auth.RegionGuard.GeoIPDB)
+			assert.Empty(t, cfg.Auth.RegionGuard.GeoIPDBV6)
+			assert.Equal(t, "city", cfg.Auth.RegionGuard.Granularity)
+			assert.Equal(t, 10*time.Minute, cfg.Auth.RegionGuard.CodeTTL)
+			assert.Equal(t, 60*time.Second, cfg.Auth.RegionGuard.ResendCooldown)
+			assert.Equal(t, 5, cfg.Auth.RegionGuard.MaxAttempts)
+			assert.Equal(t, 30*time.Minute, cfg.Auth.RegionGuard.LockDuration)
+
+			// 键名逐一对上：只断言值抓不到“拼错后回落默认值”的情况，这里
+			// 直接检查样例里的键集合。
+			raw, err := os.ReadFile(path)
+			require.NoError(t, err)
+			var doc map[string]any
+			require.NoError(t, yaml.Unmarshal(raw, &doc))
+			auth, ok := doc["auth"].(map[string]any)
+			require.True(t, ok, "样例必须有 auth 段")
+			assert.ElementsMatch(t, exampleStepUpKeys, mapKeys(auth["step_up"]))
+			assert.ElementsMatch(t, exampleRegionGuardKeys, mapKeys(auth["region_guard"]))
+		})
+	}
+}
+
+// mapKeys 取 YAML 映射的键集合；不是映射时返回 nil（用例会以不匹配失败）。
+func mapKeys(value any) []string {
+	m, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	return keys
 }
 
 // TestLoad_Retention_FromYAML 保留期可配：YAML 里的值覆盖部署默认值。

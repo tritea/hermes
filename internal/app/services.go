@@ -140,18 +140,26 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 			deps.Log.Warn("auth.region_guard.enabled=true 但没有配置 SMTP，异地登录验证已安全降级为关闭")
 			regionEnabled = false
 		} else if geoResolver == nil {
+			// 票 30：geoip_db 留空时按 /app → data/ 顺序找默认库（Docker
+			// 镜像已内置）；命中即用并在启动日志写明实际路径。显式配置时
+			// 原样使用，缺失交给 NewResolver 失败触发既有降级。
+			geoDBPath := resolveGeoIPDBPath(
+				cfg.Auth.RegionGuard.GeoIPDB, defaultGeoIPDBPaths())
+			if geoDBPath != "" && cfg.Auth.RegionGuard.GeoIPDB == "" {
+				deps.Log.Info("使用默认 IP 地区库", "geoip_db", geoDBPath)
+			}
 			resolver, err := geoip.NewResolver(geoip.Config{
-				IPv4DBPath:  cfg.Auth.RegionGuard.GeoIPDB,
+				IPv4DBPath:  geoDBPath,
 				IPv6DBPath:  cfg.Auth.RegionGuard.GeoIPDBV6,
 				Granularity: cfg.Auth.RegionGuard.Granularity,
 			})
 			switch {
 			case err != nil:
 				deps.Log.Warn("无法加载异地登录地区库，异地登录验证已安全降级为关闭",
-					"geoip_db", cfg.Auth.RegionGuard.GeoIPDB, "err", err)
+					"geoip_db", geoDBPath, "err", err)
 				regionEnabled = false
-			case cfg.Auth.RegionGuard.GeoIPDB == "":
-				deps.Log.Warn("auth.region_guard.enabled=true 但未配置 geoip_db，异地登录验证已安全降级为关闭")
+			case geoDBPath == "":
+				deps.Log.Warn("auth.region_guard.enabled=true 但未配置 geoip_db 且未找到默认地区库，异地登录验证已安全降级为关闭")
 				regionEnabled = false
 			default:
 				geoResolver = resolver

@@ -12,6 +12,22 @@ auth:
   jwt_secret: "REPLACE_openssl_rand_-base64_48"   # 必填，至少 32 字节
   access_ttl: 2h                  # Access Token 有效期
   refresh_ttl: 720h               # refresh token 有效期，滑动续期
+  step_up:                        # 高危操作邮箱二次验证（票 26）
+    enabled: true                 # 默认 true；没有可用 SMTP 时装配层自动关闭并打 WARN
+    unlock_ttl: 30m               # 解锁有效期，滑动续期；想更频繁验证就调小
+    code_ttl: 10m                 # 验证码有效期；安全要求更高可调小
+    resend_cooldown: 60s          # 两次发码最小间隔；防止邮件轰炸可调大
+    max_attempts: 5               # 连续输错上限；按账号策略调整
+    lock_duration: 30m            # 达到上限后的锁定时长；想更快解封可调小
+  region_guard:                   # 异地登录地区守卫（票 25）
+    enabled: true                 # 默认 true；缺地区库或没有 SMTP 时自动关闭并打 WARN
+    geoip_db: ""                  # IPv4 地区库；Docker 镜像已内置，留空即用 /app/ip2region_v4.xdb；非 Docker 从 github.com/lionsoul2014/ip2region 下载 ip2region_v4.xdb 后填绝对路径
+    geoip_db_v6: ""               # IPv6 地区库路径，可选；需要 IPv6 归属地判定时再下载
+    granularity: city             # city（默认：国家/省/市）| province（国家/省）
+    code_ttl: 10m                 # 验证码有效期；安全要求更高可调小
+    resend_cooldown: 60s          # 两次发码最小间隔；防止邮件轰炸可调大
+    max_attempts: 5               # 连续输错上限；按账号策略调整
+    lock_duration: 30m            # 达到上限后的登录锁定时长；想更快解封可调小
 mail:                             # 必填：注册必须通过邮件验证码；首次初始化后可在配置页覆盖
   smtp:
     host: "smtp.example.com"

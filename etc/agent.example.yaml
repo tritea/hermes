@@ -53,3 +53,51 @@ security:
   identity_file: ""                         # 本机身份密钥；空=~/.hermes-agent/agent_identity.key（缺文件自动生成）
   paired_devices_file: ""                   # 已配对设备清单；空=~/.hermes-agent/paired_devices.json
   pair_session_file: ""                     # 一次性配对会话；空=~/.hermes-agent/pair_session.json
+
+# ===== 本机文件说明（security 段的五个路径；默认都在 ~/.hermes-agent/） =====
+# 下面逐项说明：谁创建、何时创建、内容是什么、权限、如何查看/备份/重置。
+# 它们只存在于代理所在电脑，不上传服务器；可用上面 security.* 的同名键改路径。
+#
+# identity_file（默认 ~/.hermes-agent/agent_identity.key）
+#   谁/何时：代理首次运行（或首次执行 --pair / --devices 等配对命令）时自动生成；
+#            文件已存在则直接加载，绝不覆盖。
+#   内容：ECDSA P-256 私钥的 PEM（块类型 "EC PRIVATE KEY"）；代理用它的公钥为
+#         permission.request 签名，服务器不存任何私钥。
+#   权限：0600（父目录 0700）。
+#   查看/备份：备份整份文件即可；不要把私钥 cat 到聊天、日志或截图里。
+#   重置：删掉后下次启动会生成新身份，但代理指纹随之改变——已配对设备全部
+#         失效、必须重新配对。不要删除，也不要拷贝到另一台电脑（两台机器会
+#         共用同一身份）。
+#
+# paired_devices_file（默认 ~/.hermes-agent/paired_devices.json）
+#   谁/何时：第一次配对成功时创建（配对前不存在，读作空清单）。
+#   内容：JSON 数组，每台设备含 device_id、name、公钥（pubkey）以及
+#         created_at / last_used_at 时间戳。
+#   权限：0600（父目录 0700）；每次校验都从盘重读，撤销立即生效。
+#   查看：hermes-agent --devices
+#   撤销单台：hermes-agent --revoke-device <device_id>
+#   备份/重置：可直接备份；删除该文件等于撤销全部设备（下次配对会重新创建）。
+#
+# pair_session_file（默认 ~/.hermes-agent/pair_session.json）
+#   谁/何时：执行 hermes-agent --pair 时创建（运行中的代理不写它）。
+#   内容：一次性配对码 code、本机指纹 proxy_fp、到期时间 expires_at、
+#         失败次数 attempts 与 locked 标记。
+#   权限：0600（父目录 0700）。
+#   生命周期：5 分钟有效；配对成功后写入 locked=true（保留文件便于排障）；
+#             有效期内再次执行 --pair 会复用同一个码（同一本机身份下）。
+#   重置：删掉后下次 --pair 会生成新码；不需要手工编辑。
+#
+# audit_log（默认 ~/.hermes-agent/audit.jsonl）
+#   谁/何时：代理启动时打开（不存在则创建），每处理一次远程动作追加一行。
+#   内容：JSONL，每行含 ts、action 与会话/来源 IP/工具/风险/决策等字段。
+#   权限：0600，仅追加（append-only）。
+#   查看：tail -f ~/.hermes-agent/audit.jsonl，回答“我不在时远程做了什么”。
+#   备份/重置：可直接备份；删除文件即清空历史（重启或下次打开时重新创建）。
+#
+# pause_file（默认 ~/.hermes-agent/paused）
+#   谁/何时：只有执行 hermes-agent --pause 时才创建；代理不会自动创建它。
+#   内容：空哨兵文件；代理只检查它是否存在。
+#   权限：0600（父目录 0700）。
+#   查看：ls -l 或 stat 该路径；文件存在即急停中。
+#   恢复：hermes-agent --resume 删除它。手动创建该文件等同于急停，手动删除
+#         等同于恢复——两者都不需要代理正在运行。
