@@ -3,8 +3,10 @@
 // 渲染——组头给“路径末段 + 会话数”，可折叠（折叠状态存组件内存，不持久
 // 化），含活动会话（running/waiting）的组默认展开、其余组默认折叠（spec
 // 决策 19）。会话行保留既有要素：展示名、“远程”chip、代理名（token_name，
-// 仅远程会话）、状态徽标与“短标识 · 相对时间”。本组件只展示与上报选择，
-// 数据与导航都由工作台视图负责；分组/展示名/状态/远程/活动时间取值复用
+// 仅远程会话）、状态徽标与“短标识 · 相对时间”。票 16（spec 决策 23）起
+// /sessions 页并入本组件：原扁平列表的行语义随迁——“N 条待处理”徽标、
+// 子代理标记与 ended 行置灰，两个页面同一形态。本组件只展示与上报选择，
+// 数据与导航都由调用方负责；分组/展示名/状态/远程/活动时间取值复用
 // chatWorkspaceModel 纯函数，相对时间复用 formatRelative（超过 24 小时
 // 回退绝对时间，悬停标题保留完整时刻）。
 import { computed, ref, watch } from 'vue'
@@ -36,6 +38,10 @@ interface RowView {
   // agent 是代理归属名（token_name）：仅远程会话渲染（hook 会话没有代理，
   // 上报 Token 名对用户没有意义）。
   agent: string
+  // subAgent 子代理标记与 pending 待处理数是 /sessions 扁平列表随迁的行
+  // 语义（票 16）：在哪里等、是不是子代理行，两个页面都要看得到。
+  subAgent: boolean
+  pending: number
   stateKey: string | null
   state: string
   time: string
@@ -53,6 +59,8 @@ function toRow(session: SessionSummary): RowView {
     shortKey: session.short_key,
     remote: isRemoteSession(session),
     agent: isRemoteSession(session) ? (session.token_name ?? '') : '',
+    subAgent: session.sub_agent === true,
+    pending: session.pending_requests ?? 0,
     stateKey: stateLabelKey(session.state),
     state: session.state ?? 'idle',
     time: activityISO === '' ? '' : relativeLabel(activityISO, new Date(), t),
@@ -153,7 +161,12 @@ function toggle(key: string): void {
         :key="row.id"
         type="button"
         class="chat-session-list__row"
-        :class="{ 'chat-session-list__row--active': row.id === currentID }"
+        :class="{
+          'chat-session-list__row--active': row.id === currentID,
+          // ended 行置灰（票 06 随迁）：/exit 或到期清理后的行弱化显示，
+          // 但仍可点开看历史。
+          'chat-session-list__row--ended': row.state === 'ended',
+        }"
         :data-active="row.id === currentID ? 'true' : 'false'"
         data-testid="chat-session-item"
         :data-session-id="row.id"
@@ -163,6 +176,7 @@ function toggle(key: string): void {
           <span class="chat-session-list__name">{{ row.name }}</span>
           <span v-if="row.agent !== ''" class="chat-session-list__agent" data-testid="chat-session-agent">{{ row.agent }}</span>
           <span v-if="row.remote" class="chat-session-list__remote" data-testid="chat-session-remote">{{ t('sessions.remoteSource') }}</span>
+          <span v-if="row.subAgent" class="chat-session-list__sub" data-testid="chat-session-subagent">{{ t('inbox.subAgent') }}</span>
         </span>
         <span class="chat-session-list__meta">
           <span
@@ -171,6 +185,13 @@ function toggle(key: string): void {
             :class="`chat-session-list__state--${row.state}`"
             data-testid="chat-session-state"
           >{{ t(row.stateKey) }}</span>
+          <!-- “N 条待处理”（票 06 随迁）：只看得出哪里在等，警示色，只在
+               实际在等时出现。 -->
+          <span
+            v-if="row.pending > 0"
+            class="chat-session-list__pending"
+            data-testid="chat-session-pending"
+          >{{ t('sessions.pendingCount', { n: row.pending }) }}</span>
           <!-- 副行时间戳（ui 评审修复 3）：短标识 · 相对时间；只缺短标识只
                给时间，只缺时间只给短标识，分隔点不落单。悬停给完整时刻。 -->
           <span
@@ -270,6 +291,11 @@ function toggle(key: string): void {
       border-color: var(--accent);
       background: var(--accent-tint);
     }
+
+    // ended 行置灰（票 06 随迁，票 16）：整行弱化但保留可点。
+    &--ended {
+      opacity: 0.55;
+    }
   }
 
   &__head {
@@ -321,6 +347,29 @@ function toggle(key: string): void {
     border-radius: 4px;
     padding: 0 5px;
     line-height: 18px;
+  }
+
+  // 子代理标记（票 06 随迁，票 16）：与“将分叉”标记同族的警示色小徽标。
+  &__sub {
+    flex-shrink: 0;
+    font-size: var(--fs-11);
+    color: var(--warning);
+    background: var(--warning-tint);
+    border-radius: 4px;
+    padding: 0 5px;
+    line-height: 18px;
+  }
+
+  // “N 条待处理”（票 06 随迁，票 16）：状态徽标旁的警示徽标，只在实际
+  // 在等时出现。
+  &__pending {
+    flex-shrink: 0;
+    font-size: var(--fs-11);
+    font-weight: 600;
+    color: var(--warning);
+    background: var(--warning-tint);
+    border-radius: 4px;
+    padding: 1px 7px;
   }
 
   &__meta {

@@ -4,9 +4,17 @@
 // 交互会话——续开将 --fork-session 分叉出新会话 ID，行上带“将分叉”标记；
 // 代理托管的会话原地续开，无标记。纯展示组件：数据与续开动作由
 // AgentPanel 提供（选择代理/目录联动在那边）。
+//
+// 行可读性（票 16，spec 决策 24）：标题用首条消息摘要（人话），整段 UUID
+// 不再上标题；副行是“短标识 · 相对时间”，归属目录只留末段（完整路径在
+// title 提示）——取值复用 agentPanelModel/chatWorkspaceModel 纯函数，样式
+// 与分组列表行同语言。
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ResumableSession } from '@/api/schema'
-import { isForkResume } from '@/components/agentPanelModel'
+import { formatDate } from '@/utils/format'
+import { groupLabel, relativeLabel } from '@/components/chatWorkspaceModel'
+import { isForkResume, resumableShortKey, resumableTitle } from '@/components/agentPanelModel'
 
 const props = defineProps<{
   items: ResumableSession[]
@@ -18,11 +26,38 @@ const emit = defineEmits<{ resume: [item: ResumableSession] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
-// 行展示名：display_name 是后端扫 transcript 派生的展示名，缺键或空串
-// （schema 缺省容错）回退会话 ID。
-function rowName(item: ResumableSession): string {
-  return item.display_name !== undefined && item.display_name !== '' ? item.display_name : item.session_id
+// RowView 行的展示视图：标题、短标识、相对时间与目录末段一次拼好，模板
+// 只渲染。全部新对象：输入数组与对象不被改动（不可变约定）。
+interface RowView {
+  item: ResumableSession
+  title: string
+  shortKey: string
+  time: string
+  timeTitle: string
+  fork: boolean
+  folder: string
+  folderTitle: string
 }
+
+// toRow 取值链（票 16）：时间用 created_at（代理扫描回报的 transcript 起
+// 始时刻），缺键不渲染；目录只留末段，完整路径挂 title。
+function toRow(item: ResumableSession): RowView {
+  const iso = item.created_at ?? ''
+  return {
+    item,
+    title: resumableTitle(item),
+    shortKey: resumableShortKey(item.session_id),
+    time: iso === '' ? '' : relativeLabel(iso, new Date(), t),
+    timeTitle: iso === '' ? '' : formatDate(iso),
+    fork: isForkResume(item),
+    folder: item.folder ?? '',
+    folderTitle: item.folder ?? '',
+  }
+}
+
+// rows 行视图随 props 重算（换代理/目录后 resumable 数组整表替换）：计算
+// 属性而非一次性快照，列表才跟得上刷新。全部新对象，不改输入。
+const rows = computed(() => props.items.map(toRow))
 </script>
 
 <template>
@@ -31,24 +66,30 @@ function rowName(item: ResumableSession): string {
     <p v-if="props.items.length === 0" class="agent-resumable__empty" data-testid="agent-resumable-empty">
       {{ t('agentPanel.resumableEmpty') }}
     </p>
-    <div v-for="item in props.items" :key="item.session_id" class="agent-resumable__row" data-testid="agent-resumable-item">
+    <div v-for="row in rows" :key="row.item.session_id" class="agent-resumable__row" data-testid="agent-resumable-item">
       <div class="agent-resumable__main">
         <div class="agent-resumable__head">
-          <span class="agent-resumable__name">{{ rowName(item) }}</span>
-          <span v-if="isForkResume(item)" class="agent-resumable__fork" data-testid="agent-resume-fork">
+          <span class="agent-resumable__name" data-testid="agent-resume-title">{{ row.title }}</span>
+          <span v-if="row.fork" class="agent-resumable__fork" data-testid="agent-resume-fork">
             {{ t('agentPanel.forkMark') }}
           </span>
         </div>
-        <p v-if="item.summary !== ''" class="agent-resumable__summary">{{ item.summary }}</p>
+        <!-- 副行（票 16）：短标识 · 相对时间，与分组列表行同语言；只缺
+             时间只给短标识，分隔点不落单。悬停给完整时刻。 -->
+        <p class="agent-resumable__stamp" data-testid="agent-resume-stamp" :title="row.timeTitle">
+          <span class="agent-resumable__key tabular" data-testid="agent-resume-key">{{ row.shortKey }}</span>
+          <span v-if="row.time !== ''" class="agent-resumable__dot">·</span>
+          <span v-if="row.time !== ''" class="agent-resumable__time tabular" data-testid="agent-resume-time">{{ row.time }}</span>
+        </p>
         <!-- 归属子目录（票 13，spec 决策 18）：子树扫描后每条有自己的归属
-             目录，行上直接标出来（完整路径在 title 提示）；缺键（旧服务端）
-             不渲染。 -->
+             目录（票 16 起只留末段，完整路径在 title 提示）；缺键（旧服务
+             端）不渲染。 -->
         <p
-          v-if="item.folder !== undefined && item.folder !== ''"
+          v-if="row.folder !== ''"
           class="agent-resumable__folder"
           data-testid="agent-resume-folder"
-          :title="item.folder"
-        >{{ item.folder }}</p>
+          :title="row.folderTitle"
+        >{{ groupLabel(row.folder) }}</p>
       </div>
       <van-button
         size="small"
@@ -56,7 +97,7 @@ function rowName(item: ResumableSession): string {
         type="primary"
         :disabled="props.resuming"
         data-testid="agent-resume"
-        @click="emit('resume', item)"
+        @click="emit('resume', row.item)"
       >{{ t('agentPanel.resume') }}</van-button>
     </div>
   </div>
@@ -102,6 +143,8 @@ function rowName(item: ResumableSession): string {
   }
 
   &__name {
+    flex: 1;
+    min-width: 0;
     font-weight: 600;
     color: var(--ink-1);
     overflow: hidden;
@@ -121,16 +164,44 @@ function rowName(item: ResumableSession): string {
     line-height: 18px;
   }
 
-  &__summary {
-    font-size: var(--fs-12);
-    color: var(--ink-3);
+  // 副行（票 16）：短标识（等宽淡色小徽标）与相对时间靠左成组，与分组
+  // 列表行的“短标识 · 相对时间”同一语言。
+  &__stamp {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
     margin: 2px 0 0;
+  }
+
+  &__key {
+    flex-shrink: 0;
+    font-size: var(--fs-11);
+    color: var(--ink-4);
+    font-family: var(--font-mono);
+    background: var(--surface-2);
+    border-radius: 4px;
+    padding: 0 5px;
+    line-height: 18px;
+  }
+
+  &__dot {
+    flex-shrink: 0;
+    font-size: var(--fs-12);
+    color: var(--ink-4);
+  }
+
+  &__time {
+    min-width: 0;
+    font-size: var(--fs-12);
+    color: var(--ink-4);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  // 归属子目录（票 13）：比摘要更弱一档的路径行，窄行整行截断不换行。
+  // 归属子目录（票 13）：比摘要更弱一档的路径行（票 16 起只留末段），
+  // 窄行整行截断不换行。
   &__folder {
     font-size: var(--fs-11);
     color: var(--ink-4);

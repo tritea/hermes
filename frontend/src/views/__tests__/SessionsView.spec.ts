@@ -1,29 +1,32 @@
-// 会话列表用例（票 06，spec 4.4）：每行分得清、看得出哪里在等——
-// 展示名、短标识、子代理标记、状态徽标（读视图校正后的 state）、
-// “N 条待处理”徽标（大于 0 才显示）与相对时间（悬停标题保留绝对时间，
-// 超过 24 小时回退绝对时间）；ended 行置灰。
+// 会话列表页用例（票 06 → 票 16，spec 决策 23）：/sessions 页与工作台
+// 用同一分组列表组件（ChatSessionList），行语义随迁不弱化——展示名、
+// 短标识、子代理标记、状态徽标、“N 条待处理”徽标（大于 0 才显示）、
+// 相对时间（悬停标题保留绝对时间，超过 24 小时回退绝对时间）、ended 行
+// 置灰；点行进会话详情（既有导航语义不变）。
 //
 // 契约（给实现者的 testid 清单）：
-//   [data-testid="sessions-row"]      每行根元素；state === 'ended' 时根上
-//                                     另带含 “ended” 的修饰类（置灰）
-//   [data-testid="sessions-state"]    状态徽标，文案走 sessions.state*
-//   [data-testid="sessions-pending"]  待处理徽标，pending_requests > 0 才
-//                                     渲染，文案走 sessions.pendingCount
-//                                     （zh: “{n} 条待处理”，警示色）
-//   [data-testid="sessions-subagent"] 子代理标记，sub_agent 为 true 才渲染
-//                                     （文案同 inbox.subAgent）
-//   [data-testid="sessions-time"]     相对时间；title 属性保留 formatDate
-//                                     的绝对时间
+//   [data-testid="sessions-list"]            页面列表容器（分组列表挂这里）
+//   [data-testid="sessions-empty"]           空态
+//   [data-testid="chat-session-item"]        分组列表的行（组件契约，见
+//                                            ChatSessionList.spec.ts）
+//   [data-testid="chat-session-state"]       状态徽标，文案走 sessions.state*
+//   [data-testid="chat-session-pending"]     待处理徽标，pending_requests > 0
+//                                            才渲染（sessions.pendingCount）
+//   [data-testid="chat-session-subagent"]    子代理标记，sub_agent 才渲染
+//   [data-testid="chat-session-time"]        相对时间；title 属性保留
+//                                            formatDate 的绝对时间
 // 列表排序是后端职责（最近活动的在前），前端不测排序。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import SessionsView from '@/views/SessionsView.vue'
 import { mountWithApp } from '@/test-utils/mount'
-import type { DOMWrapper } from '@vue/test-utils'
+import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 import type { SessionSummary } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
 import { ApiError } from '@/api/client'
 import { formatDate } from '@/utils/format'
+
+const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
 
 vi.mock('@/api/endpoints', () => ({
   listClaudeSessions: vi.fn(),
@@ -31,10 +34,10 @@ vi.mock('@/api/endpoints', () => ({
 
 const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)
 
-// vue-router：行内 van-cell 的 to 跳转由 vant 内部取 router，给个壳。
+// vue-router：分组列表是纯展示组件，点行由页面 router.push 进详情。
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: {} }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRoute: () => ({ params: {}, query: {} }),
+  useRouter: () => ({ push: pushMock }),
 }))
 
 // minutesAgo 造“几分钟前”的活动时间：相对时间按当前时刻计算，fixture
@@ -43,8 +46,7 @@ function minutesAgo(n: number): string {
   return new Date(Date.now() - n * 60_000).toISOString()
 }
 
-// sessionRow 造一条列表条目：字段形态对齐 sessionSummarySchema（票 02 的
-// 短标识三元组已有）；pending_requests 是票 06 的新字段。
+// sessionRow 造一条列表条目：字段形态对齐 sessionSummarySchema。
 function sessionRow(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
     id: 'sess-a',
@@ -64,9 +66,9 @@ function sessionRow(overrides: Partial<SessionSummary> = {}): SessionSummary {
 }
 
 // rowOf 按 marker 文本找对应行：断言必须落在具体一行上。
-function rowOf(wrapper: ReturnType<typeof mountWithApp>, marker: string): DOMWrapper<Element> {
-  const row = wrapper.findAll('[data-testid="sessions-row"]').find((node) => node.text().includes(marker))
-  expect(row, `找不到 ${marker} 的会话行（行数 ${wrapper.findAll('[data-testid="sessions-row"]').length}）`).toBeDefined()
+function rowOf(wrapper: VueWrapper, marker: string): DOMWrapper<Element> {
+  const row = wrapper.findAll('[data-testid="chat-session-item"]').find((node) => node.text().includes(marker))
+  expect(row, `找不到 ${marker} 的会话行（行数 ${wrapper.findAll('[data-testid="chat-session-item"]').length}）`).toBeDefined()
   return row!
 }
 
@@ -79,12 +81,13 @@ async function flush(times = 4): Promise<void> {
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  pushMock.mockReset()
   listClaudeSessions.mockReset()
   listClaudeSessions.mockResolvedValue([])
 })
 
-describe('SessionsView（票 06）', () => {
-  it('行内徽标齐全：展示名、短标识、状态徽标、待处理数与相对时间', async () => {
+describe('SessionsView 分组列表（票 16，spec 决策 23）', () => {
+  it('会话列表用工作台分组组件：组头按 cwd 分组，行内要素随迁', async () => {
     const recentIso = minutesAgo(3)
     listClaudeSessions.mockResolvedValue([
       sessionRow({
@@ -100,17 +103,24 @@ describe('SessionsView（票 06）', () => {
     const wrapper = mountWithApp(SessionsView)
     await flush()
 
+    // 分组形态：同工作台（组头 = 路径末段 + 会话数）。
+    const group = wrapper.find('[data-testid="chat-session-group"]')
+    expect(group.exists(), '/sessions 页要用分组列表组件').toBe(true)
+    expect(wrapper.find('[data-testid="chat-session-group-label"]').text()).toBe('hermes')
+    expect(wrapper.find('[data-testid="chat-session-group-count"]').text()).toBe('1')
+
     const row = rowOf(wrapper, '修复登录页')
     expect(row.text()).toContain('c3d4', '行内要有短标识')
-    expect(row.find('[data-testid="sessions-state"]').text()).toBe('等待决策')
-    const pending = row.find('[data-testid="sessions-pending"]')
+    expect(row.find('[data-testid="chat-session-state"]').text()).toBe('等待决策')
+    const pending = row.find('[data-testid="chat-session-pending"]')
     expect(pending.exists(), 'pending_requests > 0 必须有“N 条待处理”徽标').toBe(true)
     expect(pending.text()).toContain('3 条待处理')
-    const time = row.find('[data-testid="sessions-time"]')
+    const time = row.find('[data-testid="chat-session-time"]')
     expect(time.exists(), '行内要有相对时间').toBe(true)
     expect(time.text()).toContain('3 分钟前')
-    expect(time.attributes('title')).toContain(formatDate(recentIso), '悬停标题保留绝对时间')
-    expect(row.find('[data-testid="sessions-subagent"]').exists(), '主会话行没有子代理标记').toBe(false)
+    // 悬停时刻在副行容器（stamp）上，与工作台组件契约一致。
+    expect(row.find('[data-testid="chat-session-stamp"]').attributes('title')).toContain(formatDate(recentIso), '悬停标题保留绝对时间')
+    expect(row.find('[data-testid="chat-session-subagent"]').exists(), '主会话行没有子代理标记').toBe(false)
   })
 
   it('子代理标记独立展示；pending_requests 为 0 不渲染待处理徽标', async () => {
@@ -130,12 +140,12 @@ describe('SessionsView（票 06）', () => {
     await flush()
 
     const row = rowOf(wrapper, 'x2y3')
-    const sub = row.find('[data-testid="sessions-subagent"]')
+    const sub = row.find('[data-testid="chat-session-subagent"]')
     expect(sub.exists(), 'sub_agent 为 true 的行要有子代理标记').toBe(true)
     expect(sub.text()).toContain('子代理')
-    expect(row.find('[data-testid="sessions-pending"]').exists(), '0 条不渲染待处理徽标').toBe(false)
-    expect(row.find('[data-testid="sessions-state"]').text()).toBe('进行中')
-    expect(row.find('[data-testid="sessions-time"]').text()).toContain('1 小时前')
+    expect(row.find('[data-testid="chat-session-pending"]').exists(), '0 条不渲染待处理徽标').toBe(false)
+    expect(row.find('[data-testid="chat-session-state"]').text()).toBe('进行中')
+    expect(row.find('[data-testid="chat-session-time"]').text()).toContain('1 小时前')
   })
 
   it('ended 行置灰，超过 24 小时的时间回退绝对时间，悬停标题保留绝对时间', async () => {
@@ -154,11 +164,21 @@ describe('SessionsView（票 06）', () => {
     await flush()
 
     const row = rowOf(wrapper, '旧任务')
-    expect(row.find('[data-testid="sessions-state"]').text()).toBe('已结束')
+    expect(row.find('[data-testid="chat-session-state"]').text()).toBe('已结束')
     expect(row.classes().some((c) => c.includes('ended')), 'state 为 ended 的行根元素要带置灰修饰类（含 “ended”）').toBe(true)
-    const time = row.find('[data-testid="sessions-time"]')
+    const time = row.find('[data-testid="chat-session-time"]')
     expect(time.text()).toContain(formatDate(oldIso), '超过 24 小时回退 formatDate')
-    expect(time.attributes('title')).toContain(formatDate(oldIso), '悬停标题保留绝对时间')
+    // 悬停时刻在副行容器（stamp）上，与工作台组件契约一致。
+    expect(row.find('[data-testid="chat-session-stamp"]').attributes('title')).toContain(formatDate(oldIso), '悬停标题保留绝对时间')
+  })
+
+  it('点行进会话详情（既有导航语义）：push /sessions/{id}', async () => {
+    listClaudeSessions.mockResolvedValue([sessionRow({ id: 'sess-a' })])
+    const wrapper = mountWithApp(SessionsView)
+    await flush()
+
+    await rowOf(wrapper, 'hermes').trigger('click')
+    expect(pushMock).toHaveBeenCalledWith('/sessions/sess-a')
   })
 
   it('空列表：沿用 sessions-empty 空态', async () => {

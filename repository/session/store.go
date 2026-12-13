@@ -333,10 +333,12 @@ func (s *Store) GetOwnedSessionBySessionKey(ctx context.Context, userID, session
 	return &row, nil
 }
 
-// CountActiveSessionsByTokens 统计属主在给定 Token 名下未结束（ended_at 为空）
-// 的会话数（票 05b 代理面板的 running_sessions）：一条 GROUP BY，不做 N+1。
-// 没有会话的 Token 不出现在 map 里，调用方按 0 处理。
-func (s *Store) CountActiveSessionsByTokens(ctx context.Context, userID string, tokenIDs []string) (map[string]int64, error) {
+// CountRunningSessionsByTokens 统计属主在给定 Token 名下进行中（state=running
+// 且未结束）的会话数（票 05b 代理面板的 running_sessions；票 16 收紧口径，
+// spec 决策 24）：一轮跑完的会话是 idle——它还活着但没在干活，把空闲也算
+// 成“运行中”会让面板数字虚高，所以这里只认 running。一条 GROUP BY，不做
+// N+1。没有会话的 Token 不出现在 map 里，调用方按 0 处理。
+func (s *Store) CountRunningSessionsByTokens(ctx context.Context, userID string, tokenIDs []string) (map[string]int64, error) {
 	counts := make(map[string]int64, len(tokenIDs))
 	if len(tokenIDs) == 0 {
 		return counts, nil
@@ -347,11 +349,11 @@ func (s *Store) CountActiveSessionsByTokens(ctx context.Context, userID string, 
 	}
 	err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
 		Select("api_token_id, COUNT(*) AS count").
-		Where("user_id = ? AND api_token_id IN ? AND ended_at IS NULL", userID, tokenIDs).
+		Where("user_id = ? AND api_token_id IN ? AND state = ? AND ended_at IS NULL", userID, tokenIDs, model.ClaudeSessionStateRunning).
 		Group("api_token_id").
 		Scan(&rows).Error
 	if err != nil {
-		return nil, fmt.Errorf("failed to count active sessions by tokens: %w", err)
+		return nil, fmt.Errorf("failed to count running sessions by tokens: %w", err)
 	}
 	for _, row := range rows {
 		counts[row.APITokenID] = row.Count

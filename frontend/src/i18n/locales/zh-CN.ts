@@ -289,8 +289,9 @@ export default {
     pendingCount: '{n} 条待处理',
     empty: '还没有会话',
     detailTitle: '会话详情',
-    // 收件箱页签（票 05，spec 4.3）：本会话的待处理与提醒，默认页签。
-    inboxTab: '收件箱',
+    // 详情页签（票 05 设默认；票 16 改名，spec 决策 25）：本会话的待处理
+    // 与提醒。原“收件箱”与全局收件箱重名，改“待处理”区分两个概念。
+    inboxTab: '待处理',
     inboxEmpty: '这个会话暂时没有待处理的事',
     inboxRequestsEmpty: '没有待处理的请求',
     inboxNoticesEmpty: '没有提醒',
@@ -361,7 +362,9 @@ export default {
     titleLabel: '标题',
     // 摘要卡的会话标识行（票 05）：展示名 + 短标识 + 子代理标记。
     sessionLabel: '会话',
-    tokenLabel: '来源接入',
+    // 会话来源（票 16，spec 决策 25）：原“来源接入”的“接入”是 Token 页的
+    // 概念，详情里只回答“来自哪里”，去“接入”二字。
+    tokenLabel: '来源',
     lastEvent: '最近活动',
     queuedLabel: '排队指令',
     timelineTab: '时间线',

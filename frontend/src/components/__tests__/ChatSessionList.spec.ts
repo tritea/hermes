@@ -191,3 +191,36 @@ describe('ChatSessionList 分组（票 13，spec 决策 19）', () => {
     expect(items[1]!.find('[data-testid="chat-session-agent"]').exists()).toBe(false)
   })
 })
+
+// 票 16（spec 决策 23）：/sessions 页并入本组件后，原扁平列表的行语义
+// （“N 条待处理”徽标、子代理标记、ended 行置灰）随迁，两个页面同一形态。
+describe('ChatSessionList 行语义随迁（票 16）', () => {
+  it('pending_requests > 0 渲染“N 条待处理”徽标；为 0 不渲染', () => {
+    // 组内并列活动时间按 id 排序：给在等行更新的活动时刻，钉住行序。
+    const wrapper = mountList([
+      row({ id: 'waiting', state: 'waiting', pending_requests: 3, last_event_at: '2026-01-02T00:12:00Z' }),
+      row({ id: 'calm', pending_requests: 0 }),
+    ])
+    const items = wrapper.findAll('[data-testid="chat-session-item"]')
+    const pending = items[0]!.find('[data-testid="chat-session-pending"]')
+    expect(pending.exists(), '在等的行要有待处理徽标').toBe(true)
+    expect(pending.text()).toContain('3 条待处理')
+    expect(items[1]!.find('[data-testid="chat-session-pending"]').exists(), '0 条不渲染徽标').toBe(false)
+  })
+
+  it('子代理行带子代理标记；主会话行没有', () => {
+    const wrapper = mountList([
+      row({ id: 'sub', sub_agent: true, last_event_at: '2026-01-02T00:12:00Z' }),
+      row({ id: 'main', sub_agent: false }),
+    ])
+    const items = wrapper.findAll('[data-testid="chat-session-item"]')
+    expect(items[0]!.find('[data-testid="chat-session-subagent"]').text()).toContain('子代理')
+    expect(items[1]!.find('[data-testid="chat-session-subagent"]').exists()).toBe(false)
+  })
+
+  it('ended 行根元素带置灰修饰类（含 “ended”）', () => {
+    const wrapper = mountList([row({ id: 'done', state: 'ended' })])
+    const item = wrapper.find('[data-testid="chat-session-item"]')
+    expect(item.classes().some((c) => c.includes('ended'))).toBe(true)
+  })
+})

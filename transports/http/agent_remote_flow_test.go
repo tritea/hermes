@@ -83,12 +83,16 @@ func TestAgentProxies_ListsOnlineStateFoldersAndRunningCount(t *testing.T) {
 	k := testkit.New(t)
 	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "proxies@example.com")
 
-	// 两条未结束 + 一条已结束：running_sessions 只数未结束（ended_at 为空）。
+	// running_sessions 口径（票 16，spec 决策 24）：只数 state=running——
+	// idle（轮次结束、会话还活着）不算“运行中”，ended 更不算。
 	seedAgentTokenSession(t, k, userID, "row-p1", "sid-p1", tokenID)
 	seedAgentTokenSession(t, k, userID, "row-p2", "sid-p2", tokenID)
 	seedAgentTokenSession(t, k, userID, "row-p3", "sid-p3", tokenID)
 	require.NoError(t, k.DB.Model(&model.ClaudeSession{}).Where("id = ?", "row-p3").
 		Updates(map[string]any{"state": model.ClaudeSessionStateEnded, "ended_at": time.Now().UTC()}).Error)
+	// row-p2 轮次跑完落 idle：还在面板计数之外（旧实现会把三条未结束全算上）。
+	require.NoError(t, k.DB.Model(&model.ClaudeSession{}).Where("id = ?", "row-p2").
+		Update("state", model.ClaudeSessionStateIdle).Error)
 
 	ws := dialAgentWS(t, k)
 	authenticate(t, ws, plain)
@@ -110,7 +114,7 @@ func TestAgentProxies_ListsOnlineStateFoldersAndRunningCount(t *testing.T) {
 	assert.Equal(t, "远程代理", items[0].Name)
 	assert.True(t, items[0].Online)
 	assert.Equal(t, []string{`C:/work/demo`, `C:/work/other`}, items[0].Folders)
-	assert.Equal(t, int64(2), items[0].RunningSessions, "只数未结束（ended_at 为空）的会话")
+	assert.Equal(t, int64(1), items[0].RunningSessions, "只数 state=running：idle 与 ended 都不在计数里")
 
 	// 另一个没有代理的用户：空数组（不是 null）。
 	otherAccess := k.NewUser("proxies-empty@example.com", "pw-12345678")

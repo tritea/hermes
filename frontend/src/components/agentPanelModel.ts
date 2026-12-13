@@ -48,3 +48,19 @@ export function resumeTargetId(createdSessionId: string, fallback: string): stri
 export function proxyDisplayName(proxy: AgentProxy): string {
   return proxy.name !== undefined && proxy.name !== '' ? proxy.name : proxy.agent_id
 }
+
+// resumableShortKey 可续开行的短标识（票 16，spec 决策 24）：会话 ID 是
+// Claude 的 UUID，取去连字符后的前 8 位 hex（与分组列表行的短标识同族——
+// 短到能对上，又不把整段 UUID 摆到用户眼前）。缺 ID 空串。
+export function resumableShortKey(sessionId: string): string {
+  return sessionId.replaceAll('-', '').slice(0, 8)
+}
+
+// resumableTitle 可续开行的标题（票 16，spec 决策 24）：首条消息摘要
+// （summary）是人话，上标题；summary 缺省回退 display_name（claude 索引里
+// 的摘要，同样是人话）；两者都缺退到短标识——整段 UUID 从标题退场。
+export function resumableTitle(item: ResumableSession): string {
+  if (item.summary !== undefined && item.summary !== '') return item.summary
+  if (item.display_name !== undefined && item.display_name !== '') return item.display_name
+  return resumableShortKey(item.session_id)
+}

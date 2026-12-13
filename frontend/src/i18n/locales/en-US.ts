@@ -290,8 +290,8 @@ export default {
     pendingCount: '{n} pending',
     empty: 'No sessions yet',
     detailTitle: 'Session',
-    // Inbox tab (ticket 05, spec 4.3): this session's pending items and notices, the default tab.
-    inboxTab: 'Inbox',
+    // Detail tab (ticket 05 set the default; ticket 16 renamed it, spec decision 25): this session's pending items and notices. The old "Inbox" clashed with the global inbox, so it is now "Pending".
+    inboxTab: 'Pending',
     inboxEmpty: 'Nothing is waiting in this session',
     inboxRequestsEmpty: 'No pending requests',
     inboxNoticesEmpty: 'No notices',
@@ -357,7 +357,8 @@ export default {
     titleLabel: 'Title',
     // Session identity row in the summary card (ticket 05): display name + short key + sub-agent mark.
     sessionLabel: 'Session',
-    tokenLabel: 'Source integration',
+    // Session source (ticket 16, spec decision 25): "integration" is Token-page vocabulary; the detail only answers "where it came from".
+    tokenLabel: 'Source',
     lastEvent: 'Last activity',
     queuedLabel: 'Queued instructions',
     timelineTab: 'Timeline',

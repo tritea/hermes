@@ -356,13 +356,13 @@ describe('SessionDetailView', () => {
 })
 
 describe('SessionDetailView 收件箱页签（票 05）', () => {
-  it('页签变为 收件箱（默认）/指令队列/时间线，挂载即停在收件箱', async () => {
+  it('页签变为 待处理（默认）/指令队列/时间线，挂载即停在待处理（票 16 改名）', async () => {
     const wrapper = mountDetail()
     await flush()
 
-    expect(wrapper.findAll('.van-tab').map((tab) => tab.text())).toEqual(['收件箱', '指令队列', '时间线'])
-    // 默认选中收件箱：激活页签只有一个，且收件箱面板不用点就已可见。
-    expect(wrapper.findAll('.van-tab--active').map((tab) => tab.text())).toEqual(['收件箱'])
+    expect(wrapper.findAll('.van-tab').map((tab) => tab.text())).toEqual(['待处理', '指令队列', '时间线'])
+    // 默认选中待处理页签：激活页签只有一个，且面板不用点就已可见。
+    expect(wrapper.findAll('.van-tab--active').map((tab) => tab.text())).toEqual(['待处理'])
     expect(inboxTab(wrapper).exists()).toBe(true)
     expect(inboxTab(wrapper).isVisible()).toBe(true)
   })
@@ -372,7 +372,7 @@ describe('SessionDetailView 收件箱页签（票 05）', () => {
     const wrapper = mountDetail()
     await flush()
 
-    expect(wrapper.findAll('.van-tab').map((tab) => tab.text())).toEqual(['收件箱', '指令队列', '时间线'])
+    expect(wrapper.findAll('.van-tab').map((tab) => tab.text())).toEqual(['待处理', '指令队列', '时间线'])
   })
 
   it('头部“打开对话”跳工作台（票 15）：所有会话都有入口', async () => {

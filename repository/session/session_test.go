@@ -305,3 +305,37 @@ func TestGetClaudeSessionByID(t *testing.T) {
 	_, err = h.Store.GetClaudeSessionByID(ctx, other, row.ID)
 	require.ErrorIs(t, err, model.ErrNotFound, "非属主按不存在处理")
 }
+
+// TestCountRunningSessionsByTokens 钉住代理面板“N 个运行中”的口径（票 16，
+// spec 决策 24）：只数 state=running——idle（轮次结束、会话还活着）与
+// waiting（等审批）都不算，已结束的更不算。旧实现只看 ended_at 为空，
+// 把空闲会话也算成“运行中”，面板数字虚高。
+func TestCountRunningSessionsByTokens(t *testing.T) {
+	h := start(t)
+	tokenID := newID()
+	ctx := context.Background()
+
+	// 四条会话：running / waiting / idle（三条都未结束）+ ended。
+	mk := func(key string) string {
+		row, _, err := h.Store.UpsertClaudeSessionByKey(ctx, h.freshSession(tokenID, key, ""), h.runPatch())
+		require.NoError(t, err)
+		return row.ID
+	}
+	mk("sid-run")
+	waiting := mk("sid-wait")
+	idle := mk("sid-idle")
+	ended := mk("sid-end")
+	require.NoError(t, h.Store.UpdateAgentSessionState(ctx, h.UserID, waiting, "", model.ClaudeSessionStateWaiting, nil))
+	require.NoError(t, h.Store.UpdateAgentSessionState(ctx, h.UserID, idle, "", model.ClaudeSessionStateIdle, nil))
+	endAt := h.Clock.Now()
+	require.NoError(t, h.Store.UpdateAgentSessionState(ctx, h.UserID, ended, "", model.ClaudeSessionStateEnded, &endAt))
+
+	counts, err := h.Store.CountRunningSessionsByTokens(ctx, h.UserID, []string{tokenID})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), counts[tokenID], "只数 state=running（不含 idle/waiting/ended）")
+
+	// 没有会话的 Token 不出现在 map 里；空 token 列表不发查询。
+	counts, err = h.Store.CountRunningSessionsByTokens(ctx, h.UserID, []string{newID()})
+	require.NoError(t, err)
+	assert.Empty(t, counts)
+}

@@ -24,10 +24,16 @@
 //   [data-testid="agent-resumable"]        可续开区块
 //   [data-testid="agent-resumable-empty"]  空态（“没有可续开的会话”）
 //   [data-testid="agent-resumable-item"]   可续开行
+//   [data-testid="agent-resume-title"]     行标题（票 16：首条消息摘要，
+//                                          缺则回退短标识，UUID 不上标题）
+//   [data-testid="agent-resume-key"]       副行短标识（会话 ID 前 8 位 hex）
+//   [data-testid="agent-resume-time"]      副行相对时间
 //   [data-testid="agent-resume-fork"]      分叉标记（interactive=true 才有）
+//   [data-testid="agent-resume-folder"]    归属目录（票 16：末段 + title 全路径）
 //   [data-testid="agent-resume"]           行内“继续”按钮
-//   [data-testid="sessions-remote"]        会话列表行的“远程”来源标记
-//                                          （source=agent 才渲染）
+//   [data-testid="chat-session-remote"]    会话行的“远程”来源标记（票 16 起
+//                                          列表是工作台分组组件，source=agent
+//                                          才渲染）
 // 端点契约（后端由后续票实现，见 endpoints.ts 注释）：列表/新建/可续开/
 // 子目录/续开在测试里全部 mock，跳转目标为对话工作台 /chat/{id}（票 08）。
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -76,11 +82,12 @@ function proxyRow(overrides: Partial<AgentProxy> = {}): AgentProxy {
 
 function resumableRow(overrides: Partial<ResumableSession> = {}): ResumableSession {
   return {
-    session_id: 'sess-r1',
+    session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d',
     display_name: '修复登录页',
     summary: '先把失败的用例跑绿',
-    created_at: '2026-12-01T00:00:00Z',
+    created_at: new Date(Date.now() - 3 * 60_000).toISOString(),
     interactive: false,
+    folder: '',
     ...overrides,
   }
 }
@@ -360,11 +367,11 @@ describe('子目录选择（票 12，白名单子树）', () => {
   })
 })
 
-describe('可续开列表（票 05，ADR-0014）', () => {
-  it('渲染展示名、摘要与分叉标记（仅本地交互会话）', async () => {
+describe('可续开列表（票 05，ADR-0014；行可读性票 16）', () => {
+  it('标题是首条消息摘要（去 UUID 化），副行“短标识 · 相对时间”', async () => {
     listResumableSessions.mockResolvedValue([
-      resumableRow({ interactive: true, display_name: '本地做一半的任务', summary: '改到一半的迁移脚本' }),
-      resumableRow({ session_id: 'sess-r2', display_name: '代理跑过的任务', interactive: false }),
+      resumableRow({ summary: '改到一半的迁移脚本' }),
+      resumableRow({ session_id: '99aabbcc-1122-4334-8556-a7b8c9d0e1f2', summary: '', display_name: '', created_at: '' }),
     ])
     const wrapper = mountPage()
     await flush()
@@ -373,31 +380,49 @@ describe('可续开列表（票 05，ADR-0014）', () => {
     expect(block.exists(), '面板内要有可续开区块').toBe(true)
     expect(wrapper.findAll('[data-testid="agent-resumable-item"]')).toHaveLength(2)
 
-    const forked = resumableItemOf(wrapper, '本地做一半的任务')
-    expect(forked.text()).toContain('改到一半的迁移脚本')
-    expect(forked.find('[data-testid="agent-resume-fork"]').text(), '交互会话要带分叉标记').toContain('将分叉')
-    expect(resumableItemOf(wrapper, '代理跑过的任务').find('[data-testid="agent-resume-fork"]').exists(), '代理会话原地续开，没有分叉标记').toBe(false)
+    const first = resumableItemOf(wrapper, '改到一半的迁移脚本')
+    expect(first.find('[data-testid="agent-resume-title"]').text()).toBe('改到一半的迁移脚本')
+    // 副行与分组列表行同语言：短标识（8 hex）· 相对时间。
+    expect(first.find('[data-testid="agent-resume-key"]').text()).toBe('a1b2c3d4')
+    expect(first.find('[data-testid="agent-resume-time"]').text()).toContain('分钟前')
+
+    // 摘要与索引名都缺：标题回退短标识，UUID 不再作为标题；缺时间不给。
+    const bare = resumableItemOf(wrapper, '99aabbcc')
+    expect(bare.find('[data-testid="agent-resume-title"]').text()).toBe('99aabbcc')
+    expect(bare.find('[data-testid="agent-resume-time"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="agent-resume"]')).toHaveLength(2)
   })
 
-  it('归属子目录标注在行上（票 13，子树扫描）；缺键（旧服务端）不渲染', async () => {
+  it('分叉标记（仅本地交互会话）挂在标题行', async () => {
     listResumableSessions.mockResolvedValue([
-      resumableRow({ display_name: '深层会话', folder: '/x/hermes/subtree/deep' }),
-      resumableRow({ session_id: 'sess-r2', display_name: '旧会话', folder: '' }),
+      resumableRow({ interactive: true, summary: '改到一半的迁移脚本' }),
+      resumableRow({ interactive: false, summary: '代理跑过的任务' }),
+    ])
+    const wrapper = mountPage()
+    await flush()
+
+    expect(resumableItemOf(wrapper, '改到一半的迁移脚本').find('[data-testid="agent-resume-fork"]').text(), '交互会话要带分叉标记').toContain('将分叉')
+    expect(resumableItemOf(wrapper, '代理跑过的任务').find('[data-testid="agent-resume-fork"]').exists(), '代理会话原地续开，没有分叉标记').toBe(false)
+  })
+
+  it('归属目录只留末段，title 提示完整路径；缺目录不渲染（票 13/16）', async () => {
+    listResumableSessions.mockResolvedValue([
+      resumableRow({ summary: '深层会话', folder: '/x/hermes/subtree/deep' }),
+      resumableRow({ session_id: 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e', summary: '旧会话', folder: '' }),
     ])
     const wrapper = mountPage()
     await flush()
 
     const deep = resumableItemOf(wrapper, '深层会话')
-    expect(deep.find('[data-testid="agent-resume-folder"]').text()).toBe('/x/hermes/subtree/deep')
+    expect(deep.find('[data-testid="agent-resume-folder"]').text()).toBe('deep')
     expect(deep.find('[data-testid="agent-resume-folder"]').attributes('title')).toBe('/x/hermes/subtree/deep')
     expect(resumableItemOf(wrapper, '旧会话').find('[data-testid="agent-resume-folder"]').exists()).toBe(false)
   })
 
   it('继续按钮按 interactive 传 fork，跳返回会话的对话页签', async () => {
     listResumableSessions.mockResolvedValue([
-      resumableRow({ interactive: true }),
-      resumableRow({ session_id: 'sess-r2', display_name: '代理跑过的任务', interactive: false }),
+      resumableRow({ session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d', interactive: true }),
+      resumableRow({ session_id: '99aabbcc-1122-4334-8556-a7b8c9d0e1f2', interactive: false }),
     ])
     const wrapper = mountPage()
     await flush()
@@ -405,12 +430,12 @@ describe('可续开列表（票 05，ADR-0014）', () => {
     const buttons = wrapper.findAll('[data-testid="agent-resume"]')
     await buttons[0]!.trigger('click')
     await flush()
-    expect(resumeAgentSession).toHaveBeenLastCalledWith('ag-1', 'sess-r1', true)
+    expect(resumeAgentSession).toHaveBeenLastCalledWith('ag-1', 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d', true)
     expect(pushMock).toHaveBeenLastCalledWith('/chat/cs-res')
 
     await buttons[1]!.trigger('click')
     await flush()
-    expect(resumeAgentSession).toHaveBeenLastCalledWith('ag-1', 'sess-r2', false)
+    expect(resumeAgentSession).toHaveBeenLastCalledWith('ag-1', '99aabbcc-1122-4334-8556-a7b8c9d0e1f2', false)
   })
 
   it('没有可续开的会话时显示空态文案', async () => {
@@ -432,12 +457,13 @@ describe('会话行远程标记（票 05）', () => {
     const wrapper = mountPage()
     await flush()
 
-    const rows = wrapper.findAll('[data-testid="sessions-row"]')
+    // 票 16 起列表是工作台分组组件，行的远程 chip 挂 chat-session-remote。
+    const rows = wrapper.findAll('[data-testid="chat-session-item"]')
     const remote = rows.find((node) => node.text().includes('远程任务'))
     expect(remote, '要有远程任务的行').toBeDefined()
-    expect(remote!.find('[data-testid="sessions-remote"]').text()).toBe('远程')
+    expect(remote!.find('[data-testid="chat-session-remote"]').text()).toBe('远程')
     const local = rows.find((node) => node.text().includes('本地任务'))
     expect(local, '要有本地任务的行').toBeDefined()
-    expect(local!.find('[data-testid="sessions-remote"]').exists(), '缺省 source=hook 不渲染远程标记').toBe(false)
+    expect(local!.find('[data-testid="chat-session-remote"]').exists(), '缺省 source=hook 不渲染远程标记').toBe(false)
   })
 })

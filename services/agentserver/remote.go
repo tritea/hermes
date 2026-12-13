@@ -37,8 +37,9 @@ type AgentSessionAdmin interface {
 	// GetOwnedSessionBySessionKey 按 (属主, claude 会话键) 取最近的会话行
 	// （分叉续开的源行，允许是 hook 记录的终端会话）。
 	GetOwnedSessionBySessionKey(ctx context.Context, userID, sessionKey string) (*model.ClaudeSession, error)
-	// CountActiveSessionsByTokens 批量统计 Token 名下未结束的会话数。
-	CountActiveSessionsByTokens(ctx context.Context, userID string, tokenIDs []string) (map[string]int64, error)
+	// CountRunningSessionsByTokens 批量统计 Token 名下进行中（state=running）
+	// 的会话数（票 16 起不含 idle：空闲不算“运行中”）。
+	CountRunningSessionsByTokens(ctx context.Context, userID string, tokenIDs []string) (map[string]int64, error)
 	// AgentSessionKeysOwned 批量报告哪些会话键属于 purpose=agent Token。
 	AgentSessionKeysOwned(ctx context.Context, userID string, keys []string) (map[string]bool, error)
 }
@@ -112,9 +113,9 @@ func (s *Service) ListProxies(ctx context.Context, userID string) ([]AgentProxy,
 	for _, tok := range toks {
 		tokenIDs = append(tokenIDs, tok.ID)
 	}
-	counts, err := s.sessionAdmin.CountActiveSessionsByTokens(ctx, userID, tokenIDs)
+	counts, err := s.sessionAdmin.CountRunningSessionsByTokens(ctx, userID, tokenIDs)
 	if err != nil {
-		return nil, fmt.Errorf("failed to count active agent sessions: %w", err)
+		return nil, fmt.Errorf("failed to count running agent sessions: %w", err)
 	}
 	out := make([]AgentProxy, 0, len(toks))
 	for _, tok := range toks {

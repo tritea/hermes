@@ -1,6 +1,7 @@
 // 代理面板纯逻辑单测（remote-agent 票 05，spec 3.11）：表驱动用例，不挂
 // 组件。覆盖在线代理过滤、目录下拉选项构造、默认代理选择、目录保留、
-// 分叉续开判定（ADR-0014：交互会话一律分叉）与跳转目标 ID 兜底。
+// 分叉续开判定（ADR-0014：交互会话一律分叉）、跳转目标 ID 兜底，以及票 16
+// 的可续开行取值（短标识 8 hex 与去 UUID 化标题）。
 import { describe, expect, it } from 'vitest'
 import {
   folderOptions,
@@ -9,6 +10,8 @@ import {
   pickDefaultAgent,
   pickFolder,
   proxyDisplayName,
+  resumableShortKey,
+  resumableTitle,
   resumeTargetId,
 } from '@/components/agentPanelModel'
 import type { AgentProxy, ResumableSession } from '@/api/schema'
@@ -107,5 +110,36 @@ describe('proxyDisplayName（代理展示名）', () => {
     expect(proxyDisplayName(proxyRow())).toBe('工作机')
     expect(proxyDisplayName({ agent_id: 'ag-9' } as AgentProxy)).toBe('ag-9')
     expect(proxyDisplayName(proxyRow({ name: '' }))).toBe('ag-1')
+  })
+})
+
+// 票 16（spec 决策 24）：可续开行去 UUID 化——短标识取会话 ID（UUID）的
+// 前 8 位 hex，标题用首条消息摘要，UUID 不再作为标题出现。
+describe('resumableShortKey（可续开行短标识，票 16）', () => {
+  it('UUID 会话 ID 取前 8 位 hex，分隔符不占位', () => {
+    expect(resumableShortKey('a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d')).toBe('a1b2c3d4')
+    expect(resumableShortKey('A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5D')).toBe('A1B2C3D4')
+  })
+
+  it('非 UUID 的会话 ID 去连字符后截前 8 位；不足给全量；空串空串', () => {
+    expect(resumableShortKey('sess-r1')).toBe('sessr1')
+    expect(resumableShortKey('abc')).toBe('abc')
+    expect(resumableShortKey('')).toBe('')
+  })
+})
+
+describe('resumableTitle（可续开行标题，票 16）', () => {
+  it('首条消息摘要（summary）优先——人话上标题，UUID 退场', () => {
+    expect(resumableTitle(resumableRow())).toBe('先把失败的用例跑绿')
+  })
+
+  it('summary 为空回退 display_name（claude 索引里的摘要也是人话）', () => {
+    expect(resumableTitle(resumableRow({ summary: '' }))).toBe('修复登录页')
+    expect(resumableTitle(resumableRow({ summary: undefined }))).toBe('修复登录页')
+  })
+
+  it('两个来源都空回退短标识，不再暴露整段 UUID', () => {
+    const bare = resumableRow({ session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d', summary: '', display_name: '' })
+    expect(resumableTitle(bare)).toBe('a1b2c3d4')
   })
 })

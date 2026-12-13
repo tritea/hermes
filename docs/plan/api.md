@@ -239,7 +239,7 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 
 | 方法与路径 | 请求 | 回应 |
 |---|---|---|
-| `GET /agent/proxies` | | `[{agent_id, name, online, folders, running_sessions}]`。只列未吊销未过期的 purpose=agent Token；`folders` 是代理当前连接上报的白名单（未上报为 `[]`），`running_sessions` 是该 Token 名下 `ended_at` 为空的会话数。无代理返回 `[]`；不依赖代理在线 |
+| `GET /agent/proxies` | | `[{agent_id, name, online, folders, running_sessions}]`。只列未吊销未过期的 purpose=agent Token；`folders` 是代理当前连接上报的白名单（未上报为 `[]`），`running_sessions` 是该 Token 名下 `state=running` 且未结束的会话数（票 16：空闲 idle 不算“运行中”）。无代理返回 `[]`；不依赖代理在线 |
 | `POST /agent/sessions` | `{agent_id, folder, text}` | 200 `{claude_session_id}`。校验归属（404）、文本（去空白后必填且 ≤9000 字符）、代理在线与目录白名单（409 `agent_offline`）。服务端预分配 UUID 会话键并落会话行，经代理通道下发 `session.start`；下发失败把新行标 `ended` 并回 409，不留孤儿行 |
 | `GET /agent/resumable` | `?agent_id=&folder=` | `[{session_id, display_name, summary, created_at, interactive, folder}]`。校验归属（404）、在线与白名单（409 `agent_offline`），经 WS 下发 `resumable.query` 并等待 `resumable.report`（扫描范围为 folder 子树，票 13）；等待上限 10 秒，超时回 504 `agent_offline`（代理未响应）。`created_at`/`folder` 可能为空串（旧代理缺 `folder`） |
 | `GET /agent/dirs` | `?agent_id=&folder=` | `[{name, path}]`（票 12）。校验链与可续开查询完全一致（归属 404、在线 409 `agent_offline`），但 `folder` 必须恰好是上报白名单根之一（子树内但非根的目录 409——列举的语义就是“根下第一层”，根判定用子树语义的上界）。经 WS 下发 `dir.list` 并等待 `dir.report`（等待上限与可续开查询一致），超时回 504 `agent_offline`；迟到/未知报告按 `request_id` 丢弃，等待表项在超时与投递两条路径都清理 |
