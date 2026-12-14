@@ -64,6 +64,7 @@ import type {
   TokenCreated,
   TokenItem,
   TokenPolicyPatch,
+  TokenPurpose,
   User,
   UserSettings,
   VapidKey,
@@ -342,8 +343,12 @@ export function listTokens(): Promise<TokenItem[]> {
   return request({ method: 'GET', path: '/tokens', schema: z.array(tokenItemSchema) }).then((r) => r.data)
 }
 
-export function createToken(name: string, policy: TokenPolicyPatch = {}): Promise<TokenCreated> {
-  return request({ method: 'POST', path: '/tokens', body: { name, ...policy }, schema: tokenCreatedSchema }).then((r) => r.data)
+// createToken 创建接入码（票 31）：purpose 是用途封闭词汇（hooks|agent），
+// 缺省 hooks 也显式送进请求体——服务端有同样的缺省，但显式更清楚；
+// policy 是 hook 专属的值守/事件策略，远程助手码没有这个概念（调用方
+// 传 {} 表示不带策略字段）。
+export function createToken(name: string, policy: TokenPolicyPatch = {}, purpose: TokenPurpose = 'hooks'): Promise<TokenCreated> {
+  return request({ method: 'POST', path: '/tokens', body: { name, purpose, ...policy }, schema: tokenCreatedSchema }).then((r) => r.data)
 }
 
 // patchToken 部分更新一条 Token 的值守策略（api.md 第 6 节）；回应是

@@ -196,7 +196,7 @@ go build -o hermes-agent ./agent        # 在仓库根目录构建（Windows 用
 
 ```yaml
 server: "wss://hermes.example.com"      # 必须 wss://（非本机回环地址拒绝明文）
-token: "hermes_..."                     # 网页「接入码」页创建，用途选代理（agent）
+token: "hermes_..."                     # 网页「接入码」页创建，用途选「远程助手」（agent）
 folders:                                # 允许远程工作的目录（含全部子树，本机权威）
   - "C:/workspace"
 ```

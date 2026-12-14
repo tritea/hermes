@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Token 列表（api.md 第 6 节 GET /tokens）：没有明文，只有名称、标识、
-// 时间与吊销状态；吊销带确认。行首是名称首字的圆角方块头像。
+// 时间与吊销状态；吊销带确认。行首是名称首字的圆角方块头像。远程助手
+// 行（purpose=agent，票 31）没有值守/策略概念，只保留吊销。
 import { onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -137,7 +138,10 @@ async function revoke(item: TokenItem): Promise<void> {
             <span class="token-row__meta token-row__meta--mono">{{ item.public_id }}</span>
           </div>
           <div v-if="item.revoked_at === null" class="token-row__side">
+            <!-- 值守/事件策略是 hook 专属概念（票 31）：远程助手行不出现
+                 这两个入口（接口对 agent 码也无意义），只保留吊销。 -->
             <van-switch
+              v-if="item.purpose !== 'agent'"
               size="20"
               :model-value="item.watch_mode"
               :aria-label="t('tokens.watchMode')"
@@ -145,7 +149,14 @@ async function revoke(item: TokenItem): Promise<void> {
               @update:model-value="(value: boolean | number | string) => toggleWatch(item, value)"
             />
             <div class="token-row__buttons">
-              <van-button size="small" plain round :data-testid="`policy-${item.public_id}`" @click="togglePolicy(item)">
+              <van-button
+                v-if="item.purpose !== 'agent'"
+                size="small"
+                plain
+                round
+                :data-testid="`policy-${item.public_id}`"
+                @click="togglePolicy(item)"
+              >
                 {{ t('tokens.policy') }}
               </van-button>
               <van-button

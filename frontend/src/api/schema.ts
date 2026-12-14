@@ -333,6 +333,10 @@ export const tokenCreatedSchema = z.object({
   created_at: z.iso.datetime(),
 })
 
+// TokenPurpose 是创建请求体的用途取值（票 31）：与 tokenItemSchema 的
+// purpose 同一封闭词汇，创建页选择器与接口函数共用。
+export type TokenPurpose = 'hooks' | 'agent'
+
 export const hookConfigSchema = z.object({
   public_url: z.string(),
   events: z.array(

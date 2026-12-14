@@ -2,8 +2,9 @@
 // 创建完成的一次性页面（system-design 第 7 节 /tokens/:id/done）：明文
 // 只在这里显示一次，带复制按钮；hook 配置模板用明文替换 Bearer __TOKEN__
 // 后整体展示，可一键复制；配置说明照服务端给的文字展示，附加提醒事件
-// （票 P2-02）默认不勾选，勾选后重新拉模板。渲染后立即从内存清除明文，
-// 刷新页面即不可再看。
+// （票 P2-02）默认不勾选，勾选后重新拉模板。远程助手码（票 31）没有
+// hook 配置流程：只显示“填进本机配置文件并完成设备配对”的专用提示。
+// 渲染后立即从内存清除明文，刷新页面即不可再看。
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -25,6 +26,8 @@ const tokenID = computed(() => (typeof route.params.id === 'string' ? route.para
 const plaintext = ref('')
 const tokenName = ref('')
 const config = ref<HookConfig | null>(null)
+// 用途来自创建页随草稿附带（票 31）：远程助手码收起全部 hook 专属区块。
+const isAgent = ref(false)
 
 // 附加提醒事件（票 P2-02）：默认都不勾选；勾选后重新拉模板，把对应事件
 // 写进配置。它们只提醒、不能远程决策（说明文字来自服务端 instructions）。
@@ -52,7 +55,9 @@ onMounted(async () => {
   if (draft === null) return // 明文只显示一次：刷新后不再可得
   plaintext.value = draft.token
   tokenName.value = draft.name
-  await loadConfig()
+  // 远程助手码没有 hook 配置模板可拉（票 31）：跳过模板请求。
+  isAgent.value = draft.purpose === 'agent'
+  if (!isAgent.value) await loadConfig()
 })
 
 watch([stopFailureEnabled, notificationEnabled], () => {
@@ -113,43 +118,54 @@ function goBack(): void {
           </div>
         </div>
 
-        <div class="token-done__section">
-          <div class="token-done__label">{{ t('tokens.instrUserTitle') }}</div>
-          <p class="token-done__instr">{{ config?.instructions.user ?? '—' }}</p>
-          <div class="token-done__label">{{ t('tokens.instrProjectTitle') }}</div>
-          <p class="token-done__instr">{{ config?.instructions.project ?? '—' }}</p>
+        <!-- 远程助手码（票 31）：没有 hook 配置流程，提示填进本机的远程
+             助手配置文件，并按说明在网页完成设备配对。 -->
+        <div v-if="isAgent" class="token-done__section">
+          <div class="token-done__callout token-done__callout--agent" data-testid="token-agent-hint">
+            <van-icon name="info-o" class="token-done__callout-icon" />
+            <span>{{ t('tokens.doneAgentHint') }}</span>
+          </div>
         </div>
 
-        <!-- 附加提醒事件（票 P2-02）：默认不勾选，勾选后模板才包含 -->
-        <div class="token-done__section" data-testid="hook-config-extras">
-          <div class="token-done__label">{{ t('tokens.extrasTitle') }}</div>
-          <van-checkbox
-            v-model="stopFailureEnabled"
-            shape="square"
-            class="token-done__extra"
-            data-testid="extra-stop-failure"
-          >
-            {{ t('tokens.eventStopFailure') }}
-          </van-checkbox>
-          <van-checkbox
-            v-model="notificationEnabled"
-            shape="square"
-            class="token-done__extra"
-            data-testid="extra-notification"
-          >
-            {{ t('tokens.eventNotification') }}
-          </van-checkbox>
-          <p class="token-done__instr">{{ config?.instructions.extras ?? t('tokens.extrasHint') }}</p>
-        </div>
+        <template v-else>
+          <div class="token-done__section">
+            <div class="token-done__label">{{ t('tokens.instrUserTitle') }}</div>
+            <p class="token-done__instr">{{ config?.instructions.user ?? '—' }}</p>
+            <div class="token-done__label">{{ t('tokens.instrProjectTitle') }}</div>
+            <p class="token-done__instr">{{ config?.instructions.project ?? '—' }}</p>
+          </div>
 
-        <div v-if="configText !== ''" class="token-done__section">
-          <CollapsibleBlock :title="t('tokens.configLabel')" :default-open="true">
-            <pre class="mono-text" data-testid="hook-config">{{ configText }}</pre>
-          </CollapsibleBlock>
-          <van-button block plain type="primary" data-testid="copy-config" @click="copyConfig">
-            {{ t('common.copy') }} · {{ t('tokens.configLabel') }}
-          </van-button>
-        </div>
+          <!-- 附加提醒事件（票 P2-02）：默认不勾选，勾选后模板才包含 -->
+          <div class="token-done__section" data-testid="hook-config-extras">
+            <div class="token-done__label">{{ t('tokens.extrasTitle') }}</div>
+            <van-checkbox
+              v-model="stopFailureEnabled"
+              shape="square"
+              class="token-done__extra"
+              data-testid="extra-stop-failure"
+            >
+              {{ t('tokens.eventStopFailure') }}
+            </van-checkbox>
+            <van-checkbox
+              v-model="notificationEnabled"
+              shape="square"
+              class="token-done__extra"
+              data-testid="extra-notification"
+            >
+              {{ t('tokens.eventNotification') }}
+            </van-checkbox>
+            <p class="token-done__instr">{{ config?.instructions.extras ?? t('tokens.extrasHint') }}</p>
+          </div>
+
+          <div v-if="configText !== ''" class="token-done__section">
+            <CollapsibleBlock :title="t('tokens.configLabel')" :default-open="true">
+              <pre class="mono-text" data-testid="hook-config">{{ configText }}</pre>
+            </CollapsibleBlock>
+            <van-button block plain type="primary" data-testid="copy-config" @click="copyConfig">
+              {{ t('common.copy') }} · {{ t('tokens.configLabel') }}
+            </van-button>
+          </div>
+        </template>
       </div>
     </template>
 
@@ -252,6 +268,16 @@ function goBack(): void {
     margin-top: 2px;
     color: var(--warning);
     font-size: 14px;
+  }
+
+  // 远程助手码的提示（票 31）：强调色，区别于“只显示一次”的暖黄警示。
+  &__callout--agent {
+    background: var(--accent-tint);
+    color: var(--ink-2);
+
+    .token-done__callout-icon {
+      color: var(--accent-strong);
+    }
   }
 
   &__instr {

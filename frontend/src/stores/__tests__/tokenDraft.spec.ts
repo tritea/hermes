@@ -41,4 +41,14 @@ describe('tokenDraft store', () => {
     store.reset()
     expect(store.take('t1')).toBeNull()
   })
+
+  it('set 附带用途：完成页据此区分文案（票 31）', () => {
+    const store = useTokenDraftStore()
+    store.set(created, 'agent')
+    expect(store.take('t1')?.purpose).toBe('agent')
+
+    // 创建页没传用途（旧调用）按 hooks 展示。
+    store.set({ ...created, id: 't2' })
+    expect(store.take('t2')?.purpose).toBeUndefined()
+  })
 })

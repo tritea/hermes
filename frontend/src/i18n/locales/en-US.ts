@@ -263,6 +263,12 @@ export default {
     lastUsedAt: 'Last used',
     neverUsed: 'Never used',
     agentPurpose: 'Assistant',
+    // Purpose selector (ticket 31): plain wording only (plainLanguage.spec).
+    purposeTitle: 'Purpose',
+    purposeHooks: 'Local reporting',
+    purposeHooksHint: 'Send permission requests from Claude Code on this computer to the web; approve or deny from your phone.',
+    purposeAgent: 'Remote assistant',
+    purposeAgentHint: 'Remote chats need a paired-device signature and email verification; put this access code into the remote assistant config file on this computer.',
     revoked: 'Revoked',
     revoke: 'Revoke',
     revokeConfirm: 'After revoking, events reported from the computer with this access code are rejected. Revoke?',
@@ -272,6 +278,8 @@ export default {
     plaintextFallback: 'Access code',
     plaintextOnce: 'Copy and save it now. Once you leave this page the plaintext cannot be viewed again; create a new access code instead.',
     configLabel: 'Config template (access code filled in)',
+    // One-time hint for assistant-purpose codes (ticket 31).
+    doneAgentHint: 'This is a remote assistant access code: put it into the remote assistant config file (server/folders etc.) on this computer, then finish device pairing on the web.',
     instrUserTitle: 'User-level config',
     instrProjectTitle: 'Project-level config',
     draftMissing: 'The access code is shown only at creation time and can no longer be viewed for this entry. Create a new access code to get a fresh config.',

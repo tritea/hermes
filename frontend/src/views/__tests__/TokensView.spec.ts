@@ -78,6 +78,22 @@ describe('TokensView 用途标记', () => {
     // hooks 行没有代理标记。
     expect(find(wrapper, 'token-agent-chip').exists()).toBe(true)
   })
+
+  it('远程助手行只留吊销：值守开关与策略按钮收起（票 31）', async () => {
+    listTokens.mockResolvedValue([tokenRow('ag', { purpose: 'agent' }), tokenRow('hk')])
+    const wrapper = mountTokens()
+    await flush()
+
+    // agent 行：徽标 + 吊销都在，事件策略/值守对它无意义，不出现。
+    expect(find(wrapper, 'token-agent-chip').exists()).toBe(true)
+    expect(find(wrapper, 'watch-pub-ag').exists()).toBe(false)
+    expect(find(wrapper, 'policy-pub-ag').exists()).toBe(false)
+    expect(find(wrapper, 'revoke-pub-ag').exists()).toBe(true)
+    // hooks 行行为与现状一致：值守开关、策略、吊销齐全。
+    expect(find(wrapper, 'watch-pub-hk').exists()).toBe(true)
+    expect(find(wrapper, 'policy-pub-hk').exists()).toBe(true)
+    expect(find(wrapper, 'revoke-pub-hk').exists()).toBe(true)
+  })
 })
 
 describe('TokensView 值守开关', () => {

@@ -262,6 +262,12 @@ export default {
     lastUsedAt: '最近使用',
     neverUsed: '从未使用',
     agentPurpose: '远程助手',
+    // 用途选择（票 31）：创建页两选一，白话文案（守卫 plainLanguage.spec）。
+    purposeTitle: '用途',
+    purposeHooks: '本机上报',
+    purposeHooksHint: '把这台电脑上 Claude Code 的权限确认接到网页，用手机批准或拒绝。',
+    purposeAgent: '远程助手',
+    purposeAgentHint: '远程对话需要已配对设备签名与邮箱二次验证；接入码填进这台电脑的远程助手配置文件。',
     revoked: '已吊销',
     revoke: '吊销',
     revokeConfirm: '吊销后，电脑上用这条接入码上报的事件一律被拒，确定吊销？',
@@ -271,6 +277,8 @@ export default {
     plaintextFallback: '接入码',
     plaintextOnce: '请立即复制保存。关掉本页后无法再次查看明文，只能重新创建。',
     configLabel: '配置模板（已填入接入码）',
+    // 远程助手码的一次性提示（票 31）：与 hooks 码的配置模板流程区分。
+    doneAgentHint: '这是远程助手接入码：填进这台电脑的远程助手配置文件（server/folders 等），并在网页完成设备配对。',
     instrUserTitle: '用户级配置',
     instrProjectTitle: '项目级配置',
     draftMissing: '接入码只在创建成功的那一次显示，这条已无法再查看；要重新配置，请再创建一条接入码。',

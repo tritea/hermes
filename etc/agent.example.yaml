@@ -8,7 +8,7 @@
 
 # ===== 最小可运行示例（把地址与 Token 换成你的） =====
 server: "wss://hermes.example.com"          # 必填：Hermes 服务器地址；非本机回环必须 wss://（票 23）
-token: "hermes_REPLACE_with_agent_token"    # 必填：purpose=agent 的 API Token（网页“代理接入码”生成）
+token: "hermes_REPLACE_with_agent_token"    # 必填：purpose=agent 的 API Token（网页「接入码」页创建，用途选「远程助手」）
 folders:                                    # 白名单目录（本机权威）；远程会话只能在这些子树内工作
   - "C:/workspace"
 max_sessions: 3                             # 并发会话上限（默认 3）；机器吃紧时调小
