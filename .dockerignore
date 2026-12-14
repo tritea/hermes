@@ -9,5 +9,9 @@ data
 *.exe
 frontend/node_modules
 web/dist
-etc
+etc/*
+# IP 归属地库要进镜像（票 30），其余 etc 内容（样例等）不进上下文。
+!etc/ip2region_v4.xdb
+# 本地联调目录含 Token、口令与邮件内容，绝不进构建上下文。
+test-dir
 # web/dist 在多阶段构建里由前端阶段生成，仓库占位不进上下文。

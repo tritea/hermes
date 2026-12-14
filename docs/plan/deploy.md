@@ -157,7 +157,7 @@ hermes-agent --resume   # 解除急停
 
 **准备离线地区库。** 数据文件约 11 MB，**不入 git**。按部署方式二选一：
 
-- **Docker（开箱即用）**：镜像已内置固定版本的 `/app/ip2region_v4.xdb`（构建时从固定提交下载并校验 SHA-256），**不需要下载、也不需要挂卷**。`auth.region_guard.geoip_db` 留空即可：服务按 `/app/ip2region_v4.xdb` → 相对进程工作目录的 `data/ip2region_v4.xdb` 顺序查找，命中即用并在启动日志写明实际路径；都不存在时守卫安全降级为关闭并打 WARN（绝不拒绝启动）。
+- **Docker（开箱即用）**：镜像已内置固定版本的 `/app/ip2region_v4.xdb`（文件随仓库提交在 `etc/ip2region_v4.xdb`，构建阶段 COPY 进镜像、不再依赖构建期外网下载——`# syntax=` 前端镜像在直连 docker.io 受限的网络里拉不下来，2026-12-14 实测），**不需要下载、也不需要挂卷**。`auth.region_guard.geoip_db` 留空即可：服务按 `/app/ip2region_v4.xdb` → 相对进程工作目录的 `data/ip2region_v4.xdb` 顺序查找，命中即用并在启动日志写明实际路径；都不存在时守卫安全降级为关闭并打 WARN（绝不拒绝启动）。
 - **非 Docker 安装**：部署者下载后配置绝对路径。需要 IPv6 时再下载 `ip2region_v6.xdb`（可选）。
 
 ```bash
@@ -172,7 +172,7 @@ curl -L -o /var/lib/hermes/ip2region_v6.xdb \
   https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v6.xdb
 ```
 
-**升级地区库。** 非 Docker：用新文件替换 `geoip_db` 指向的文件并重启服务（解析器在启动时加载）。Docker：更新 `Dockerfile` 里 `ADD --checksum=...` 的提交号与校验值后重建镜像；不要手工替换运行中容器里的文件，否则重建后丢失且不可复现。
+**升级地区库。** 非 Docker：用新文件替换 `geoip_db` 指向的文件并重启服务（解析器在启动时加载）。Docker：下载新版覆盖仓库里的 `etc/ip2region_v4.xdb`，同步更新 `etc/ip2region_v4.xdb.sha256`（有测试钉住两者一致），重新构建镜像；不要手工替换运行中容器里的文件，否则重建后丢失且不可复现。
 
 服务端 YAML：
 

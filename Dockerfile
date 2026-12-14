@@ -1,8 +1,9 @@
-# syntax=docker/dockerfile:1
-
 # Hermes 生产镜像：多阶段构建。前端构建产物嵌进同一个静态二进制，
 # 运行阶段没有 Node、没有 gcc（SQLite 走 glebarez 纯 Go 驱动）。
 # 用法见 docker-compose.yml 或 deploy.md。
+# 不用 # syntax= 外部前端：那会让 BuildKit 先去 Docker Hub 拉解析器镜像，
+# 在直连 docker.io 受限的网络里构建直接卡死（2026-12-14 实测）；全部指令
+# 保持在内置前端支持的范围内，构建除基础镜像与依赖外不依赖任何外网。
 
 # ---------- 阶段 1：前端 ----------
 FROM node:26-alpine AS frontend
@@ -34,16 +35,16 @@ RUN go build -trimpath -ldflags="-s -w" -o /out/hermes .
 # ---------- 阶段 3：运行 ----------
 FROM alpine:3.21
 # IP 归属地库（票 30）：异地登录地区守卫开箱即用，运行时不做任何下载。
-# 来源：https://github.com/lionsoul2014/ip2region，固定提交 90ffc814a235c539d554a55fa01593769cbecf1f
-# 的 data/ip2region_v4.xdb（固定提交保证内容不漂移）。
-# SHA-256：a29fb3e8b204dfdf45b9bc082e12845b5eaac18cd467849d2888baa9fde383c8。
-# 校验不符或下载失败都会让构建直接失败——不允许悄悄生成一个没有地区库的镜像。
-# 升级：把 URL 里的提交号换成新提交，并同步 --checksum（sha256sum 新文件得出）。
-ADD --checksum=sha256:a29fb3e8b204dfdf45b9bc082e12845b5eaac18cd467849d2888baa9fde383c8 \
-    https://raw.githubusercontent.com/lionsoul2014/ip2region/90ffc814a235c539d554a55fa01593769cbecf1f/data/ip2region_v4.xdb \
-    /app/ip2region_v4.xdb
-# ADD 从远程 URL 下载的文件默认是 0600（属主 root），非 root 的运行用户
-# hermes 读不到；放宽到只读（0644），地区库本身不是机密。
+# 文件随仓库提交（etc/ip2region_v4.xdb，约 11MB）：构建不依赖任何外网——
+# 最初用 ADD+--checksum 远程下载，但 # syntax= 前端镜像在直连 docker.io
+# 受限的网络里拉不下来（2026-12-14 实测 DeadlineExceeded），改为仓库内直达。
+# 来源：https://github.com/lionsoul2014/ip2region 提交 90ffc814a235c539d554a55
+# fa01593769cbecf1f 的 data/ip2region_v4.xdb。
+# SHA-256 见 etc/ip2region_v4.xdb.sha256：
+#   a29fb3e8b204dfdf45b9bc082e12845b5eaac18cd467849d2888baa9fde383c8
+# 升级：下载新版 → sha256sum 得新值 → 覆盖 etc/ 下两个文件 → 重新构建。
+COPY etc/ip2region_v4.xdb /app/ip2region_v4.xdb
+# 确保非 root 运行用户（hermes）可读；地区库本身不是机密，0644 即可。
 RUN chmod 0644 /app/ip2region_v4.xdb && \
     apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 hermes
 COPY --from=backend /out/hermes /usr/local/bin/hermes
