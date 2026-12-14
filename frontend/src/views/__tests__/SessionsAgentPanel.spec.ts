@@ -84,6 +84,7 @@ vi.mock('@/api/endpoints', () => ({
   listAgentDirs: vi.fn(),
   resumeAgentSession: vi.fn(),
   stopAllAgentSessions: vi.fn(),
+  interruptSession: vi.fn(),
 }))
 
 const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)

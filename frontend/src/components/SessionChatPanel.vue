@@ -28,11 +28,19 @@
 // 差异是输入端（消息端点只认代理会话），以具名插槽把 composer 区域交给
 // 调用方替换（分叉续开卡），缺省内容不变。
 //
-// 停止键（remote-agent 票 21，spec 决策 33）：会话 running 时发送键位置
-// 切换为停止键（方块停止图标，claude code 同款）；点击 POST
-// /sessions/{id}/interrupt 只打断当前生成（进程保留），乐观清掉“正在
-// 生成”指示，等轮次状态事件收敛（running→false）后发送键恢复；失败
-// toast 可重试。非运行态不显示停止键。
+// 停止键（remote-agent 票 21，spec 决策 33）：会话 running 时停止键出现
+// （方块停止图标，claude code 同款）；点击 POST /sessions/{id}/interrupt
+// 只打断当前生成（进程保留），乐观清掉“正在生成”指示，等轮次状态事件
+// 收敛（running→false）后停止键消失；失败 toast 可重试。非运行态不显示
+// 停止键。票 32（对话即队列）：生成中不再隐藏发送键——发送与停止并排，
+// 输入框始终可用；生成中发送照常走 POST /sessions/{id}/messages（服务端
+// 并入当前轮），回显对账后标“已并入当前轮”。
+//
+// ended 语义（票 32 追加）：remote=true 的远程会话“已结束”只是这一轮的
+// 句点——message.send 服务端自动续开原对话（spec 3 决策 6），composer 不
+// 因此禁用；助手离线时给“上线后自动继续”提示（agentOffline 由工作台按
+// 代理快照计算），在线时不插提示（发送即自然续开）。hooks 会话（remote
+// 缺省 false）维持既有禁用形态。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { showToast } from 'vant'
@@ -76,12 +84,22 @@ const props = withDefaults(
     // 票 27：所在远程助手在本机暂停（急停）——显示提示条并禁用发送；
     // 查看历史、拒绝、停止不受限。
     paused?: boolean
+    // 票 32 追加：会话来源是远程助手（source=agent）。远程会话的 ended
+    // 不再禁用 composer（服务端经 message.send 自动续开）；hooks 会话
+    // （缺省 false）维持既有禁用形态。
+    remote?: boolean
+    // 票 32 追加：所在远程助手当前离线（工作台按代理快照计算）。仅与
+    // ended+remote 组合生效——给“上线后自动继续”提示，不在线状态本身
+    // 不拦发送（服务端会按 409/拒收回话，票 27 的失败链路兜底）。
+    agentOffline?: boolean
   }>(),
   {
     ended: false,
     fullHeight: false,
     cwd: '',
     paused: false,
+    remote: false,
+    agentOffline: false,
     signing: () => ({ proxyFP: '', requireSigned: '', paired: false, blocked: false, needsHTTPS: false }),
   },
 )
@@ -89,6 +107,15 @@ const props = withDefaults(
 // pendingChange 向父层上报本会话 pending 权限数量：工作台头部据此显示
 // “等待审批”徽标（优先于 running）。决策后归零时同样上报。
 const emit = defineEmits<{ pendingChange: [count: number] }>()
+
+// composerDisabled 输入与发送键的禁用条件（票 32 扩展）：会话“已结束”
+// 只对本机 hooks 会话禁用——远程会话的 ended 只是这一轮的句点，服务端
+// 经 message.send 自动续开原对话（spec 3 决策 6），本地助手重启把未完
+// 会话标 ended 后用户仍要能继续说话（用户实测痛点）。签名被阻与助手
+// 暂停照旧禁用（这两者是“发了也发不出去”的硬前提）。
+const composerDisabled = computed(
+  () => (props.ended && !props.remote) || props.signing.blocked || props.paused,
+)
 
 const { t } = useI18n({ useScope: 'global' })
 const realtime = useRealtimeStore()
@@ -483,7 +510,9 @@ async function send(): Promise<void> {
   const text = draft.value.trim()
   if (text === '' || sending.value) return
   sending.value = true
-  const echo = makeEcho(nextEchoID(), text, lastSeq.value, props.ended)
+  // wasRunning 记发送时会话是否正在生成（票 32）：对账送达后回显标
+  // “已并入当前轮”，与普通“已送达”区分。
+  const echo = makeEcho(nextEchoID(), text, lastSeq.value, props.ended, props.running)
   echoes.value = [...echoes.value, echo]
   draft.value = ''
   try {
@@ -610,7 +639,9 @@ watch(
                   {{
                     item.echo.status === 'failed' && item.echo.rejectCode !== undefined
                       ? t('sessions.chatEchoRejected', { reason: rejectReasonText(item.echo.rejectCode) })
-                      : t(`sessions.chatEcho_${item.echo.status}`)
+                      : item.echo.status === 'sent' && item.echo.wasRunning
+                        ? t('sessions.chatEcho_sentSteered')
+                        : t(`sessions.chatEcho_${item.echo.status}`)
                   }}
                 </span>
                 <template v-if="item.echo.status === 'failed'">
@@ -734,8 +765,14 @@ watch(
         <span v-if="props.signing.blocked" class="session-chat__blocked" data-testid="chat-signing-blocked">
           {{ t(props.signing.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing') }}
         </span>
-        <span v-if="ended" class="session-chat__ended" data-testid="chat-ended">
+        <!-- ended 提示按来源分流（票 32 追加）：hooks 会话维持“会话已结束”
+             + 禁用；远程会话的 ended 只是这一轮的句点——助手离线给“上线后
+             自动继续”提示，在线时不插提示（发送即自然续开）。 -->
+        <span v-if="ended && !props.remote" class="session-chat__ended" data-testid="chat-ended">
           {{ t('sessions.chatEnded') }}
+        </span>
+        <span v-else-if="ended && props.agentOffline" class="session-chat__ended" data-testid="chat-agent-offline">
+          {{ t('sessions.chatAgentOffline') }}
         </span>
         <template v-else-if="running">
           <span v-if="!stopRequested" class="session-chat__generating" data-testid="chat-generating">
@@ -753,14 +790,30 @@ watch(
             type="textarea"
             rows="1"
             autosize
-            :disabled="ended || props.signing.blocked || paused"
+            :disabled="composerDisabled"
             :placeholder="t('sessions.chatPlaceholder')"
             data-testid="chat-input"
           />
-          <!-- 运行中：发送键位置切换为停止键（票 21，spec 决策 33）——方块
-               停止图标，claude code 同款交互。点击只打断当前生成（interrupt，
-               进程保留），与会话详情的“停止会话”（杀进程）不同路。在途
-               （stopping）禁用防重复提交；失败 toast 后可重试。 -->
+          <!-- 发送键（票 32 起）“生成中不再隐藏”：对话即队列——运行中
+               发送照常走 POST /sessions/{id}/messages（服务端并入当前轮），
+               与停止键并排、互不替代。键恒在（旧形态 hooks ended 下也只是
+               禁用不隐藏），禁用条件收口在 composerDisabled：远程会话的
+               ended 不再禁用（自动续开），hooks 的 ended 维持禁用。 -->
+          <van-button
+            round
+            type="primary"
+            size="small"
+            :loading="sending"
+            :disabled="sending || composerDisabled"
+            data-testid="chat-send"
+            @click="send"
+          >
+            {{ t('sessions.chatSend') }}
+          </van-button>
+          <!-- 停止键（票 21，spec 决策 33）：运行中方块停止图标，claude
+               code 同款交互。点击只打断当前生成（interrupt，进程保留），
+               与会话详情的“停止会话”（杀进程）不同路；发送照常（票 32）。
+               在途（stopping）禁用防重复提交；失败 toast 后可重试。 -->
           <van-button
             v-if="running && !ended"
             round
@@ -774,18 +827,6 @@ watch(
             @click="stopGenerating"
           >
             <span class="session-chat__stop-icon" aria-hidden="true"></span>
-          </van-button>
-          <van-button
-            v-else
-            round
-            type="primary"
-            size="small"
-            :loading="sending"
-            :disabled="sending || ended || props.signing.blocked || paused"
-            data-testid="chat-send"
-            @click="send"
-          >
-            {{ t('sessions.chatSend') }}
           </van-button>
         </div>
       </slot>

@@ -2,12 +2,30 @@
 // 票 13 分组）：行内要素（标题、远程 chip、代理名、状态徽标）、副行“短
 // 标识 · 相对时间”及其取值链（last_event_at 优先、created_at 兜底、都缺
 // 不渲染）、点行上报选择，以及票 13 的按文件夹分组（组头、折叠、默认展开
-// 活动组）。纯展示组件：数据与导航都由工作台视图负责，端点无涉。
+// 活动组）。展示与导航由工作台视图负责；唯一的组件内动作是票 32 的行级
+// 停止（免签止损，端点 mock 只此一只）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import ChatSessionList from '@/components/ChatSessionList.vue'
 import { mountWithApp } from '@/test-utils/mount'
 import type { SessionSummary } from '@/api/schema'
+import * as endpoints from '@/api/endpoints'
+import { ApiError } from '@/api/client'
+
+// 票 32：行级停止的 toast 断言落调用（jsdom 里 toast 异步挂载，节点断言
+// 不稳）；其余 vant 导出全量照旧，UI 渲染不受影响。
+const showToastMock = vi.hoisted(() => vi.fn())
+
+vi.mock('@/api/endpoints', () => ({
+  interruptSession: vi.fn(),
+}))
+
+vi.mock('vant', async () => {
+  const actual = await vi.importActual<typeof import('vant')>('vant')
+  return { ...actual, showToast: showToastMock }
+})
+
+const interruptSession = vi.mocked(endpoints.interruptSession)
 
 function row(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -32,7 +50,18 @@ const NOW = new Date('2026-01-02T00:13:00Z')
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.useFakeTimers({ now: NOW })
+  showToastMock.mockReset()
+  interruptSession.mockReset()
+  interruptSession.mockResolvedValue(undefined)
 })
+
+// settle 微任务排水：本文件全局 fake timers（相对时间钉住“分钟前”档），
+// flush 的 setTimeout 版本在假钟下不会走——组件 nextTick 与 mock 回包都
+// 在微任务层完成，多排几轮即等价。
+async function settle(times = 8): Promise<void> {
+  await vi.dynamicImportSettled?.()
+  for (let i = 0; i < times; i++) await Promise.resolve()
+}
 
 afterEach(() => {
   vi.useRealTimers()
@@ -252,5 +281,72 @@ describe('ChatSessionList 已接管标记（票 22，spec 决策 34）', () => {
       const rowNode = wrapper.findAll('[data-testid="chat-session-item"]').find((n) => n.attributes('data-session-id') === id)!
       expect(rowNode.find('[data-testid="chat-session-taken-over"]').exists()).toBe(false)
     }
+  })
+})
+
+// 票 32：行级停止——活动（running/waiting）的远程会话行给行内“停止”小
+// 按钮（hooks 行与已收敛行不给）；点击调既有免签端点（与会话详情同路，
+// 未配对浏览器同样可用），行状态交给既有状态事件流收敛（组件不手工改行）；
+// stop/keydown 阻断冒泡，行导航不被误触；在途置 busy 防重复提交，失败 toast。
+describe('ChatSessionList 行级停止（票 32）', () => {
+  it('远程 running/waiting 行有行内“停止”按钮', () => {
+    const wrapper = mountList([
+      row({ id: 'live', state: 'running', last_event_at: '2026-01-02T00:12:00Z' }),
+      row({ id: 'wait', state: 'waiting', pending_requests: 1, last_event_at: '2026-01-02T00:11:00Z' }),
+    ])
+    const rows = wrapper.findAll('[data-testid="chat-session-item"]')
+    const live = rows.find((n) => n.attributes('data-session-id') === 'live')!
+    const wait = rows.find((n) => n.attributes('data-session-id') === 'wait')!
+    expect(live.find('[data-testid="chat-session-stop"]').exists()).toBe(true)
+    expect(wait.find('[data-testid="chat-session-stop"]').text()).toBe('停止')
+  })
+
+  it('hooks 行与已收敛（idle/ended）行没有停止按钮', () => {
+    const wrapper = mountList([
+      row({ id: 'hook', source: 'hook', state: 'running', last_event_at: '2026-01-02T00:12:00Z' }),
+      row({ id: 'idle', state: 'idle', last_event_at: '2026-01-02T00:11:30Z' }),
+      row({ id: 'done', state: 'ended', last_event_at: '2026-01-02T00:11:00Z' }),
+    ])
+    const rows = wrapper.findAll('[data-testid="chat-session-item"]')
+    for (const id of ['hook', 'idle', 'done']) {
+      const stop = rows.find((n) => n.attributes('data-session-id') === id)!.find('[data-testid="chat-session-stop"]')
+      expect(stop.exists(), `${id} 行不应有停止按钮`).toBe(false)
+    }
+  })
+
+  it('点停止：调 interrupt 端点，且不触发行导航（冒泡被拦截）', async () => {
+    const wrapper = mountList([row()])
+    await wrapper.find('[data-testid="chat-session-stop"]').trigger('click')
+    await settle()
+
+    expect(interruptSession).toHaveBeenCalledTimes(1)
+    expect(interruptSession).toHaveBeenCalledWith('sess-a')
+    // 行内按钮不得触发行选择（stop 传播阻断）。
+    expect(wrapper.emitted('select')).toBeUndefined()
+  })
+
+  it('在途 busy：按钮禁用，返回后恢复（行状态由事件流收敛，不手工改）', async () => {
+    let release!: (v: void) => void
+    interruptSession.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve }))
+    const wrapper = mountList([row()])
+    await wrapper.find('[data-testid="chat-session-stop"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="chat-session-stop"]').attributes('disabled')).toBeDefined()
+
+    release()
+    await settle()
+    expect(wrapper.find('[data-testid="chat-session-stop"]').attributes('disabled')).toBeUndefined()
+    // 组件不手工改写行状态：状态徽标仍按 props 渲染，收敛交给事件流。
+    expect(wrapper.find('[data-testid="chat-session-state"]').text()).toBe('正在工作')
+  })
+
+  it('停止失败：toast 服务端消息，按钮恢复可重试', async () => {
+    interruptSession.mockRejectedValueOnce(new ApiError(409, 'agent_offline', '远程助手不在线'))
+    const wrapper = mountList([row()])
+    await wrapper.find('[data-testid="chat-session-stop"]').trigger('click')
+    await settle()
+
+    expect(showToastMock).toHaveBeenCalledWith('远程助手不在线')
+    expect(wrapper.find('[data-testid="chat-session-stop"]').attributes('disabled')).toBeUndefined()
   })
 })

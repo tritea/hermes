@@ -22,6 +22,7 @@ vi.mock('@/api/endpoints', () => ({
   getClaudeSession: vi.fn(),
   listSessionMessages: vi.fn(),
   sendSessionMessage: vi.fn(),
+  interruptSession: vi.fn(),
   getSettings: vi.fn(),
   listRequestsHistory: vi.fn(),
   getRequestDetail: vi.fn(),
@@ -389,6 +390,32 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     const unknown = mountWorkspace()
     await flush()
     expect(unknown.find('[data-testid="chat-main-state"]').exists()).toBe(false)
+  })
+
+  // 票 32 追加（用户实测痛点）：远程会话的“已结束”不再焊死 composer——
+  // 本地助手重启后服务端把未完会话标 ended，但 message.send 会自动续开原
+  // 对话；助手离线时给“上线后自动继续”的提示而不是禁输入。
+  it('已结束的远程会话：composer 仍可用，助手离线给提示', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(detailRow({ state: 'ended', source: 'agent' }))
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-agent-offline"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="chat-ended"]').exists()).toBe(false)
+  })
+
+  it('已结束的本机会话：composer 维持禁用（hooks 会话不自动续开）', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(detailRow({ state: 'ended', source: 'hook' }))
+    const wrapper = mountWorkspace()
+    await flush()
+
+    // hooks 会话的输入端被分叉卡替换（票 15）：缺省 composer 不在场，
+    // “会话已结束”语境由分叉卡与说明行承载——面板的 ended 禁用逻辑不被
+    // 远程化改动波及（remote prop 只对 agent 会话为真）。
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
   })
 
   it('未选会话：主区无头部，不给徽标', async () => {

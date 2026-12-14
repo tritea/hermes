@@ -158,6 +158,17 @@ const sessionPaused = computed(() => {
   return proxy?.paused === true
 })
 
+// agentOffline 当前会话所在远程助手是否离线（票 32 追加）：ended 的远程
+// 会话不再禁输入——离线时面板给“上线后自动继续”的提示，在线时静默（发
+// 送即透明续开）。代理快照缺失（旧服务端/加载失败/对照不上）按离线收：
+// 无法确认在线就不做乐观假设；在线状态由代理面板轮询与详情静默刷新收敛。
+const agentOffline = computed(() => {
+  const detail = session.value
+  if (detail === null) return false
+  const proxy = findProxyByTokenName(proxies.value ?? [], detail.token_name ?? '')
+  return proxy?.online !== true
+})
+
 // forking 分叉请求在途：分叉卡转加载态并禁用，防重复提交（与发送的
 // sending 门同一风格）。
 const forking = ref(false)
@@ -485,7 +496,8 @@ watch(
           </p>
           <!-- 注意：prop 名带大写 I，绑定必须写 :sessionID（与详情页同一约定）。
                hook 会话把 composer 换成分叉续开卡（票 15）：布局与消息流同一
-               面板，只有输入端形态不同。 -->
+               面板，只有输入端形态不同。票 32：remote/agentOffline 让远程会
+               话的“已结束”不再焊死输入——服务端经 message.send 自动续开。 -->
           <SessionChatPanel
             :key="sessionID"
             class="chat-workspace__chat"
@@ -493,6 +505,8 @@ watch(
             :sessionID="sessionID"
             :running="session?.state === 'running'"
             :ended="session?.state === 'ended'"
+            :remote="isAgentSession"
+            :agent-offline="agentOffline"
             :paused="sessionPaused"
             :signing="signingState"
             :cwd="session?.cwd ?? ''"

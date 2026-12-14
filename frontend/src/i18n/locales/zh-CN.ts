@@ -336,6 +336,9 @@ export default {
     // 发送中→已送达→生成中→本轮结束（system 行由服务端落库）。
     chatEcho_sending: '发送中',
     chatEcho_sent: '已送达',
+    // 生成中发送的回显档（票 32，对话即队列）：消息由服务端并入当前轮
+    // （steering），对账送达后与普通“已送达”区分开。
+    chatEcho_sentSteered: '已并入当前轮',
     chatEcho_failed: '发送失败',
     chatEchoResend: '重发',
     chatEchoDismiss: '撤下',
@@ -361,10 +364,16 @@ export default {
     chatReject_internal: '电脑上出了点问题，请稍后再试',
     chatGenerating: '正在生成…',
     chatAutoResumed: '会话已续开，消息已送达',
+    // 远程会话“已结束”只是这一轮的句点（票 32 追加）：助手离线时输入框
+    // 仍可用但服务端会拒收（409 agent_offline），提示如实说明——上线后
+    // 再发送即可继续对话；禁输入等于焊死多设备继续对话的门。
+    chatAgentOffline: '远程助手当前不在线，消息暂时发不出去；等它上线后再发送即可继续这个对话',
     // 对话内停止键（remote-agent 票 21，spec 决策 33）：打断当前生成（进程
     // 保留），不是停止会话。
     chatStop: '停止生成',
     chatStopFailed: '停止失败',
+    // 列表行级停止（票 32）：活动远程会话行的止损小按钮。
+    rowStop: '停止',
     // 工具步骤行（remote-agent 票 11，spec 决策 16）：结果行默认折叠，
     // 点击展开/收起（按钮 title 与提示小字共用）。
     chatStepExpand: '展开',

@@ -6,11 +6,17 @@
 // 仅远程会话）、状态徽标与“短标识 · 相对时间”。票 16（spec 决策 23）起
 // /sessions 页并入本组件：原扁平列表的行语义随迁——“N 条待处理”徽标、
 // 子代理标记与 ended 行置灰，两个页面同一形态。本组件只展示与上报选择，
-// 数据与导航都由调用方负责；分组/展示名/状态/远程/活动时间取值复用
-// chatWorkspaceModel 纯函数，相对时间复用 formatRelative（超过 24 小时
-// 回退绝对时间，悬停标题保留完整时刻）。
+// 数据与导航都由调用方负责；唯一的组件内动作是票 32 的行级停止——活动
+// （running/waiting）远程会话行的“止损”小按钮，调既有免签端点（属主即
+// 可，未配对浏览器同样可用），行状态交给既有状态事件流收敛（服务端仍是
+// 状态的唯一权威），/sessions 页与工作台共用同一实现。分组/展示名/状态/
+// 远程/活动时间取值复用 chatWorkspaceModel 纯函数，相对时间复用
+// formatRelative（超过 24 小时回退绝对时间，悬停标题保留完整时刻）。
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { showToast } from 'vant'
+import { ApiError } from '@/api/client'
+import { interruptSession } from '@/api/endpoints'
 import type { SessionSummary } from '@/api/schema'
 import { formatDate } from '@/utils/format'
 import {
@@ -47,6 +53,10 @@ interface RowView {
   // hooks 行——接管后两行并存、各自演进，agent 行是主要的活动对话行，
   // hooks 行只弱标注提醒“远程对话在那一行”。
   takenOver: boolean
+  // cancellable 行级停止的显示条件（票 32）：远程会话（source=agent）且
+  // 仍在活动（running/waiting）——hooks 行没有远程对话可停，已收敛的行
+  // 没有止损需求，都不显示按钮。
+  cancellable: boolean
   stateKey: string | null
   state: string
   time: string
@@ -60,6 +70,7 @@ function toRow(session: SessionSummary, takenOver: ReadonlySet<string>): RowView
   // 活动时间（ui 评审修复 3）：last_event_at 优先、created_at 兜底（远程
   // 链路的服务端目前不回填 last_event_at）；都缺为空串，不渲染时间。
   const activityISO = sessionActivityISO(session)
+  const state = session.state ?? 'idle'
   return {
     id: session.id,
     name: sessionDisplayName(session),
@@ -69,8 +80,9 @@ function toRow(session: SessionSummary, takenOver: ReadonlySet<string>): RowView
     subAgent: session.sub_agent === true,
     pending: session.pending_requests ?? 0,
     takenOver: takenOver.has(session.id),
+    cancellable: isRemoteSession(session) && (state === 'running' || state === 'waiting'),
     stateKey: stateLabelKey(session.state),
-    state: session.state ?? 'idle',
+    state,
     time: activityISO === '' ? '' : relativeLabel(activityISO, new Date(), t),
     timeTitle: activityISO === '' ? '' : formatDate(activityISO),
   }
@@ -138,6 +150,34 @@ function toggle(key: string): void {
   else next.add(key)
   collapsed.value = next
 }
+
+// —— 行级停止（票 32）：列表行的“止损”出口 ——
+
+// stoppingIDs 行级停止的在途集合：点击即入集合置 busy（防重复提交），
+// 请求返回（无论成败）即移除——行状态不在这里手工改写，收敛交给既有
+// 状态事件流（服务端仍是状态的唯一权威，与会话详情同一口径）。全程
+// 新 Set（不可变约定）。
+const stoppingIDs = ref<ReadonlySet<string>>(new Set())
+
+// isStopping 该行的停止请求是否在途（busy 态的门）。
+function isStopping(id: string): boolean {
+  return stoppingIDs.value.has(id)
+}
+
+// stopRow 行级停止：调既有免签端点 POST /sessions/{id}/interrupt（属主
+// 即可、不绑签名状态——未配对浏览器同样能止损；与对话内停止键同路）。
+// 失败 toast 服务端可读消息并解除 busy，按钮恢复可重试。
+async function stopRow(row: RowView): Promise<void> {
+  if (isStopping(row.id)) return
+  stoppingIDs.value = new Set([...stoppingIDs.value, row.id])
+  try {
+    await interruptSession(row.id)
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('sessions.chatStopFailed'))
+  } finally {
+    stoppingIDs.value = new Set([...stoppingIDs.value].filter((id) => id !== row.id))
+  }
+}
 </script>
 
 <template>
@@ -166,10 +206,15 @@ function toggle(key: string): void {
         </span>
         <span class="chat-session-list__gcount tabular" data-testid="chat-session-group-count">{{ group.rows.length }}</span>
       </button>
-      <button
+      <!-- 会话行（票 32 起由 button 改 div role=button）：行内要放“停止”
+           小按钮——HTML 不允许按钮嵌按钮（焦点顺序与无语义嵌套都会坏），
+           /sessions 页 L2 目录行同款形态（role + tabindex + Enter 激活）
+           是仓库既有先例；点击语义与原来完全一致。 -->
+      <div
         v-for="row in (isExpanded(group) ? group.rows : [])"
         :key="row.id"
-        type="button"
+        role="button"
+        tabindex="0"
         class="chat-session-list__row"
         :class="{
           'chat-session-list__row--active': row.id === currentID,
@@ -181,6 +226,7 @@ function toggle(key: string): void {
         data-testid="chat-session-item"
         :data-session-id="row.id"
         @click="emit('select', row.id)"
+        @keydown.enter="emit('select', row.id)"
       >
         <span class="chat-session-list__head">
           <span class="chat-session-list__name">{{ row.name }}</span>
@@ -223,8 +269,25 @@ function toggle(key: string): void {
               {{ row.time }}
             </span>
           </span>
+          <!-- 行级停止（票 32）：活动远程会话行的止损小按钮。调既有免签
+               端点（属主即可），点击后行经既有状态事件流收敛“已结束”，
+               这里不手工改行状态。stop/keydown 阻断冒泡——行内按钮不得
+               触发行导航（键盘 Enter 产生的 click 一并拦住）；在途置 busy
+               防重复提交，失败 toast 后可重试。 -->
+          <button
+            v-if="row.cancellable"
+            type="button"
+            class="chat-session-list__stop"
+            :disabled="isStopping(row.id)"
+            :data-busy="isStopping(row.id) ? 'true' : 'false'"
+            data-testid="chat-session-stop"
+            @click.stop="stopRow(row)"
+            @keydown.enter.stop
+          >
+            {{ t('sessions.rowStop') }}
+          </button>
         </span>
-      </button>
+      </div>
     </section>
   </div>
 </template>
@@ -456,6 +519,37 @@ function toggle(key: string): void {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  // 行级停止（票 32）：安静的止损小按钮——常态弱化（描边 + 淡字），悬停
+  // 转警示红传达“这是打断动作”；在途（disabled）降透明度。与行内徽标
+  // 同一字号档（fs-11），不抢行的视觉重心。
+  &__stop {
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--fs-11);
+    line-height: 18px;
+    border-radius: 6px;
+    padding: 0 7px;
+    cursor: pointer;
+    transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+
+    &:hover:not(:disabled) {
+      color: var(--danger);
+      border-color: var(--danger);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--accent-ring);
+      outline-offset: 2px;
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
   }
 }
 </style>

@@ -18,14 +18,24 @@ export interface ChatEcho {
   // wasEnded 记发送时会话是否已结束（claude 进程退出）：这类消息走代理
   // 的自动续开（ADR-0014 原地续开），送达后给一次性提示。
   wasEnded: boolean
+  // wasRunning 记发送时会话是否正在生成（票 32，对话即队列）：这类消息
+  // 由服务端并入当前轮（steering），对账转 sent 后回显标“已并入当前轮”
+  // 而非普通“已送达”——用户看得出这条是插进进行中的一轮。
+  wasRunning: boolean
   // rejectCode 是远程助手拒绝这条消息的原因码（票 27，封闭词汇）：
   // 非空表示 failed 是“未送达：<原因>”，而不是普通发送失败。
   rejectCode?: string
 }
 
 // makeEcho 构造一条发送中的副本。id 由调用方生成（crypto.randomUUID）。
-export function makeEcho(id: string, text: string, sentAfterSeq: number, wasEnded: boolean): ChatEcho {
-  return { id, text, status: 'sending', sentAfterSeq, matchedSeq: null, wasEnded }
+export function makeEcho(
+  id: string,
+  text: string,
+  sentAfterSeq: number,
+  wasEnded: boolean,
+  wasRunning: boolean,
+): ChatEcho {
+  return { id, text, status: 'sending', sentAfterSeq, matchedSeq: null, wasEnded, wasRunning }
 }
 
 // reconcileEchoes 把回放行对到副本上：消息按 seq 升序扫描，每条

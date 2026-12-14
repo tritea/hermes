@@ -334,6 +334,8 @@ export default {
     // Send echo and generating indicator (remote-agent ticket 10, spec decision 14): four-state feedback sending -> delivered -> generating -> turn end (system row is persisted server-side).
     chatEcho_sending: 'Sending',
     chatEcho_sent: 'Delivered',
+    // Sent-while-generating echo variant (ticket 32, conversation as a queue): the server merges the message into the current turn (steering), so the delivered label says so instead of plain "Delivered".
+    chatEcho_sentSteered: 'Queued into this turn',
     chatEcho_failed: 'Failed',
     chatEchoResend: 'Resend',
     chatEchoDismiss: 'Dismiss',
@@ -359,9 +361,13 @@ export default {
     chatReject_internal: 'Something went wrong on the computer; try again shortly',
     chatGenerating: 'Generating…',
     chatAutoResumed: 'Conversation continued — message delivered',
+    // A remote session's "ended" state is just the end of one turn (ticket 32 addendum): while the assistant is offline the composer stays usable but the server turns messages away (409 agent_offline), so say so plainly — send again once it is back. Disabling input would lock users out of continuing the conversation.
+    chatAgentOffline: 'The remote assistant is offline, so messages cannot go through right now. Send again once it is back online to continue the conversation.',
     // In-chat stop button (remote-agent ticket 21, spec decision 33): interrupts the current generation (process stays alive), not "stop session".
     chatStop: 'Stop generating',
     chatStopFailed: 'Failed to stop',
+    // Row-level stop (ticket 32): the quiet stop-loss button on active remote conversation rows.
+    rowStop: 'Stop',
     // Tool step rows (remote-agent ticket 11, spec decision 16): results are collapsed by default; toggle expands/collapses (button title and hint share the wording).
     chatStepExpand: 'Expand',
     chatStepCollapse: 'Collapse',
