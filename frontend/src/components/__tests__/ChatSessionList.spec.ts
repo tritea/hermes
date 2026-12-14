@@ -1,9 +1,9 @@
 // 工作台左栏会话列表的组件级用例（remote-agent 票 08 + ui 评审修复 3 +
-// 票 13 分组）：行内要素（标题、远程 chip、代理名、状态徽标）、副行“短
-// 标识 · 相对时间”及其取值链（last_event_at 优先、created_at 兜底、都缺
-// 不渲染）、点行上报选择，以及票 13 的按文件夹分组（组头、折叠、默认展开
-// 活动组）。展示与导航由工作台视图负责；唯一的组件内动作是票 32 的行级
-// 停止（免签止损，端点 mock 只此一只）。
+// 票 13 分组 + 票 34 两行结构）：行内要素（标题、相对时间、状态点+词、
+// 短编号、代理名/本机标/子代理/已接管 meta 小字）、取值链（last_event_at
+// 优先、created_at 兜底、都缺不渲染）、点行上报选择，以及票 13 的按文件
+// 夹分组（组头、折叠、默认展开活动组）。展示与导航由工作台视图负责；唯
+// 一的组件内动作是票 32 的行级停止（免签止损，端点 mock 只此一只）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import ChatSessionList from '@/components/ChatSessionList.vue'
@@ -71,49 +71,57 @@ function mountList(sessions: SessionSummary[], currentID = 'sess-a') {
   return mountWithApp(ChatSessionList, { props: { sessions, currentID } })
 }
 
-describe('ChatSessionList 行内要素（票 08 / ui 评审修复 3）', () => {
-  it('标题行：展示名 + 远程 chip；副行：状态徽标 + “短标识 · 相对时间”', () => {
+describe('ChatSessionList 行内要素（票 08 / ui 评审修复 3 / 票 34 两行结构）', () => {
+  it('行结构：第 1 行名称+相对时间；第 2 行 meta=状态点+状态词 · 短编号', () => {
     const wrapper = mountList([row()])
     const item = wrapper.find('[data-testid="chat-session-item"]')
     expect(item.find('.chat-session-list__name').text()).toBe('hermes')
-    expect(item.find('[data-testid="chat-session-remote"]').text()).toBe('远程')
+    // 状态统一为“彩色点+词”（票 34）：点元素在场，文字仍在
+    // chat-session-state 内（既有断言语义不变）。
     expect(item.find('[data-testid="chat-session-state"]').text()).toBe('正在工作')
-    // 副行时间戳：短标识与相对时间并列，取 last_event_at（3 分钟前）。
-    const stamp = item.find('[data-testid="chat-session-stamp"]')
-    expect(stamp.exists()).toBe(true)
-    expect(stamp.find('[data-testid="chat-session-key"]').text()).toBe('c3d4')
-    expect(stamp.find('[data-testid="chat-session-time"]').text()).toContain('分钟前')
-    expect(stamp.text()).toContain('·')
-    // 悬停标题保留完整时刻。
-    expect(stamp.attributes('title')).toContain('01-02')
+    expect(item.find('.chat-session-list__statedot').exists(), '状态点元素要在场').toBe(true)
+    // “远程”chip 删除（票 34）：代理行不再有来源 chip，也不标“本机”
+    // （少数派 source≠agent 才标）。
+    expect(item.find('[data-testid="chat-session-remote"]').exists()).toBe(false)
+    expect(item.find('[data-testid="chat-session-local"]').exists()).toBe(false)
+    // 相对时间收进行首右侧（取 last_event_at，3 分钟前），悬停保留完整时刻。
+    const time = item.find('[data-testid="chat-session-time"]')
+    expect(time.text()).toContain('分钟前')
+    expect(time.attributes('title')).toContain('01-02')
+    // meta 行一体小字：状态词 · 短编号。
+    const meta = item.find('.chat-session-list__meta')
+    expect(meta.find('[data-testid="chat-session-key"]').text()).toBe('c3d4')
+    expect(meta.text()).toContain('·')
   })
 
   it('last_event_at 为 null 时相对时间回退 created_at（远程链路现状）', () => {
     const wrapper = mountList([row({ last_event_at: null, created_at: '2026-01-02T00:11:00Z' })])
-    const stamp = wrapper.find('[data-testid="chat-session-stamp"]')
-    expect(stamp.find('[data-testid="chat-session-time"]').text()).toContain('分钟前')
+    const time = wrapper.find('[data-testid="chat-session-time"]')
+    expect(time.text()).toContain('分钟前')
     // title 里是兜底时间的绝对形态（01-02 当天）。
-    expect(stamp.attributes('title')).toContain('01-02')
+    expect(time.attributes('title')).toContain('01-02')
   })
 
-  it('两个时间都缺（旧服务端）：不渲染时间戳，短标识保留且不带分隔点', () => {
+  it('两个时间都缺（旧服务端）：行首不渲染相对时间，短编号仍在 meta 行', () => {
     const wrapper = mountList([row({ last_event_at: null, created_at: undefined })])
-    const stamp = wrapper.find('[data-testid="chat-session-stamp"]')
-    expect(stamp.find('[data-testid="chat-session-time"]').exists()).toBe(false)
-    expect(stamp.find('[data-testid="chat-session-key"]').exists()).toBe(true)
-    expect(stamp.text()).not.toContain('·')
+    expect(wrapper.find('[data-testid="chat-session-time"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-session-key"]').exists()).toBe(true)
   })
 
-  it('hook 会话不标远程；短标识为空的行只给相对时间', () => {
+  it('hook 会话标“本机”小字、代理会话不标来源；短编号为空的行 meta 不出现悬空分隔点', () => {
     const wrapper = mountList([
       row({ id: 'b', source: 'hook' }),
       row({ id: 'c', short_key: '' }),
     ])
     const rows = wrapper.findAll('[data-testid="chat-session-item"]')
-    expect(rows[0]!.find('[data-testid="chat-session-remote"]').exists()).toBe(false)
-    const bare = rows[1]!.find('[data-testid="chat-session-stamp"]')
-    expect(bare.find('[data-testid="chat-session-key"]').exists()).toBe(false)
-    expect(bare.find('[data-testid="chat-session-time"]').exists()).toBe(true)
+    expect(rows[0]!.find('[data-testid="chat-session-local"]').text()).toBe('本机')
+    expect(rows[1]!.find('[data-testid="chat-session-local"]').exists()).toBe(false)
+    // 状态词在、短编号缺：分隔点不落单。
+    const bareState = rows[1]!.find('[data-testid="chat-session-state"]')
+    expect(bareState.exists()).toBe(true)
+    expect(bareState.text()).not.toContain('·')
+    expect(rows[1]!.find('[data-testid="chat-session-key"]').exists()).toBe(false)
+    expect(rows[1]!.find('[data-testid="chat-session-time"]').exists()).toBe(true)
   })
 
   it('当前会话高亮；点行上报 select', async () => {
@@ -210,21 +218,31 @@ describe('ChatSessionList 分组（票 13，spec 决策 19）', () => {
     expect(wrapper.find('[data-testid="chat-session-group-label"]').text()).toBe('未知目录')
   })
 
-  it('远程会话行标注代理名（token_name），缺名不渲染标记', () => {
-    const wrapper = mountList([
+  it('代理名只在多个不同代理时显示（票 34）：单代理整列省略，多代理各归各行 meta', () => {
+    // 整表只有一个代理名：行内一律不显示（单代理部署下每行重复同名是噪音）。
+    const single = mountList([
       row({ id: 'named', cwd: 'C:/w/a', token_name: '工作机' }),
       row({ id: 'unnamed', cwd: 'C:/w/b', token_name: undefined }),
     ])
-    const items = wrapper.findAll('[data-testid="chat-session-item"]')
-    expect(items[0]!.find('[data-testid="chat-session-agent"]').text()).toBe('工作机')
+    let items = single.findAll('[data-testid="chat-session-item"]')
+    expect(items[0]!.find('[data-testid="chat-session-agent"]').exists()).toBe(false)
     expect(items[1]!.find('[data-testid="chat-session-agent"]').exists()).toBe(false)
+
+    // 出现第二个不同代理名：各行 meta 带自己的归属名。
+    const multi = mountList([
+      row({ id: 'named', cwd: 'C:/w/a', token_name: '工作机' }),
+      row({ id: 'other', cwd: 'C:/w/b', token_name: '笔记本' }),
+    ])
+    items = multi.findAll('[data-testid="chat-session-item"]')
+    expect(items[0]!.find('[data-testid="chat-session-agent"]').text()).toBe('工作机')
+    expect(items[1]!.find('[data-testid="chat-session-agent"]').text()).toBe('笔记本')
   })
 })
 
 // 票 16（spec 决策 23）：/sessions 页并入本组件后，原扁平列表的行语义
 // （“N 条待处理”徽标、子代理标记、ended 行置灰）随迁，两个页面同一形态。
 describe('ChatSessionList 行语义随迁（票 16）', () => {
-  it('pending_requests > 0 渲染“N 条待处理”徽标；为 0 不渲染', () => {
+  it('pending_requests > 0 渲染名称旁的待处理数点（票 34 收成小数字点）；为 0 不渲染', () => {
     // 组内并列活动时间按 id 排序：给在等行更新的活动时刻，钉住行序。
     const wrapper = mountList([
       row({ id: 'waiting', state: 'waiting', pending_requests: 3, last_event_at: '2026-01-02T00:12:00Z' }),
@@ -232,8 +250,10 @@ describe('ChatSessionList 行语义随迁（票 16）', () => {
     ])
     const items = wrapper.findAll('[data-testid="chat-session-item"]')
     const pending = items[0]!.find('[data-testid="chat-session-pending"]')
-    expect(pending.exists(), '在等的行要有待处理徽标').toBe(true)
-    expect(pending.text()).toContain('3 条待处理')
+    expect(pending.exists(), '在等的行要有待处理数点').toBe(true)
+    // 点内是数字本身；完整的“N 条待处理”文案在悬停 title（可读性不减）。
+    expect(pending.text()).toBe('3')
+    expect(pending.attributes('title')).toContain('3 条待处理')
     expect(items[1]!.find('[data-testid="chat-session-pending"]').exists(), '0 条不渲染徽标').toBe(false)
   })
 

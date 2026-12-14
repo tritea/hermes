@@ -54,7 +54,7 @@ import { failPendingEcho, makeEcho, reconcileEchoes } from '@/components/chatEch
 import type { ChatEcho } from '@/components/chatEchoModel'
 import { rejectionOf, rejectionReasonKey } from '@/components/agentRejections'
 import type { AgentRejection } from '@/components/agentRejections'
-import { buildTimelineItems } from '@/components/chatTimeline'
+import { buildTimelineItems, turnEndOf } from '@/components/chatTimeline'
 import type { TimelineItem } from '@/components/chatTimeline'
 import { toolStepOfMessage } from '@/components/chatToolSteps'
 import type { ToolStep } from '@/components/chatToolSteps'
@@ -386,6 +386,14 @@ function stepResultOf(item: TimelineItem): { isError: boolean; rest: string } | 
 // 不该把对话刷满，点击行展开后才经 MarkdownBody 渲染（消毒面不变）。全程
 // 新 Set，不改原引用（不可变约定）。
 const expandedResults = ref<Set<number>>(new Set())
+
+// turnEndDuration 取“本轮结束”系统行的耗时文案（票 34，spec 决策 42）：
+// 服务端 result 行收敛成“本轮结束 · 耗时”一句话，原文进悬浮 title；非
+// 轮末系统行返回空串，模板按原文渲染（解析纯函数在 chatTimeline，单测
+// 可直连）。
+function turnEndDuration(text: string): string {
+  return turnEndOf(text)?.duration ?? ''
+}
 
 function toggleResult(seq: number): void {
   const next = new Set(expandedResults.value)
@@ -730,7 +738,17 @@ watch(
                 :class="{ 'session-chat__bubble--assistant': item.msg.role === 'assistant' }"
                 :text="item.msg.text"
               />
-              <MarkdownBody v-else class="session-chat__system" :text="item.msg.text" />
+              <!-- “本轮结束”系统行（票 34，spec 决策 42）：收敛成一句话
+                   “本轮结束 · 耗时”，原文（success/轮数/错误附言）进悬浮
+                   title；带错误附言与格式不明的行不收敛（错误要完整可读），
+                   走原 markdown 通道。 -->
+              <span
+                v-else-if="turnEndDuration(item.msg.text) !== ''"
+                class="session-chat__system session-chat__system--turnend"
+                data-testid="chat-system"
+                :title="item.msg.text"
+              >{{ t('sessions.chatTurnEnded', { duration: turnEndDuration(item.msg.text) }) }}</span>
+              <MarkdownBody v-else class="session-chat__system" data-testid="chat-system" :text="item.msg.text" />
             </div>
           </template>
         </template>

@@ -5,6 +5,7 @@
 // 定顺带钉住。
 import { describe, expect, it } from 'vitest'
 import {
+  agentNamesInUse,
   agentSessionsInSubtree,
   groupLabel,
   groupSessions,
@@ -185,6 +186,37 @@ describe('pickForkAgent（票 15，spec 决策 21）', () => {
     expect(pathInSubtree('C:/work', 'C:/work/demo')).toBe(false)
     expect(pathInSubtree('', 'C:/work')).toBe(false)
     expect(pathInSubtree('C:/work', '')).toBe(false)
+  })
+})
+
+// —— 票 34（spec 决策 42）：代理显示名的整表判定 ——
+// 单代理部署下每行重复同名是噪音：代理名只在“列表里出现多于一个不同代
+// 理名”时才进行内（meta 行）。判定是纯客户端投影：只数代理托管
+// （source=agent）行的非空 token_name，去重去空；组件拿集合的大小决定
+// 整列显隐。
+describe('agentNamesInUse（票 34，spec 决策 42）', () => {
+  it('只数代理托管行的非空 token_name，去重去空', () => {
+    const sessions = [
+      row({ id: 'a', token_name: '工作机' }),
+      row({ id: 'b', token_name: '工作机' }),
+      row({ id: 'c', token_name: '笔记本' }),
+      row({ id: 'hook', source: 'hook', token_name: '工作机' }),
+      row({ id: 'no-name', token_name: undefined }),
+    ]
+    expect(agentNamesInUse(sessions)).toEqual(new Set(['工作机', '笔记本']))
+  })
+
+  it('全部同名或全无名时集合不超过一，行内据此整列省略', () => {
+    expect(agentNamesInUse([row({ token_name: '工作机' }), row({ token_name: '工作机' })])).toEqual(new Set(['工作机']))
+    expect(agentNamesInUse([row({ token_name: undefined })])).toEqual(new Set())
+    expect(agentNamesInUse([])).toEqual(new Set())
+  })
+
+  it('输入数组不被改动（不可变约定）', () => {
+    const sessions = [row({ token_name: '工作机' })]
+    const snapshot = sessions.map((s) => ({ ...s }))
+    agentNamesInUse(sessions)
+    expect(sessions).toEqual(snapshot)
   })
 })
 

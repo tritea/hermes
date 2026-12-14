@@ -187,6 +187,23 @@ export function agentSessionsInSubtree(sessions: readonly SessionSummary[], root
   return sessions.filter((session) => isRemoteSession(session) && pathInSubtree(session.cwd ?? '', root))
 }
 
+// —— 会话区 UI 梳理（票 34，spec 决策 42）：代理显示名的整表判定 ——
+
+// agentNamesInUse 列表里实际使用的代理归属名集合（去重、去空、只数代理
+// 托管行）：单代理部署下每行重复同名是纯噪音，行内代理名只在“集合大小
+// 多于一个”时才显示（组件据此整列省略）。判定是纯客户端投影：列表字段
+// 已带 token_name/source，不新增请求；hook 会话没有代理归属，不参与。
+// 全部新 Set：输入数组与对象不被改动（不可变约定）。
+export function agentNamesInUse(sessions: readonly SessionSummary[]): Set<string> {
+  const names = new Set<string>()
+  for (const session of sessions) {
+    if (!isRemoteSession(session)) continue
+    if (session.token_name === undefined || session.token_name === '') continue
+    names.add(session.token_name)
+  }
+  return names
+}
+
 // —— 双行血统：“已接管”标记（票 22，spec 决策 34）——
 
 // takenOverSessionIDs 找出“已被接管”的 hooks 会话行（返回行 ID 集合）：

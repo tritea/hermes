@@ -228,6 +228,52 @@ describe('SessionChatPanel 消息流（票 04）', () => {
     const bubble = rows[0]!.find('.session-chat__bubble')
     expect(bubble.html()).toContain('<strong>要点</strong>')
     expect(bubble.html()).not.toContain('**')
+    // 系统行落在 chat-system 契约节点上（票 34 起 testid 明确化）。
+    expect(rows[2]!.find('[data-testid="chat-system"]').exists()).toBe(true)
+  })
+
+  // 票 34（spec 决策 42）：服务端 result 事件落库的“本轮结束”系统行原文是
+  // “本轮结束（success，1 轮，耗时 2.6s）”——success 与轮数是实现细节，不
+  // 是用户语言；网页收敛成“本轮结束 · 2.6s”，原文进悬浮 title。
+  it('“本轮结束”系统行收敛为一句话：本轮结束 · 耗时，原文进悬浮 title', async () => {
+    listSessionMessages.mockResolvedValue(
+      pageOf([messageRow(1, { role: 'system', text: '本轮结束（success，1 轮，耗时 2.6s）' })]),
+    )
+    const wrapper = mountPanel()
+    await flush()
+
+    const row = wrapper.find('[data-testid="chat-message"]')
+    const system = row.find('[data-testid="chat-system"]')
+    expect(system.exists()).toBe(true)
+    expect(system.text()).toBe('本轮结束 · 2.6s')
+    // 原文（含 success 与轮数）在悬浮 title 里，不丢信息。
+    expect(system.attributes('title')).toContain('success')
+    expect(system.attributes('title')).toContain('1 轮')
+  })
+
+  it('带错误附言的“本轮结束”行不收敛：错误信息完整可读，不藏进 title', async () => {
+    listSessionMessages.mockResolvedValue(
+      pageOf([messageRow(1, { role: 'system', text: '本轮结束（error_max_turns，3 轮，耗时 12.0s）：跑到一半被截断' })]),
+    )
+    const wrapper = mountPanel()
+    await flush()
+
+    const system = wrapper.find('[data-testid="chat-message"] [data-testid="chat-system"]')
+    expect(system.exists()).toBe(true)
+    expect(system.text()).toContain('error_max_turns')
+    expect(system.text()).toContain('跑到一半被截断')
+  })
+
+  it('非“本轮结束”的系统行维持原文渲染（markdown 通道不变）', async () => {
+    listSessionMessages.mockResolvedValue(
+      pageOf([messageRow(1, { role: 'system', text: '会话已开始' })]),
+    )
+    const wrapper = mountPanel()
+    await flush()
+
+    const system = wrapper.find('[data-testid="chat-message"] [data-testid="chat-system"]')
+    expect(system.exists()).toBe(true)
+    expect(system.text()).toBe('会话已开始')
   })
 
   it('未知 content_type（含预留的 image）渲染占位卡，不渲染原文', async () => {
@@ -691,7 +737,7 @@ describe('assistant 气泡防塌缩（ui 评审修复 2）', () => {
     expect(streamingBubble.classes()).toContain('session-chat__bubble--assistant')
   })
 
-  it('样式契约：assistant 气泡 min-width 地板 + 底色可辨；markdown 块级元素全宽', () => {
+  it('样式契约：assistant 气泡 min-width 地板 + 软底色块与输入框可辨（票 34）；markdown 块级元素全宽', () => {
     // 样式抽到同名 SCSS（组件文件超 800 行的拆分），契约照旧只挪了读源位置。
     const panelSrc = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'components', 'SessionChatPanel.scss'),
@@ -701,10 +747,10 @@ describe('assistant 气泡防塌缩（ui 评审修复 2）', () => {
     // 修饰类上；user 气泡保持 min-width: 0。
     const assistantBlock = panelSrc.match(/&__bubble--assistant\s*\{([^}]*)\}/)?.[1] ?? ''
     expect(assistantBlock).toContain('min-width: min(220px, 30%)')
-    // 底色从 --surface-2（与面板底色几乎不可辨）换成 --surface 白底，
-    // 加描边让边界可辨。
-    expect(assistantBlock).toContain('background: var(--surface)')
-    expect(assistantBlock).toContain('border: 1px solid var(--border)')
+    // 票 34：助手侧是软底色块（accent-tint），与全高形态的输入区白卡
+    // （--surface + 描边）visibly 不同款——不再像另一个输入框。
+    expect(assistantBlock).toContain('background: var(--accent-tint)')
+    expect(assistantBlock).not.toContain('border:')
 
     const markdownSrc = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'components', 'MarkdownBody.vue'),

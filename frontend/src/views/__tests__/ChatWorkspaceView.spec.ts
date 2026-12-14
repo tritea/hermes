@@ -1,6 +1,7 @@
-// 对话工作台用例（remote-agent 票 08 + 票 15，spec 3.5/4.4/决策 21）：桌面
-// （≥900px）双栏——左栏会话列表（展示名、短标识、状态、相对时间、远程
-// chip、当前项高亮）随点随切、右侧对话主区（SessionChatPanel 全高形态）；
+// 对话工作台用例（remote-agent 票 08 + 票 15，spec 3.5/4.4/决策 21 + 票 34
+// 两行结构）：桌面（≥900px）双栏——左栏会话列表（展示名、短编号、状态点
+// +词、相对时间、来源小字、当前项高亮）随点随切、右侧对话主区
+// （SessionChatPanel 全高形态）；
 // 窄屏单栏两态（列表 ↔ 对话，返回回列表）；列表顶部“新建远程会话”入口
 // 跳回会话页签；hook 会话与代理会话同一布局（过程痕迹 + 分叉续开卡），
 // 点分叉调既有 fork 续开并跳新会话行；切换会话面板重挂、流式气泡不串场。
@@ -225,13 +226,14 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(current.classes()).toContain('chat-session-list__row--active')
     expect(current.attributes('data-active')).toBe('true')
     expect(rowOf(wrapper, 'sess-b').attributes('data-active')).toBe('false')
-    // 行内要素：短标识、状态徽标、相对时间与远程 chip（hook 行不标远程）。
+    // 行内要素（票 34 两行结构）：短编号在 meta 行、状态点+词、相对时间；
+    // “远程”chip 已删——代理行不标来源，hook 行标“本机”小字。
     expect(current.find('[data-testid="chat-session-key"]').text()).toBe('c3d4')
     expect(current.find('[data-testid="chat-session-state"]').text()).toBe('正在工作')
     expect(current.find('[data-testid="chat-session-time"]').text()).toContain('分钟前')
-    expect(current.find('[data-testid="chat-session-remote"]').text()).toBe('远程')
+    expect(current.find('[data-testid="chat-session-local"]').exists(), '代理行不标“本机”').toBe(false)
     expect(rowOf(wrapper, 'sess-b').find('[data-testid="chat-session-state"]').text()).toBe('已完成')
-    expect(rowOf(wrapper, 'sess-c').find('[data-testid="chat-session-remote"]').exists()).toBe(false)
+    expect(rowOf(wrapper, 'sess-c').find('[data-testid="chat-session-local"]').text(), 'hook 行标“本机”').toBe('本机')
   })
 
   it('桌面点其它行：路由切到 /chat/{id}，面板按新会话重挂（不整页刷新）', async () => {
@@ -362,13 +364,17 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
 
   // —— ui 评审修复 4【中】：主区头部状态感知 ——
 
-  it('主区头部：“标题 · 短标识” + 运行中徽标', async () => {
+  it('主区头部：标题只留展示名，短编号降级成 meta 小字 + 运行中徽标（票 34）', async () => {
     stubWide(true)
     const wrapper = mountWorkspace()
     await flush()
 
+    // 短编号不再与标题同级：标题是纯展示名，短编号挪到头部 meta 小字。
     const headerTitle = wrapper.find('.app-header__title')
-    expect(headerTitle.text()).toBe('hermes · c3d4')
+    expect(headerTitle.text()).toBe('hermes')
+    const key = wrapper.find('[data-testid="chat-main-key"]')
+    expect(key.exists(), '短编号 meta 小字要在场').toBe(true)
+    expect(key.text()).toBe('c3d4')
     const badge = wrapper.find('[data-testid="chat-main-state"]')
     expect(badge.exists()).toBe(true)
     expect(badge.text()).toBe('正在工作')
@@ -428,13 +434,14 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(wrapper.find('[data-testid="chat-main-state"]').exists()).toBe(false)
   })
 
-  it('短标识为空：头部只给标题，不给“ · ”尾巴', async () => {
+  it('短编号为空：头部只给标题，meta 小字不渲染', async () => {
     stubWide(true)
     getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, short_key: '' }))
     const wrapper = mountWorkspace()
     await flush()
 
     expect(wrapper.find('.app-header__title').text()).toBe('hermes')
+    expect(wrapper.find('[data-testid="chat-main-key"]').exists()).toBe(false)
   })
 
   // —— ui 评审修复 5①：steering 提示只在 running 为真时显示。传递链本身

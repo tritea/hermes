@@ -1,17 +1,18 @@
 // 会话列表页用例（票 06 → 票 16，spec 决策 23）：/sessions 页与工作台
 // 用同一分组列表组件（ChatSessionList），行语义随迁不弱化——展示名、
-// 短标识、子代理标记、状态徽标、“N 条待处理”徽标（大于 0 才显示）、
-// 相对时间（悬停标题保留绝对时间，超过 24 小时回退绝对时间）、ended 行
-// 置灰；点行进会话详情（既有导航语义不变）。
+// 短编号、子代理标记、状态点+词、待处理数点（大于 0 才显示）、相对时间
+// （悬停标题保留绝对时间，超过 24 小时回退绝对时间）、ended 行置灰；点行
+// 进会话详情（既有导航语义不变）。票 34（spec 决策 42）：行改两行安静
+// 结构，待处理数收成名称旁小数字点，悬停 title 保留完整文案。
 //
 // 契约（给实现者的 testid 清单）：
 //   [data-testid="sessions-list"]            页面列表容器（分组列表挂这里）
 //   [data-testid="sessions-empty"]           空态
 //   [data-testid="chat-session-item"]        分组列表的行（组件契约，见
 //                                            ChatSessionList.spec.ts）
-//   [data-testid="chat-session-state"]       状态徽标，文案走 sessions.state*
-//   [data-testid="chat-session-pending"]     待处理徽标，pending_requests > 0
-//                                            才渲染（sessions.pendingCount）
+//   [data-testid="chat-session-state"]       状态点+状态词，文案走 sessions.state*
+//   [data-testid="chat-session-pending"]     待处理数点，pending_requests > 0
+//                                            才渲染（点内数字，title=完整文案）
 //   [data-testid="chat-session-subagent"]    子代理标记，sub_agent 才渲染
 //   [data-testid="chat-session-time"]        相对时间；title 属性保留
 //                                            formatDate 的绝对时间
@@ -125,13 +126,15 @@ describe('SessionsView 分组列表（票 16，spec 决策 23）', () => {
     expect(row.text()).toContain('c3d4', '行内要有短标识')
     expect(row.find('[data-testid="chat-session-state"]').text()).toBe('等你确认')
     const pending = row.find('[data-testid="chat-session-pending"]')
-    expect(pending.exists(), 'pending_requests > 0 必须有“N 条待处理”徽标').toBe(true)
-    expect(pending.text()).toContain('3 条待处理')
+    expect(pending.exists(), 'pending_requests > 0 必须有待处理数点').toBe(true)
+    // 点内是数字本身；完整“N 条待处理”文案在悬停 title（票 34）。
+    expect(pending.text()).toBe('3')
+    expect(pending.attributes('title')).toContain('3 条待处理')
     const time = row.find('[data-testid="chat-session-time"]')
     expect(time.exists(), '行内要有相对时间').toBe(true)
     expect(time.text()).toContain('3 分钟前')
-    // 悬停时刻在副行容器（stamp）上，与工作台组件契约一致。
-    expect(row.find('[data-testid="chat-session-stamp"]').attributes('title')).toContain(formatDate(recentIso), '悬停标题保留绝对时间')
+    // 悬停时刻在相对时间元素上（票 34：时间收进行首右侧），与工作台组件契约一致。
+    expect(time.attributes('title')).toContain(formatDate(recentIso), '悬停标题保留绝对时间')
     expect(row.find('[data-testid="chat-session-subagent"]').exists(), '主会话行没有子代理标记').toBe(false)
   })
 
@@ -180,8 +183,8 @@ describe('SessionsView 分组列表（票 16，spec 决策 23）', () => {
     expect(row.classes().some((c) => c.includes('ended')), 'state 为 ended 的行根元素要带置灰修饰类（含 “ended”）').toBe(true)
     const time = row.find('[data-testid="chat-session-time"]')
     expect(time.text()).toContain(formatDate(oldIso), '超过 24 小时回退 formatDate')
-    // 悬停时刻在副行容器（stamp）上，与工作台组件契约一致。
-    expect(row.find('[data-testid="chat-session-stamp"]').attributes('title')).toContain(formatDate(oldIso), '悬停标题保留绝对时间')
+    // 悬停时刻在相对时间元素上（票 34：时间收进行首右侧），与工作台组件契约一致。
+    expect(time.attributes('title')).toContain(formatDate(oldIso), '悬停标题保留绝对时间')
   })
 
   it('点行进会话详情（既有导航语义）：push /sessions/{id}', async () => {

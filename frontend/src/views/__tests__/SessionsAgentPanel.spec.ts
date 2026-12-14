@@ -51,7 +51,7 @@
 //   [data-testid="sessions-local-title"]   本机会话区标题
 //   [data-testid="chat-session-item"]      分组列表行（组件契约，见
 //                                            ChatSessionList.spec.ts）
-//   [data-testid="chat-session-remote"]    会话行“远程”标记（source=agent）
+//   [data-testid="chat-session-local"]     会话行“本机”小字（source≠agent）
 // 端点在测试里全部 mock；创建/续开跳转目标为对话工作台 /chat/{id}（票 08）。
 // 旧用例“没有在线代理时表单禁用并提示”随钻取化退役：L2/L3 弹层只能从在
 // 线代理的层级进入，无在线代理时 L1 卡片禁用（见 L1 用例），表单不可达。
@@ -685,7 +685,7 @@ describe('L3 会话列表（票 17，spec 决策 26）', () => {
     expect(pushMock).toHaveBeenLastCalledWith('/chat/cs-res')
   })
 
-  it('下半=该子树的活跃代理会话（分组照旧）：子树外与 hook 会话不出现，远程 chip 随迁', async () => {
+  it('下半=该子树的活跃代理会话（分组照旧）：子树外与 hook 会话不出现，来源小字随迁（票 34）', async () => {
     listClaudeSessions.mockResolvedValue([
       sessionRow({ id: 'in-subtree', display_name: '远程任务', source: 'agent', cwd: '/x/hermes' }),
       sessionRow({ id: 'outside', display_name: '别处任务', source: 'agent', cwd: '/elsewhere' }),
@@ -700,7 +700,8 @@ describe('L3 会话列表（票 17，spec 决策 26）', () => {
     expect(rows.some((node) => node.text().includes('别处任务')), '子树外会话不出现').toBe(false)
     expect(rows.some((node) => node.text().includes('本地任务')), 'hook 会话不混进代理层级').toBe(false)
     const row = rows.find((node) => node.text().includes('远程任务'))!
-    expect(row.find('[data-testid="chat-session-remote"]').text(), '远程来源标记随迁').toBe('远程')
+    // 票 34：“远程”chip 删除——代理行不标来源（少数派 hook 行才标“本机”）。
+    expect(row.find('[data-testid="chat-session-local"]').exists(), '代理行不标“本机”').toBe(false)
   })
 
   it('L3 说明文案：覆盖范围与边界提示可见（白话，不含术语）', async () => {

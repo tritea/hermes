@@ -440,8 +440,10 @@ export default {
     outcomeShed: 'Hold limit exceeded',
     outcomeFailed: 'Payload could not be processed',
     outcomeReceived: 'In progress',
-    // Remote source mark (remote-agent ticket 05, spec 3.11): rows with source=agent.
-    remoteSource: 'Remote',
+    // "On this computer" source mark (ticket 34, spec decision 42): quiet small text in the meta line of rows whose source is not the remote assistant. The old "Remote" chip is gone (repeating it on every row of a remote-only deployment is noise); only the minority (local/hooks rows) get marked.
+    localSource: 'Local',
+    // Converged copy for the turn-end system row (ticket 34): the server stores "本轮结束（success，N 轮，耗时 X.Xs）" — success and the turn count are implementation details, so the web shows one quiet line and keeps the full text in the hover title.
+    chatTurnEnded: 'Turn ended · {duration}',
     // Session list grouping (ticket 13, spec decision 19): sessions without
     // cwd and project name (old server) fall into a fallback group.
     groupUnknown: 'Unknown folder',

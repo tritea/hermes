@@ -258,14 +258,18 @@ const mainStateClass = computed(() => {
   return session.value.state
 })
 
-// mainTitle 主区标题（ui 评审修复 4）：“展示名 · 短标识”（展示名 title
-// 优先）；未选会话时用列表页标题，短标识缺省不挂尾巴。
+// mainTitle 主区标题（ui 评审修复 4，票 34 降级）：只留展示名（展示名
+// title 优先）——短编号是次要标识，不再与标题同级，挪到头部 meta 小字
+// （mainShortKey）；未选会话时用列表页标题。
 const mainTitle = computed(() => {
   const detail = session.value
   if (sessionID.value === '' || detail === null) return t('sessions.title')
-  const name = sessionDisplayName(detail)
-  return detail.short_key !== '' ? `${name} · ${detail.short_key}` : name
+  return sessionDisplayName(detail)
 })
+
+// mainShortKey 头部 meta 小字的短编号（票 34）：缺省（旧服务端/未选会话）
+// 不渲染。
+const mainShortKey = computed(() => (sessionID.value === '' ? '' : (session.value?.short_key ?? '')))
 
 // loadList 拉会话列表：失败给可重试错误态（列表是工作台的另一半，不能
 // 静默空着）。
@@ -461,11 +465,14 @@ watch(
     </aside>
 
     <!-- 主区：对话。桌面常驻（未选会话给选择提示）；窄屏只在选中（对话
-         态）时显示，头部带返回按钮回列表。头部给“标题 · 短标识”与状态
-         徽标（ui 评审修复 4）。 -->
+         态）时显示，头部带返回按钮回列表。头部只留展示名，短编号降级成
+         meta 小字（票 34），状态词随状态着色（ui 评审修复 4）。 -->
     <section v-if="showMain" class="chat-workspace__main" data-testid="chat-main">
       <AppHeader v-if="sessionID !== ''" :title="mainTitle" :back="!isWide" @back="goList">
         <template #actions>
+          <!-- 短编号 meta 小字（票 34）：次要标识不与标题同级，安静等宽
+               小字收在动作区左侧；缺省（旧服务端）不渲染。 -->
+          <span v-if="mainShortKey !== ''" class="chat-workspace__key tabular" data-testid="chat-main-key">{{ mainShortKey }}</span>
           <span
             v-if="mainStateKey !== null"
             class="chat-workspace__state"
@@ -639,29 +646,33 @@ watch(
     min-height: 0;
   }
 
-  // 主区头部状态徽标（ui 评审修复 4）：与列表行徽标同一形态，随状态着色。
+  // 主区头部短编号 meta 小字（票 34）：安静等宽小字，与状态词同档灰度，
+  // 不与标题抢视觉。
+  &__key {
+    flex-shrink: 0;
+    font-size: var(--fs-11);
+    color: var(--ink-4);
+    font-family: var(--font-mono);
+  }
+
+  // 主区头部状态词（ui 评审修复 4）：随状态着色，安静小字档（票 34 与
+  // 列表行状态词同一语言：running 强调色 / waiting 警示色 / 其余灰）。
   &__state {
     flex-shrink: 0;
     font-size: var(--fs-11);
-    font-weight: 600;
-    border-radius: 6px;
-    padding: 1px 7px;
-    background: var(--surface-2);
+    font-weight: 500;
     color: var(--ink-3);
     white-space: nowrap;
 
     &--running {
-      background: var(--accent-tint);
       color: var(--accent-strong);
     }
 
     &--waiting {
-      background: var(--warning-tint);
       color: var(--warning);
     }
 
     &--ended {
-      background: transparent;
       color: var(--ink-4);
     }
   }

@@ -451,8 +451,14 @@ export default {
     outcomeShed: '超出挂起上限',
     outcomeFailed: '载荷无法处理',
     outcomeReceived: '处理中',
-    // “远程”来源标记（remote-agent 票 05，spec 3.11）：source=agent 的行。
-    remoteSource: '远程',
+    // “本机”来源小字（票 34，spec 决策 42）：source≠agent 的会话行在 meta
+    // 行的安静小字——“远程”chip 已删（多数派远程会话每行重复无信息量），
+    // 少数派（hooks/本机）才标注。原“远程”标记（票 05）随 chip 一并退役。
+    localSource: '本机',
+    // “本轮结束”系统行的收敛文案（票 34）：服务端原文是
+    // “本轮结束（success，N 轮，耗时 X.Xs）”——success 与轮数是实现细节，
+    // 网页只留一句话，原文进悬浮 title。
+    chatTurnEnded: '本轮结束 · {duration}',
     // 会话列表分组（票 13，spec 决策 19）：缺 cwd 与项目名（旧服务端）的
     // 会话归兜底组，组头用这里的中性文案。
     groupUnknown: '未知目录',

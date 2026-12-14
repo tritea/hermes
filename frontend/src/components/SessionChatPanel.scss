@@ -150,16 +150,17 @@
 
   // assistant 气泡防塌缩（ui 评审修复 2）：markdown 有序列表/短行时
   // shrink-to-fit 会把气泡收成窄列——给一块地板（面板宽 30% 与 220px
-  // 取小者）。底色用白（--surface）加描边与极软投影（与列表卡片同一
-  // 形态）：旧 --surface-2 与面板底色（--bg）几乎不可辨，气泡边界看
-  // 不出来。user 气泡保持 min-width: 0。
+  // 取小者）。票 34（spec 决策 42）：助手侧改软底色块（accent-tint，无
+  // 描边无投影）——旧白卡+描边与全高形态的输入区（--surface 白卡+描边）
+  // 同款，看起来像另一个输入框不像消息；软底色块保持左对齐的“助手侧”
+  // 视觉锚，与输入框 visibly 不同款。user 气泡保持 min-width: 0。
   &__bubble--assistant {
     min-width: min(220px, 30%);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    box-shadow: var(--shadow-xs);
+    background: var(--accent-tint);
   }
 
+  // 系统行 + “本轮结束”收敛行（票 34）：灰色居中小字；收敛行补 tabular
+  // 数字（耗时数字对齐），原文在悬浮 title。
   &__system {
     min-width: 0;
     max-width: 92%;
@@ -168,6 +169,10 @@
     text-align: center;
     overflow-wrap: anywhere;
     word-break: break-word;
+
+    &--turnend {
+      font-variant-numeric: tabular-nums;
+    }
   }
 
   // 本机窗口徽标（票 33）：origin=local_window 的消息旁的浅底小徽标——
@@ -175,7 +180,7 @@
   &__origin {
     flex-shrink: 0;
     align-self: center;
-    padding: 1px 8px;
+    padding: 1px var(--sp-2);
     border-radius: 999px;
     border: 1px solid var(--border);
     background: var(--surface-2);
@@ -202,7 +207,7 @@
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    gap: 2px;
+    gap: var(--sp-1);
   }
 
   &__echo-text {
@@ -213,7 +218,7 @@
   &__echo-meta {
     display: inline-flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: var(--sp-1);
     font-size: var(--fs-11);
     color: rgba(255, 255, 255, 0.82);
   }
@@ -226,8 +231,8 @@
     border: none;
     background: rgba(255, 255, 255, 0.18);
     color: #fff;
-    border-radius: 6px;
-    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    padding: 0 var(--sp-1);
     font-size: var(--fs-11);
     cursor: pointer;
   }
@@ -267,13 +272,13 @@
     max-width: 86%;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--sp-1);
   }
 
   &__step-line {
     display: inline-flex;
     align-items: baseline;
-    gap: 6px;
+    gap: var(--sp-1);
     min-width: 0;
     max-width: 100%;
     font-family: var(--font-mono);
@@ -373,7 +378,7 @@
     align-self: flex-end;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: var(--sp-1);
     font-size: var(--fs-12);
     color: var(--accent-strong);
   }

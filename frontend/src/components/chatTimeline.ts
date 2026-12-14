@@ -5,6 +5,31 @@ import type { AgentMessage } from '@/api/schema'
 import type { ChatEcho } from '@/components/chatEchoModel'
 import type { ChatPermCard, ChatPermTrace } from '@/components/chatPermissions'
 
+// —— “本轮结束”系统行的收敛视图（票 34，spec 决策 42）——
+// 服务端 result 事件落库的 system 行原文是“本轮结束（success，N 轮，耗时
+// X.Xs）”：success 与轮数是实现细节，不是用户语言。网页把它收敛成
+// “本轮结束 · X.Xs”，原文进悬浮 title。解析只在完整命中时生效——带错误
+// 附言的行不收敛（错误信息必须完整可读，不能藏进 title），服务端格式变化
+// 时回退原文渲染，不做猜测。
+
+// TurnEndView 是解析结果：duration 保留服务端格式（含单位，如 “2.6s”）。
+export interface TurnEndView {
+  duration: string
+}
+
+// TURN_END_RE 对齐代理侧 result 行的固定格式（agent/upload.go）：
+// “本轮结束（<subtype>，<N> 轮，耗时 <X.X>s）”；错误附言以“：”接在括号
+// 之后，带附言的不命中。
+const TURN_END_RE = /^本轮结束（[^（）]*，\d+ 轮，耗时 (\d+(?:\.\d+)?)s）$/
+
+// turnEndOf 解析一条系统行文本：命中返回耗时视图，否则 null（调用方按
+// 原文渲染）。
+export function turnEndOf(text: string): TurnEndView | null {
+  const match = TURN_END_RE.exec(text.trim())
+  if (match === null) return null
+  return { duration: `${match[1]}s` }
+}
+
 // TimelineItem 是时间线上的一行：
 // - message：持久化消息行（seq 升序）；
 // - echo：发送回显副本——matchedSeq 命中的顶替同 seq 的持久化行（带
