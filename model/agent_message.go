@@ -15,6 +15,10 @@ type AgentMessage struct {
 	ContentType     string    `gorm:"column:content_type;size:16;not null"`
 	Text            []byte    `gorm:"column:text"`
 	CreatedAt       time.Time `gorm:"column:created_at;not null"`
+	// Origin 是消息来源标注（票 33，封闭词汇只增不改）：空=实时会话流；
+	// local_window=接管后被本机旧窗口写入、由代理监视补传的消息。空串是
+	// 存量消息的默认（列默认 ''）。
+	Origin string `gorm:"column:origin;size:32;not null;default:''"`
 }
 
 // TableName 指定表名：agent_messages，不采用 GORM 的复数推断。
@@ -29,7 +33,22 @@ const (
 
 	AgentMessageContentTypeText  = "text"
 	AgentMessageContentTypeImage = "image"
+
+	// AgentMessageOriginLocalWindow 是 origin 封闭词汇（票 33）：接管后被
+	// 本机旧窗口写入、由代理监视补传的消息（与 services/agentserver 的
+	// MessageOriginLocalWindow 同值——帧契约与库内词汇各留一份，注释互指）。
+	AgentMessageOriginLocalWindow = "local_window"
 )
+
+// IsValidAgentMessageOrigin 报告来源标注是否在封闭词汇内（空串合法：存量
+// 消息与实时会话流都没有来源标注）。
+func IsValidAgentMessageOrigin(origin string) bool {
+	switch origin {
+	case "", AgentMessageOriginLocalWindow:
+		return true
+	}
+	return false
+}
 
 // IsValidAgentMessageRole 报告角色是否在封闭词汇内。
 func IsValidAgentMessageRole(role string) bool {

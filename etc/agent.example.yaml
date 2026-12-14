@@ -48,6 +48,7 @@ security:
   max_sessions: 3                           # 并发会话上限（顶层 max_sessions 未写时生效）
   max_messages_per_hour: 60                 # 远程指令滑动窗口限额（默认 60）；负数关闭
   when_local_active: deny                   # 本机 Claude 仍在活动时：deny=拒绝接管（默认）| allow=放行
+  transcript_watch_interval: 5s             # 接管后监视本机旧窗口写入的轮询间隔（票 33）；0/负数关闭
   audit_log: ""                             # 本机审计 JSONL 路径；空=~/.hermes-agent/audit.jsonl
   pause_file: ""                            # 急停哨兵路径；空=~/.hermes-agent/paused
   identity_file: ""                         # 本机身份密钥；空=~/.hermes-agent/agent_identity.key（缺文件自动生成）

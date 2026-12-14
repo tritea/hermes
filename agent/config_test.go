@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -78,6 +79,7 @@ func TestLoadConfig_ExampleTemplate(t *testing.T) {
 	assert.Equal(t, SecurityLocalDeny, cfg.Security.WhenLocalActive)
 	assert.Equal(t, DefaultMaxSessions, cfg.MaxSessions)
 	assert.Equal(t, DefaultMaxMessagesPerHour, cfg.Security.MaxMessagesPerHour)
+	assert.Equal(t, DefaultTranscriptWatchInterval, cfg.Security.TranscriptWatchInterval)
 	assert.Equal(t, DefaultAlwaysAsk, cfg.Security.AlwaysAsk)
 
 	// 2) 严格键名校验：KnownFields 让拼错或已删除的键直接报错——yaml.v3 默认
@@ -99,4 +101,29 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	// 票 24：未配置 security 段时签名门禁由 Resolved 落默认 all（安全默认：
 	// 未配对设备的远程指令进不来）。
 	assert.Equal(t, SecuritySignAll, cfg.Security.Resolved().RequireSigned)
+}
+
+// TestLoadConfig_TranscriptWatchInterval 票 33：监视间隔 YAML 未写落默认
+// 5s；显式配置按 duration 解析；负数保留（关闭监视的逃生门）。
+func TestLoadConfig_TranscriptWatchInterval(t *testing.T) {
+	// 未写该键：默认 5s。
+	cfg, err := loadConfig("", Config{Server: "https://x", Token: "t"})
+	require.NoError(t, err)
+	assert.Equal(t, DefaultTranscriptWatchInterval, cfg.Security.TranscriptWatchInterval)
+
+	// 显式配置：duration 字面量解析。
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(
+		"server: https://x\ntoken: t\nsecurity:\n  transcript_watch_interval: 250ms\n"), 0o600))
+	cfg, err = loadConfig(path, Config{})
+	require.NoError(t, err)
+	assert.Equal(t, 250*time.Millisecond, cfg.Security.TranscriptWatchInterval)
+
+	// 负数：关闭监视的逃生门，原样保留。
+	require.NoError(t, os.WriteFile(path, []byte(
+		"server: https://x\ntoken: t\nsecurity:\n  transcript_watch_interval: -1s\n"), 0o600))
+	cfg, err = loadConfig(path, Config{})
+	require.NoError(t, err)
+	assert.Equal(t, -time.Second, cfg.Security.TranscriptWatchInterval)
 }

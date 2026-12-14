@@ -192,6 +192,9 @@ func (h *sessionViewHandlers) messages(c *gin.Context) {
 			"content_type": rows[i].ContentType,
 			"text":         string(rows[i].Text),
 			"created_at":   rows[i].CreatedAt.UTC().Format(time.RFC3339),
+			// 票 33：消息来源标注（空/local_window）——网页据此渲染“本机窗
+			// 口”徽标；实时会话流的消息该键为空串。
+			"origin": rows[i].Origin,
 		})
 	}
 	httpx.OK(c, http.StatusOK, gin.H{"messages": out, "has_more": hasMore})

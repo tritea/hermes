@@ -44,6 +44,13 @@ type SessionConfig struct {
 	// 两侧的用例不靠真实等待。与 Clock 分立：守卫是取一次现在时刻的纯读，
 	// 用不到 Clock 的计时器能力。
 	Now func() time.Time
+	// WatchForeignGrace 是 transcript 监视的外部判定复核宽限（票 33 的测试
+	// 缝）：生产留空用默认 300ms；测试收窄到毫秒级。零值语义由 newWatcher
+	// 统一落默认，配置面（security.*）不暴露。
+	WatchForeignGrace time.Duration
+	// WatchExitGrace 是 transcript 监视的进程退出宽限（票 33 的测试缝）：
+	// 生产留空用默认 2 分钟；测试收窄。
+	WatchExitGrace time.Duration
 	// Security 是本机安全策略（票 23）：零值由 NewSessionManager 统一落
 	// 默认（standard 档、默认 env 白名单、限额 60/h）。
 	Security SecurityConfig
@@ -118,6 +125,12 @@ type managedSession struct {
 	// queue 是 spawning 窗口内排队的 message.send：首条 result 之后放行
 	// （spec 3 决策 5：队列只在“等待首条 result”的窗口内使用）。
 	queue []string
+	// known 是 transcript 行身份集合（票 33）：自己子进程产出的行 uuid 由
+	// handleEvent 注册（stdout 事件与 transcript 行同 uuid，2026-12-14 实
+	// 测），监视器据此区分“自己写的行”与“外部追加”；监视器把判定过的行
+	// 身份也登记进来（消费一次语义）。m.mu 内访问：会话循环与监视协程两边
+	// 都要碰。
+	known map[string]bool
 	// batch 是待上传的消息（按轮合帧）。
 	batch []agentserver.IncomingMessage
 	// perms 是等待服务器决策的权限转发（票 03）：按 tool_use_id 关联，
@@ -165,6 +178,14 @@ type SessionManager struct {
 	// remembered 是“本对话内不再询问”的已放行工具（票 28）：按会话行键控，
 	// 进程退出（finishSession）即清空、代理重启即丢失——绝不落盘。
 	remembered *rememberStore
+	// watchCtx/watchCancel 是 transcript 监视协程的生命周期（票 33）：管理
+	// 器关闭即取消，全部监视器随之退出（进程退出后监视器还有退出宽限，关
+	// 闭不能等它自然到期）。watchCancels 按会话行键控：同一行在退出宽限内
+	// 又续开时先撤旧监视器（新偏移从当前文件大小起，宽限职责被新监视器接
+	// 管），避免同一外部行被两个监视器重复上传。
+	watchCtx     context.Context
+	watchCancel  context.CancelFunc
+	watchCancels map[string]*watchHandle
 }
 
 // NewSessionManager 构造会话管理器；MaxSessions 非正数回默认 3。
@@ -184,11 +205,16 @@ func NewSessionManager(cfg SessionConfig) *SessionManager {
 	// 票 23：安全策略零值统一落默认（standard 档、默认 env 白名单、限额
 	// 60/h）；strict 在 Resolved 内强制红=禁止。
 	cfg.Security = cfg.Security.Resolved()
+	// 票 33：监视协程的生命周期挂在管理器上，Shutdown 一并取消。
+	watchCtx, watchCancel := context.WithCancel(context.Background())
 	return &SessionManager{
 		sessions:     map[string]*managedSession{},
 		cfg:          cfg,
 		projectsRoot: cfg.ProjectsRoot,
 		remembered:   newRememberStore(),
+		watchCtx:     watchCtx,
+		watchCancel:  watchCancel,
+		watchCancels: map[string]*watchHandle{},
 	}
 }
 
@@ -428,11 +454,16 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 		// claude 在等第一行 stdin（票 15 实测回归，见 handleMessageSend）。
 		awaitingFirstInput: firstMessage == "",
 		importHistory:      frame.ImportHistory,
+		// 票 33：transcript 行身份集合（监视器的“自己子进程的行”判定键）。
+		known: map[string]bool{},
 	}
 	m.mu.Lock()
 	m.sessions[frame.SessionRowID] = sess
 	m.mu.Unlock()
 	m.reportState(sess, stateSpawning)
+	// 票 33：transcript 外部写入监视随 spawn 起（间隔非正即关闭）。偏移从
+	// 会话开始时的文件大小起——接管前的历史不是外部写入。
+	m.startWatch(sess)
 	go m.runSession(sess, firstMessage)
 	return nil
 }
@@ -650,6 +681,18 @@ func (m *SessionManager) sendDeltas(rowID string, pending map[string]*pendingDel
 
 // handleEvent 处理一条子进程事件：归一化上传、会话键追踪、状态推进。
 func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
+	// 票 33：自己子进程产出的行 uuid 先行注册（transcript 行与 stdout 事件
+	// 同 uuid，2026-12-14 实测）——放在回填抑制检查之前：被丢弃的重复
+	// replay 也对应着子进程写出的行，身份不能漏。空 uuid 跳过（老版本
+	// CLI 没有公共字段时监视退化为哈希判定，见 watch.go）。
+	if ev.UUID != "" {
+		m.mu.Lock()
+		if sess.known == nil {
+			sess.known = map[string]bool{}
+		}
+		sess.known[ev.UUID] = true
+		m.mu.Unlock()
+	}
 	// 票 20：回填窗口内的重复 replay 丢弃（见 replaySuppressed）。
 	if m.replaySuppressed(sess, ev) {
 		return
@@ -1100,8 +1143,12 @@ func (m *SessionManager) AnnounceStates() {
 }
 
 // Shutdown 优雅关闭：每会话 interrupt + 关 stdin（当前轮跑完退出），
-// grace 到点强杀。Windows 上 Kill 走 TerminateProcess。
+// grace 到点强杀。Windows 上 Kill 走 TerminateProcess。transcript 监视协
+// 程一并取消（票 33：关闭不等退出宽限自然到期）。
 func (m *SessionManager) Shutdown(grace time.Duration) {
+	if m.watchCancel != nil {
+		m.watchCancel()
+	}
 	m.mu.Lock()
 	procs := make([]*claudeProcess, 0, len(m.sessions))
 	for _, sess := range m.sessions {

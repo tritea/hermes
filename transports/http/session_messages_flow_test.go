@@ -41,6 +41,8 @@ type sessionMessagesPage struct {
 		ContentType string `json:"content_type"`
 		Text        string `json:"text"`
 		CreatedAt   string `json:"created_at"`
+		// Origin 是消息来源标注（票 33）：空/local_window。
+		Origin string `json:"origin"`
 	} `json:"messages"`
 	HasMore bool `json:"has_more"`
 }

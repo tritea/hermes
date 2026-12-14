@@ -378,6 +378,9 @@ export default {
     // 点击展开/收起（按钮 title 与提示小字共用）。
     chatStepExpand: '展开',
     chatStepCollapse: '收起',
+    // 本机窗口徽标（remote-agent 票 33）：接管后旧窗口写入、由代理补传的
+    // 消息旁的来源标注；分叉警示以系统行文案承载，不走徽标。
+    chatLocalWindow: '本机窗口',
     // 对话内权限审批卡（remote-agent 票 09，spec 决策 13）。状态词汇只增
     // 不改：pending 在模板里不渲染已决策标签；closed vocabulary 见
     // chatPermissions.ts 的 permDecidedStatusOf。

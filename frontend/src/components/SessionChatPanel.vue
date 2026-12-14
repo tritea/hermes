@@ -713,6 +713,17 @@ watch(
               :data-seq="item.msg.seq"
               :data-role="item.msg.role"
             >
+              <!-- 本机窗口徽标（票 33）：origin=local_window 的消息是接管后
+                   旧窗口写入、由代理补传的，徽标提示来源、防止误当成远程发
+                   过去的内容；分叉警示由代理另插的 role=system 行承载（沿用
+                   既有系统行样式）。 -->
+              <span
+                v-if="item.msg.origin === 'local_window'"
+                class="session-chat__origin"
+                data-testid="chat-origin-local"
+              >
+                {{ t('sessions.chatLocalWindow') }}
+              </span>
               <MarkdownBody
                 v-if="item.msg.role !== 'system'"
                 class="session-chat__bubble"

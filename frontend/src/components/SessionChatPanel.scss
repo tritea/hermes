@@ -170,6 +170,20 @@
     word-break: break-word;
   }
 
+  // 本机窗口徽标（票 33）：origin=local_window 的消息旁的浅底小徽标——
+  // 标注“这条来自电脑上的旧窗口”，弱化呈现（来源提示，不是警示）。
+  &__origin {
+    flex-shrink: 0;
+    align-self: center;
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--ink-3);
+    font-size: var(--fs-11);
+    white-space: nowrap;
+  }
+
   // 流式中的气泡（票 08）：半透明 + 打字光标；终稿替换后光标消失。
   &__bubble--streaming {
     opacity: 0.85;

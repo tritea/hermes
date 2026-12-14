@@ -602,6 +602,9 @@ type AgentMessageDoc struct {
 	ContentType string    `json:"content_type" example:"text" enums:"text,image"`
 	Text        string    `json:"text"`
 	CreatedAt   time.Time `json:"created_at"`
+	// Origin 是消息来源标注（票 33）：空=实时会话流；local_window=本机旧窗
+	// 口写入、由代理监视补传的消息（网页据此渲染“本机窗口”徽标）。
+	Origin string `json:"origin" example:"local_window" enums:",local_window"`
 }
 
 // SessionMessagesResponse 是消息增量读取的回应：按 seq 升序，has_more

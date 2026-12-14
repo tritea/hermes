@@ -133,6 +133,8 @@ type appendCall struct {
 	userID    string
 	sessionID string
 	messages  int
+	// rows 是原样收到的消息行（票 33 的 origin 断言用）。
+	rows []model.AgentMessage
 }
 
 // fakeStore 按会话连续分配 seq 的假仓储。
@@ -146,7 +148,10 @@ type fakeStore struct {
 func (f *fakeStore) AppendMessages(_ context.Context, userID, claudeSessionID string, msgs []model.AgentMessage) ([]model.AgentMessage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, appendCall{userID: userID, sessionID: claudeSessionID, messages: len(msgs)})
+	f.calls = append(f.calls, appendCall{
+		userID: userID, sessionID: claudeSessionID, messages: len(msgs),
+		rows: append([]model.AgentMessage(nil), msgs...),
+	})
 	out := make([]model.AgentMessage, 0, len(msgs))
 	for i := range msgs {
 		f.seqs[claudeSessionID]++
@@ -161,6 +166,17 @@ func (f *fakeStore) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.calls)
+}
+
+// lastMessages 取最近一次 AppendMessages 收到的消息行（票 33 的 origin 断
+// 言用）；没有调用记录返回 nil。
+func (f *fakeStore) lastMessages() []model.AgentMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.calls) == 0 {
+		return nil
+	}
+	return f.calls[len(f.calls)-1].rows
 }
 
 // HasMessages 按 (userID, claudeSessionID) 查预置的“已有消息”表（票 20：

@@ -66,6 +66,10 @@ type claudeEvent struct {
 	Subtype string
 	// SessionID 是公共字段 session_id（system/assistant/user/result 都带）。
 	SessionID string
+	// UUID 是公共字段 uuid（票 33）：自己子进程的事件行身份——transcript
+	// 行与 stdout 事件共用同一 uuid（research §2 + 2026-12-14 单轮实测），
+	// 监视器据此区分自己写的行与外部追加。
+	UUID string
 	// Blocks 是 assistant/user 的 message.content 块。
 	Blocks []claudeBlock
 	// IsReplay 标记 stdin 用户消息的回显（--replay-user-messages）。
@@ -110,7 +114,10 @@ type claudeStdoutLine struct {
 	Type      string `json:"type"`
 	Subtype   string `json:"subtype"`
 	SessionID string `json:"session_id"`
-	IsReplay  bool   `json:"isReplay"`
+	// UUID 是公共字段 uuid（票 33）：自己子进程的事件行身份（transcript 行
+	// 与 stdout 事件同 uuid）。
+	UUID     string `json:"uuid"`
+	IsReplay bool   `json:"isReplay"`
 	// Request 是 stdout 控制帧的 request 体（--permission-prompt-tool stdio
 	// 的 can_use_tool 走这里，research 第 4 节）；RequestID 是关联键。
 	RequestID string `json:"request_id"`
@@ -162,6 +169,7 @@ func parseClaudeLine(line string) claudeEvent {
 		Type:       raw.Type,
 		Subtype:    raw.Subtype,
 		SessionID:  raw.SessionID,
+		UUID:       raw.UUID,
 		IsReplay:   raw.IsReplay,
 		IsError:    raw.IsError,
 		NumTurns:   raw.NumTurns,

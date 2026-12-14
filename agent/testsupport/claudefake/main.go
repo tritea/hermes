@@ -136,6 +136,9 @@ func envConfig() config {
 			}
 		}
 	}
+	if v := os.Getenv("FAKE_CLAUDE_UUID"); v != "" {
+		lineUUID = v
+	}
 	return c
 }
 
@@ -557,7 +560,16 @@ func replayUser(text string) map[string]any {
 	}
 }
 
+// lineUUID 是注入到每行输出的事件 uuid（FAKE_CLAUDE_UUID，票 33 的测试开
+// 关）：真实 CLI 的 stream-json 公共字段带 uuid，且 transcript 行与 stdout
+// 事件共用同一 uuid（research §2 + 2026-12-14 单轮实测）；票 33 的监视用例
+// 靠它把“自己子进程的行”与“外部追加”区分开。
+var lineUUID string
+
 func writeLine(v map[string]any) {
+	if lineUUID != "" {
+		v["uuid"] = lineUUID
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return

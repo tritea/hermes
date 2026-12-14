@@ -371,6 +371,8 @@ export default {
     // Tool step rows (remote-agent ticket 11, spec decision 16): results are collapsed by default; toggle expands/collapses (button title and hint share the wording).
     chatStepExpand: 'Expand',
     chatStepCollapse: 'Collapse',
+    // Local-window badge (remote-agent ticket 33): source label next to messages written by the old local window after a takeover and back-filled by the agent; the fork warning is carried by the system-line copy, not the badge.
+    chatLocalWindow: 'Local window',
     // In-chat permission card (remote-agent ticket 09, spec decision 13). Status vocabulary is add-only: pending never renders a decided label; see chatPermissions.ts permDecidedStatusOf.
     chatAwaitingApproval: 'Waiting for approval',
     chatPermTitle: 'Permission request',

@@ -78,6 +78,11 @@ const (
 	SessionStateError    = "error"
 )
 
+// 消息来源标注的封闭词汇（票 33，只增不改）：local_window 是接管后被本机
+// 旧窗口写入、由代理的 transcript 监视补传到网页的消息。服务器校验封闭词
+// 汇，落 agent_messages.origin 列；网页据此渲染“本机窗口”徽标。
+const MessageOriginLocalWindow = "local_window"
+
 // agentSessionStates 是上述词汇的判定表。
 var agentSessionStates = map[string]bool{
 	SessionStateSpawning: true,
@@ -235,6 +240,10 @@ type IncomingMessage struct {
 	Text        string `json:"text"`
 	Seq         int64  `json:"seq,omitempty"`
 	CreatedAt   string `json:"created_at,omitempty"`
+	// Origin 是消息来源标注（票 33，封闭词汇只增不改）：空=实时会话流；
+	// local_window=接管后被本机旧窗口写入、由代理监视补传的消息（网页据此
+	// 渲染“本机窗口”徽标）。服务端校验后落 origin 列。
+	Origin string `json:"origin,omitempty"`
 }
 
 // AgentConn 是传输层给 agentserver 用的连接能力（接口定义在使用方）。

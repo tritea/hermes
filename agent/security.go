@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"git.podcode.net/podcode/hermes/model"
 	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
@@ -45,6 +46,13 @@ const (
 	// DefaultMaxMessagesPerHour 是远程指令的滑动窗口限额（session.start +
 	// message.send）；负数关闭（测试用）。
 	DefaultMaxMessagesPerHour = 60
+
+	// DefaultTranscriptWatchInterval 是 transcript 外部写入监视的轮询间隔
+	// （票 33，spec 决策 41）：默认 5s——接管后的旧窗口写入最迟 5 秒出现在
+	// 网页。0/负数关闭监视（测试逃生门与显式关停）；YAML 未写该键时由
+	// loadConfig 落默认（Resolved 不碰它：零值必须保持“关闭”语义，测试直
+	// 连构造 SessionConfig 时才有逃生门）。
+	DefaultTranscriptWatchInterval = 5 * time.Second
 )
 
 // DefaultAlwaysAsk 是默认强制询问清单（票 28，替代票 23 的整类四件套）：
@@ -110,6 +118,9 @@ type SecurityConfig struct {
 	MaxSessions        int      `yaml:"max_sessions"`          // 并发会话上限（顶层未显式覆盖时生效）
 	MaxMessagesPerHour int      `yaml:"max_messages_per_hour"` // 远程指令滑动窗口（默认 60；负数关闭）
 	WhenLocalActive    string   `yaml:"when_local_active"`     // deny | allow（默认 deny，票 22 守卫的开关）
+	// TranscriptWatchInterval 是 transcript 外部写入监视的轮询间隔（票 33）：
+	// YAML 未写时 loadConfig 默认 5s；0/负数关闭（测试逃生门与显式关停）。
+	TranscriptWatchInterval time.Duration `yaml:"transcript_watch_interval"`
 	// RequireSigned 是签名门禁档位（票 24，security-design §4.1）：空值由
 	// Resolved 落默认 all（安全默认——未配对设备的指令与批准一律拒绝）。
 	RequireSigned string `yaml:"require_signed"`

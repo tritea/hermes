@@ -104,11 +104,17 @@ func (s *Service) handleAppend(ctx context.Context, tok model.APIToken, frame Fr
 		if issues := model.ValidateAgentMessage(m.Role, m.ContentType); len(issues) > 0 {
 			return s.invalidFrame(frame)
 		}
+		// 票 33：origin 是来源标注封闭词汇（空/local_window），词汇外整帧拒
+		// 收（与 role/content_type 同一校验口径——封闭词汇只增不改）。
+		if !model.IsValidAgentMessageOrigin(m.Origin) {
+			return s.invalidFrame(frame)
+		}
 		msgs = append(msgs, model.AgentMessage{
 			Role:        m.Role,
 			ContentType: m.ContentType,
 			Text:        []byte(m.Text),
 			CreatedAt:   s.msgTime(m.CreatedAt),
+			Origin:      m.Origin,
 		}) // WHY created_at 优先采信代理归一化时刻：比服务端时钟更接近真实发生点
 	}
 	err := s.tx.WithinTx(ctx, func(ctx context.Context) error {

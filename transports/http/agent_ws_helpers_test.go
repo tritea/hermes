@@ -125,6 +125,8 @@ type agentIncomingMsg struct {
 	Text        string `json:"text"`
 	Seq         int64  `json:"seq,omitempty"`
 	CreatedAt   string `json:"created_at,omitempty"`
+	// Origin 是消息来源标注（票 33）：空/local_window。
+	Origin string `json:"origin,omitempty"`
 }
 
 // agentWSURL 拼代理通道的 ws 地址。

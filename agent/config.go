@@ -50,6 +50,12 @@ func loadConfig(path string, overrides Config) (Config, error) {
 	if cfg.ClaudePath == "" {
 		cfg.ClaudePath = DefaultClaudePath
 	}
+	// 票 33：transcript 监视间隔未配置时落默认 5s。默认在 loadConfig 落而
+	// 不是 Resolved：0/负数的“关闭”语义必须对直连构造 SessionConfig 的测
+	// 试保持（逃生门），Resolved 不碰它。
+	if cfg.Security.TranscriptWatchInterval == 0 {
+		cfg.Security.TranscriptWatchInterval = DefaultTranscriptWatchInterval
+	}
 	// 封闭词汇校验（票 23）：mode/red/when_local_active 出词汇即拒绝启动。
 	if err := validateSecurity(cfg.Security); err != nil {
 		return cfg, err

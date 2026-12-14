@@ -452,6 +452,10 @@ export const agentMessageSchema = z.object({
   content_type: z.string(),
   text: z.string(),
   created_at: z.string(),
+  // 票 33：消息来源标注（封闭词汇只增不改；空=实时会话流，
+  // local_window=本机旧窗口写入、由代理监视补传的消息，渲染“本机窗口”
+  // 徽标）。旧服务端不回该键时缺省空串，存量解析不受影响。
+  origin: z.string().default('').optional(),
 })
 
 // GET /sessions/{id}/messages 的一页：after=本地最大 seq 增量拉，页大小

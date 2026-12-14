@@ -36,6 +36,10 @@ type AuditEntry struct {
 	// RememberTool 标记本次决策带了“本对话内不再询问”（票 28）：权限
 	// 决策的附注里能看出这次放行是否会给本次对话留下记忆。
 	RememberTool bool `json:"remember_tool,omitempty"`
+	// Count/FirstAt 是 transcript 外部写入审计的补充字段（票 33）：一批外
+	// 部行上传的条数与批内最早的时间戳（transcript 原值）。
+	Count   int    `json:"count,omitempty"`
+	FirstAt string `json:"first_at,omitempty"`
 }
 
 // auditFilePerm 是审计文件权限（0600：只属主可读写）。
