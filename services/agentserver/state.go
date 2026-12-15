@@ -79,7 +79,27 @@ func (s *Service) handleSessionState(ctx context.Context, tok model.APIToken, fr
 	*watermark = frame.Seq
 	// 提醒是尽力而为：放在水位推进之后，失败不影响状态更新（票 06）。
 	s.notifyTurnFinished(ctx, tok, frame, prior, rowState)
+	// 票 35 实测补遗：代理上报的 exited/error 把 running/waiting 行收敛
+	// ended 时同样发布 agent.session_ended——claude 崩溃/被杀后没有 result
+	// 消息跟随（无 agent.message、无 turn_finished），不补这条事件打开中的
+	// 页面会停在“正在工作”，与 onOffline 同症状的另一条路径。两路谁先到
+	// 谁发布，另一路查不到活动行/转换不发生，天然不重复。尽力而为：发布
+	// 失败只记日志（publishUserEvent 内部处理），不回滚已落库的状态。
+	if shouldNotifySessionEnded(prior, rowState) {
+		s.publishAgentSessionEnded(ctx, tok.UserID, frame.SessionRowID)
+	}
 	return nil
+}
+
+// shouldNotifySessionEnded 报告一次状态迁移是否意味着“会话被服务端/代理
+// 侧结束”（票 35 实测补遗）。只有 running/waiting→ended 才发：重复的
+// ended 上报（幂等重报）行早已收敛，idle→ended 没有停在“正在工作”的受
+// 害者——都不发。纯函数，表驱动覆盖。
+func shouldNotifySessionEnded(prior, next string) bool {
+	if next != model.ClaudeSessionStateEnded {
+		return false
+	}
+	return prior == model.ClaudeSessionStateRunning || prior == model.ClaudeSessionStateWaiting
 }
 
 // shouldNotifyTurnFinished 报告一次状态迁移是否意味着一轮工作完成（票 06）。
