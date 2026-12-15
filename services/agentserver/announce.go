@@ -1,7 +1,13 @@
 // 白名单上报（票 02、spec 3 决策 6）：代理在每次连接认证通过后上报本地
 // 白名单与 claude 版本；服务器只登记与展示，不校验内容（本地配置权威）。
 // session.start 的白名单校验以“当前连接的上报”为准——离线即失效，代理
-// 重连后重新上报。
+// 重连后重新上报。票 36：下线不再删除登记——最后一条上报降级为“离线
+// 快照”保留（LastAnnounced 读）：fp 是机器身份的稳定属性（identity 文件
+// 持久，不随连接变化），下线清掉会把网页签名态打回“未配对”，重启代理后
+// 窗口期的第一条消息不带签名发出、被 require_signed=all 拒绝（票 32 E2E
+// 实测的误导性拒绝“没有通过电脑的验证”）。两个读法：Announced（白名单
+// 门禁，只认当前连接的上报——语义不变）与 LastAnnounced（快照/签名态
+// 展示，忽略在线与否）；重连后 handleAnnounce 原地覆盖。
 package agentserver
 
 import (
@@ -35,51 +41,94 @@ type AnnouncedWhitelist struct {
 	Paused bool
 }
 
-// handleAnnounce 处理 whitelist.announce：按 Token 登记（连接级生命周期，
-// 断线清除）。与其他业务帧同一严格 seq 门（票 07）：重复/乱序/跳号的上报
-// 不登记也不推进水位——修复前无条件 *watermark = frame.Seq 跳号推进，会
-// 吞掉紧随其后的合法业务帧。返回给代理的错误帧（nil 表示成功）。
+// announcedEntry 是一条白名单登记：上报内容 + 该上报是否来自当前连接。
+// 票 36 起下线不删登记，只把 offline 置真——条目降级为“最后已知快照”，
+// 门禁读法（Announced）看不到它，快照读法（LastAnnounced）照常取到。
+type announcedEntry struct {
+	whitelist AnnouncedWhitelist
+	offline   bool
+}
+
+// handleAnnounce 处理 whitelist.announce：按 Token 登记（当前连接的上报）。
+// 与其他业务帧同一严格 seq 门（票 07）：重复/乱序/跳号的上报不登记也不
+// 推进水位——修复前无条件 *watermark = frame.Seq 跳号推进，会吞掉紧随其后
+// 的合法业务帧。返回给代理的错误帧（nil 表示成功）。
 func (s *Service) handleAnnounce(tokenID string, frame Frame, watermark *int64) *Frame {
 	if frame.Seq != *watermark+1 {
 		return nil
 	}
 	s.annMu.Lock()
-	s.announced[tokenID] = AnnouncedWhitelist{
-		Folders:       append([]string(nil), frame.Folders...),
-		ClaudeVersion: frame.ClaudeVersion,
-		ProxyFP:       frame.ProxyFP,
-		RequireSigned: frame.RequireSigned,
-		Paused:        frame.Paused,
+	s.announced[tokenID] = announcedEntry{
+		whitelist: AnnouncedWhitelist{
+			Folders:       append([]string(nil), frame.Folders...),
+			ClaudeVersion: frame.ClaudeVersion,
+			ProxyFP:       frame.ProxyFP,
+			RequireSigned: frame.RequireSigned,
+			Paused:        frame.Paused,
+		},
+		offline: false,
 	}
 	s.annMu.Unlock()
 	*watermark = frame.Seq
 	return nil
 }
 
-// Announced 取某 Token 当前连接上报的白名单；没有上报（离线或未上报）时
-// 返回 false。web 新建会话入口（票 05）从这里取“在线代理的白名单”。
+// Announced 取某 Token 当前连接上报的白名单；没有当前连接的有效上报
+// （离线或未上报）时返回 false。web 新建会话入口（票 05）从这里取“在线
+// 代理的白名单”，whitelistOf 的离线门禁依赖这一 ok 语义。票 36：下线的
+// 登记只是降级为快照（见 markOffline），这里看不到——白名单门禁“离线即
+// 失效”的语义不变。
 func (s *Service) Announced(tokenID string) (AnnouncedWhitelist, bool) {
+	s.annMu.Lock()
+	defer s.annMu.Unlock()
+	got, ok := s.announced[tokenID]
+	if !ok || got.offline {
+		return AnnouncedWhitelist{}, false
+	}
+	// 返回副本：调用方改切片不能改到登记值（不可变原则）。
+	return copyOf(got.whitelist), true
+}
+
+// LastAnnounced 取某 Token 最后一次上报的白名单（票 36）：离线也返回——
+// fp 是机器身份的稳定属性（identity 文件持久，不随连接变化），网页快照与
+// 签名态据此跨断线稳定。从未上报过的 Token 返回 false（不凭空出现指纹）。
+// 安全边界：fp 真的过期时（用户离线期间换了 identity），页面签出的签名到
+// 代理处照样对不上新钥匙、拒绝不变——代理侧验签是权威门，快照没有伪造面。
+// 快照展示与签名态判断用这个读法；白名单门禁必须继续用 Announced。
+func (s *Service) LastAnnounced(tokenID string) (AnnouncedWhitelist, bool) {
 	s.annMu.Lock()
 	defer s.annMu.Unlock()
 	got, ok := s.announced[tokenID]
 	if !ok {
 		return AnnouncedWhitelist{}, false
 	}
-	// 返回副本：调用方改切片不能改到登记值（不可变原则）。
-	return AnnouncedWhitelist{
-		Folders:       append([]string(nil), got.Folders...),
-		ClaudeVersion: got.ClaudeVersion,
-		ProxyFP:       got.ProxyFP,
-		RequireSigned: got.RequireSigned,
-		Paused:        got.Paused,
-	}, true
+	return copyOf(got.whitelist), true
 }
 
-// clearAnnounced 清除一个 Token 的白名单登记（连接下线时由下线回调触发）。
-func (s *Service) clearAnnounced(tokenID string) {
+// copyOf 返回登记内容的副本（不可变原则：调用方改切片不能改到登记值）。
+func copyOf(w AnnouncedWhitelist) AnnouncedWhitelist {
+	return AnnouncedWhitelist{
+		Folders:       append([]string(nil), w.Folders...),
+		ClaudeVersion: w.ClaudeVersion,
+		ProxyFP:       w.ProxyFP,
+		RequireSigned: w.RequireSigned,
+		Paused:        w.Paused,
+	}
+}
+
+// markOffline 把一个 Token 的登记降级为离线快照（票 36，替代旧的下线整条
+// 删除）：WHY 下线不清指纹——fp 是机器身份的稳定属性，清了会把页面打回
+// “未配对”，重启代理后窗口期第一条消息裸发被 require_signed=all 拒绝；
+// 保留无伪造面（代理侧验签是权威门），重连后 handleAnnounce 原地覆盖。
+// 从未上报过的 Token 没有条目可降级，保持无登记。
+func (s *Service) markOffline(tokenID string) {
 	s.annMu.Lock()
 	defer s.annMu.Unlock()
-	delete(s.announced, tokenID)
+	got, ok := s.announced[tokenID]
+	if !ok {
+		return
+	}
+	s.announced[tokenID] = announcedEntry{whitelist: got.whitelist, offline: true}
 }
 
 // UnderWhitelist 报告 cwd 是否落在白名单某条目的子树里（票 12，spec 增补

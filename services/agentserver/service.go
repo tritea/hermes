@@ -132,10 +132,11 @@ type Service struct {
 	// 查询共用一个配置值（本地磁盘操作，口径一致）。
 	dirMu       sync.Mutex
 	pendingDirs map[string]chan []DirEntry
-	// announced 是各 Token 当前连接上报的白名单（票 02，announce.go）：
-	// 连接级生命周期，下线即清除。
+	// announced 是各 Token 上报的白名单登记（票 02，announce.go）：票 36 起
+	// 下线不删除——登记降级为“最后已知快照”（LastAnnounced 读，网页指纹/
+	// 档位展示与签名态用），门禁读法（Announced）只认当前连接的上报。
 	annMu     sync.Mutex
-	announced map[string]AnnouncedWhitelist
+	announced map[string]announcedEntry
 	// 票 24：配对等待表（request_id → 一次性投递通道）与已配对设备登记
 	// （连接级生命周期，下线清除——重连后代理重报）。
 	pairMu        sync.Mutex
@@ -193,7 +194,7 @@ func New(cfg Config) *Service {
 		pendingDecisions: map[string][]Frame{},
 		pendingResumable: map[string]chan []ResumableSession{},
 		pendingDirs:      map[string]chan []DirEntry{},
-		announced:        map[string]AnnouncedWhitelist{},
+		announced:        map[string]announcedEntry{},
 		unauth:           map[string]int{},
 		pendingPair:      map[string]chan Frame{},
 		deviceReports:    map[string][]PairedDeviceView{},
@@ -235,8 +236,10 @@ func (s *Service) reconcileActiveSessions(tokenID string) {
 	}
 }
 
-// onOffline 在一条连接下线时跑：清白名单登记，并把该 Token 名下未结束的
-// 会话标记结束。States 缺省（最小装配）时只清登记。
+// onOffline 在一条连接下线时跑：把白名单登记降级为离线快照（票 36：不再
+// 整条删除——下线清掉 fp 会把网页签名态打回“未配对”，重启代理后窗口期
+// 第一条消息裸发被 require_signed=all 拒绝），并把该 Token 名下未结束的
+// 会话标记结束。States 缺省（最小装配）时只降级登记。
 //
 // 票 35：写库之外对每条被结束的行发布一条 agent.session_ended——前端状态
 // 收敛的唯一通道是轮次信号（agent.message 等）触发的静默重拉，离线结束
@@ -244,7 +247,7 @@ func (s *Service) reconcileActiveSessions(tokenID string) {
 // 活动行不发任何事件；发布失败只记日志（publishUserEvent 内部处理），
 // 不影响已完成的写库。
 func (s *Service) onOffline(tokenID string) {
-	s.clearAnnounced(tokenID)
+	s.markOffline(tokenID)
 	if s.states != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

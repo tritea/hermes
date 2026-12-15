@@ -66,6 +66,9 @@ func offlineErr() error {
 }
 
 // whitelistOf 取行绑定代理当前连接的白名单；未上报按离线未就绪处理。
+// 票 36：离线的登记降级为快照（LastAnnounced），门禁仍只认当前连接的
+// 上报（Announced）——“离线即失效”语义不变；所有调用点在进入前都已
+// 先过 registry.Online 的 409 agent_offline 检查。
 func (s *Service) whitelistOf(tokenID string) (AnnouncedWhitelist, error) {
 	got, ok := s.Announced(tokenID)
 	if !ok {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -121,6 +122,70 @@ func TestAgentProxies_ListsOnlineStateFoldersAndRunningCount(t *testing.T) {
 	st, env = k.DoJSON(http.MethodGet, "/api/v1/agent/proxies", otherAccess, nil)
 	require.Equal(t, http.StatusOK, st)
 	assert.JSONEq(t, `[]`, string(env.Data))
+}
+
+// 票 36：代理离线后快照保留最后上报的指纹与签名档位——离线条目 fp 非空、
+// online=false（白名单与档位同源保留）；从未上报过的 Token（如探活代理）
+// 保持空值。网页签名态据此跨断线稳定：重启代理后窗口期的第一条消息带签名
+// 发出，不再被 require_signed=all 拒绝（票 32 E2E 实测的误导性拒绝）。
+func TestAgentProxies_OfflineEntryKeepsLastAnnouncedSnapshot(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, _ := newAgentUser(t, k, "offline-fp@example.com")
+	// 对照行：从未连接上报过的代理 Token（另一个属主，走它自己的面板）。
+	ghostAccess, _, ghostPublicID, _, _ := newAgentUser(t, k, "offline-ghost@example.com")
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, agentFrame{Type: "whitelist.announce", Seq: 1,
+		Folders:       []string{`C:/work/demo`, `C:/work/other`},
+		ClaudeVersion: "2.1.91", ProxyFP: "fp-machine-a", RequireSigned: "all"})
+	waitAnnounced(t, k, tokenID)
+
+	type proxyRow struct {
+		AgentID       string   `json:"agent_id"`
+		Online        bool     `json:"online"`
+		Folders       []string `json:"folders"`
+		ProxyFP       string   `json:"proxy_fp"`
+		RequireSigned string   `json:"require_signed"`
+	}
+	readProxies := func(access string) []proxyRow {
+		t.Helper()
+		st, env := k.DoJSON(http.MethodGet, "/api/v1/agent/proxies", access, nil)
+		require.Equal(t, http.StatusOK, st)
+		var items []proxyRow
+		require.NoError(t, json.Unmarshal(env.Data, &items))
+		return items
+	}
+
+	// 在线：fp/require_signed 照常展示。
+	online := readProxies(access)
+	require.Len(t, online, 1)
+	assert.Equal(t, publicID, online[0].AgentID)
+	assert.True(t, online[0].Online)
+	assert.Equal(t, "fp-machine-a", online[0].ProxyFP)
+	assert.Equal(t, "all", online[0].RequireSigned)
+
+	// 代理下线：online=false，最后上报的快照保留。
+	_ = ws.Close(websocket.StatusNormalClosure, "agent quit")
+	require.Eventually(t, func() bool {
+		return !k.Agents.Online(tokenID)
+	}, 3*time.Second, 20*time.Millisecond, "代理连接应已下线")
+
+	offline := readProxies(access)
+	require.Len(t, offline, 1)
+	assert.False(t, offline[0].Online, "离线条目 online=false（语义不变）")
+	assert.Equal(t, "fp-machine-a", offline[0].ProxyFP, "离线条目保留最后上报的指纹（票 36）")
+	assert.Equal(t, "all", offline[0].RequireSigned, "离线条目保留最后的签名档位（票 36）")
+	assert.Equal(t, []string{`C:/work/demo`, `C:/work/other`}, offline[0].Folders, "离线条目保留最后上报的白名单（票 36）")
+
+	// 从未上报过的 Token：快照空值（fp 空 → 网页按未配对待，不能凭空出现）。
+	ghost := readProxies(ghostAccess)
+	require.Len(t, ghost, 1)
+	assert.Equal(t, ghostPublicID, ghost[0].AgentID)
+	assert.False(t, ghost[0].Online)
+	assert.Empty(t, ghost[0].ProxyFP, "从未上报的 Token 没有指纹")
+	assert.Empty(t, ghost[0].RequireSigned, "从未上报的 Token 没有档位")
+	assert.Empty(t, ghost[0].Folders, "从未上报的 Token 没有白名单")
 }
 
 // 新建远程会话：服务端预分配 UUID 会话键，落行后经代理通道下发 session.start，

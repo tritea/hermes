@@ -55,12 +55,13 @@ type AgentProxy struct {
 	Online          bool
 	Folders         []string
 	RunningSessions int64
-	// 票 24：代理当前连接上报的本机指纹与签名门禁档位（网页据此提示
-	// “需要配对”）；未上报为空串。
+	// 票 24：代理最后上报的本机指纹与签名门禁档位（网页据此提示“需要配对
+	// 才能远程操作”）；票 36：离线保留最后已知值（快照读法）。未上报为空串。
 	ProxyFP       string
 	RequireSigned string
-	// Paused 是代理当前连接上报的本机急停状态（票 27）：网页助手卡片显示
-	// “已暂停”、该助手的对话禁用发送。未上报（离线/旧代理）为 false。
+	// Paused 是代理最后上报的本机急停状态（票 27）：网页助手卡片显示
+	// “已暂停”、该助手的对话禁用发送。票 36：离线保留最后已知值。
+	// 未上报（旧代理）为 false。
 	Paused bool
 }
 
@@ -109,7 +110,8 @@ func (s *Service) agentToken(ctx context.Context, userID, publicID string) (*mod
 }
 
 // ListProxies 返回属主全部有效代理接入的面板数据（票 05b，spec 3.11）：
-// 在线与否取注册表，白名单取当前连接的上报，运行中会话数走一条聚合查询。
+// 在线与否取注册表，白名单/指纹/档位取最后上报（票 36：离线保留最后已知
+// 值——快照读法 LastAnnounced），运行中会话数走一条聚合查询。
 // 无代理时返回空切片（前端按数组契约渲染，不是 null）。
 func (s *Service) ListProxies(ctx context.Context, userID string) ([]AgentProxy, error) {
 	if s.agentTokens == nil || s.sessionAdmin == nil {
@@ -130,15 +132,19 @@ func (s *Service) ListProxies(ctx context.Context, userID string) ([]AgentProxy,
 	out := make([]AgentProxy, 0, len(toks))
 	for _, tok := range toks {
 		// 空切片而不是 nil：未上报白名单的代理在 JSON 里是 []，前端可安全 map。
+		// 快照读法（票 36）：离线代理显示最后上报的白名单/指纹/档位（online
+		// 照旧取注册表）——网页签名态跨断线稳定，重启代理后窗口期第一条消息
+		// 带签名发出；从未上报的 Token 保持空值。门禁语义不受影响：新建/续开/
+		// 发送的校验链先撞 registry.Online（409 agent_offline），白名单门
+		// （whitelistOf）仍只认当前连接的上报（Announced）。
 		folders := []string{}
-		if ann, ok := s.Announced(tok.ID); ok && len(ann.Folders) > 0 {
-			folders = ann.Folders
-		}
 		proxyFP, requireSigned := "", ""
 		paused := false
-		if ann, ok := s.Announced(tok.ID); ok {
-			proxyFP, requireSigned = ann.ProxyFP, ann.RequireSigned
-			paused = ann.Paused
+		if ann, ok := s.LastAnnounced(tok.ID); ok {
+			if len(ann.Folders) > 0 {
+				folders = ann.Folders
+			}
+			proxyFP, requireSigned, paused = ann.ProxyFP, ann.RequireSigned, ann.Paused
 		}
 		out = append(out, AgentProxy{
 			AgentID:         tok.PublicID,

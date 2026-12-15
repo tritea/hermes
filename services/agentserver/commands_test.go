@@ -1,7 +1,7 @@
 // 指令通道的业务处理用例（票 02）：session.start/resume/stop/message.send
 // 的服务器侧校验（属主、source=agent、白名单在启动上报里、代理在线）与
-// 转发；whitelist.announce 的登记与断线清除；session.state 的行状态更新；
-// 出站帧的服务器 seq 盖章。全部用内存假依赖，不碰网络与数据库。
+// 转发；whitelist.announce 的登记与下线快照保留（票 36）；session.state 的
+// 行状态更新；出站帧的服务器 seq 盖章。全部用内存假依赖，不碰网络与数据库。
 package agentserver_test
 
 import (
@@ -304,8 +304,11 @@ func TestStopSession_Forwards(t *testing.T) {
 	assert.Equal(t, "row-1", last.SessionRowID)
 }
 
-// whitelist.announce：登记白名单与版本；连接下线后清除。
-func TestWhitelistAnnounce_RecordedAndClearedOnDisconnect(t *testing.T) {
+// whitelist.announce：登记白名单与版本；连接下线后门禁读法（Announced）
+// 失效（“离线即失效”语义不变），快照读法（LastAnnounced，票 36）保留最后
+// 上报——fp 是机器身份的稳定属性，下线清掉会把网页签名态打回未配对，重启
+// 代理后窗口期的第一条消息裸发、被 require_signed=all 拒绝（票 36 问题链）。
+func TestWhitelistAnnounce_RecordedAndKeptOffline(t *testing.T) {
 	h := newCommandHarness(t)
 	h.connect(t)
 	h.announce(t, `C:/work/demo`, `C:/work/other`)
@@ -319,7 +322,71 @@ func TestWhitelistAnnounce_RecordedAndClearedOnDisconnect(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, ok := h.svc.Announced(agentToken.ID)
 		return !ok
-	}, time.Second, 5*time.Millisecond, "连接下线应清除白名单登记")
+	}, time.Second, 5*time.Millisecond, "连接下线后白名单门禁失效（语义不变）")
+
+	// 票 36：下线不清登记——最后上报跨断线保留，快照/签名态据此继续工作。
+	last, ok := h.svc.LastAnnounced(agentToken.ID)
+	require.True(t, ok, "下线后快照读法应保留最后上报（票 36）")
+	assert.Equal(t, []string{`C:/work/demo`, `C:/work/other`}, last.Folders)
+	assert.Equal(t, "2.1.91", last.ClaudeVersion)
+}
+
+// 票 36：指纹与签名档位跨断线保留；重连上报原地覆盖为新值。门禁读法在
+// 离线期间保持失效，重连上报后恢复。
+func TestWhitelistAnnounce_FingerprintKeptOfflineAndOverwrittenOnReconnect(t *testing.T) {
+	h := newReconnectHarness(t)
+
+	// 第一条连接：认证并上报带指纹/档位的白名单（新连接水位从 1 重新计数）。
+	h.start(t, h.conn1)
+	h.conn1.push(agentserver.Frame{Type: agentserver.FrameAuth, Token: "plain-ok", Proto: 1})
+	h.conn1.awaitFrames(t, 1)
+	require.Eventually(t, func() bool { return h.svc.Online(agentToken.ID) }, time.Second, 5*time.Millisecond)
+	h.conn1.push(agentserver.Frame{Type: agentserver.FrameWhitelistAnnounce, Seq: 1,
+		Folders:       []string{`C:/work/demo`},
+		ClaudeVersion: "2.1.91", ProxyFP: "fp-machine-a", RequireSigned: "all", Paused: true})
+	require.Eventually(t, func() bool {
+		got, ok := h.svc.LastAnnounced(agentToken.ID)
+		return ok && got.ProxyFP == "fp-machine-a"
+	}, time.Second, 5*time.Millisecond, "白名单上报应已登记")
+
+	// 下线：门禁读法失效（语义不变），快照保留最后已知 fp/require_signed/paused。
+	h.conn1.peerClosed()
+	require.Eventually(t, func() bool { return !h.svc.Online(agentToken.ID) }, time.Second, 5*time.Millisecond)
+	_, ok := h.svc.Announced(agentToken.ID)
+	assert.False(t, ok, "离线后门禁读法失效（语义不变）")
+	last, ok := h.svc.LastAnnounced(agentToken.ID)
+	require.True(t, ok, "离线后快照读法保留")
+	assert.Equal(t, "fp-machine-a", last.ProxyFP)
+	assert.Equal(t, "all", last.RequireSigned)
+	assert.True(t, last.Paused)
+
+	// 重连上报新值：原地覆盖（handleAnnounce 语义不变）。
+	h.start(t, h.conn2)
+	h.conn2.push(agentserver.Frame{Type: agentserver.FrameAuth, Token: "plain-ok", Proto: 1})
+	h.conn2.awaitFrames(t, 1)
+	require.Eventually(t, func() bool { return h.svc.Online(agentToken.ID) }, time.Second, 5*time.Millisecond)
+	h.conn2.push(agentserver.Frame{Type: agentserver.FrameWhitelistAnnounce, Seq: 1,
+		Folders:       []string{`C:/work/demo`},
+		ClaudeVersion: "2.1.91", ProxyFP: "fp-machine-b", RequireSigned: "write_and_approve", Paused: false})
+	require.Eventually(t, func() bool {
+		got, ok := h.svc.LastAnnounced(agentToken.ID)
+		return ok && got.ProxyFP == "fp-machine-b"
+	}, time.Second, 5*time.Millisecond, "重连上报应覆盖快照")
+	last, ok = h.svc.LastAnnounced(agentToken.ID)
+	require.True(t, ok)
+	assert.Equal(t, "write_and_approve", last.RequireSigned)
+	assert.False(t, last.Paused)
+	got, ok := h.svc.Announced(agentToken.ID)
+	require.True(t, ok, "重连上报后门禁读法恢复")
+	assert.Equal(t, "fp-machine-b", got.ProxyFP)
+}
+
+// 票 36：从未上报过的 Token 没有快照——LastAnnounced 返回未上报（探活类
+// 代理不得凭空出现指纹）。
+func TestLastAnnounced_NeverReportedTokenIsFalse(t *testing.T) {
+	h := newCommandHarness(t)
+	_, ok := h.svc.LastAnnounced("tok-never-reported")
+	assert.False(t, ok)
 }
 
 // session.state：入站状态帧更新属主会话行——spawning/running 映射 running、
