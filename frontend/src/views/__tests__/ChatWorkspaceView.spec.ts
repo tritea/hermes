@@ -158,6 +158,19 @@ function agentMessageEvent(claudeSessionID: string, seq: number): StreamEvent {
   }
 }
 
+// agentSessionEndedEvent 造一条 agent.session_ended（票 35）：代理断线时
+// 服务端把该接入码名下未结束的行标 ended 后逐行发布，载荷只有行 ID（与
+// session_rejected 同形、无 code——不是拒绝语义，不 toast）。
+function agentSessionEndedEvent(rowID: string, seq: number): StreamEvent {
+  return {
+    seq,
+    type: StreamEventType.AgentSessionEnded,
+    ref_id: rowID,
+    payload: { claude_session_id: rowID },
+    created_at: '2026-01-02T00:15:00Z',
+  }
+}
+
 function rowOf(wrapper: VueWrapper, sessionID: string): ReturnType<VueWrapper['find']> {
   return wrapper.find(`[data-testid="chat-session-item"][data-session-id="${sessionID}"]`)
 }
@@ -523,6 +536,46 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-session-error"]').exists()).toBe(false)
     expect(showToastMock).toHaveBeenCalledWith('boom')
+  })
+})
+
+// —— 服务端主动结束的事件收敛（票 35）：代理断线把行标 ended 后服务端逐
+// 行发布 agent.session_ended，工作台据此静默重拉详情与列表——离线结束后
+// 不再有任何轮次信号，这是打开中页面收敛“已结束”的唯一途径。 ---
+
+describe('服务端主动结束的事件收敛（票 35）', () => {
+  it('本会话 agent.session_ended 到达：详情与列表静默重拉，徽标收敛“已结束”，不 toast', async () => {
+    stubWide(true)
+    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'running' }))
+    const wrapper = mountWorkspace()
+    await flush()
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
+
+    // 代理断线：服务端标 ended 并发布事件，此刻详情已是 ended。
+    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'ended' }))
+    dispatchEvent(agentSessionEndedEvent('sess-a', 6))
+    await flush()
+
+    expect(getClaudeSession).toHaveBeenLastCalledWith('sess-a')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('已结束')
+    expect(listClaudeSessions).toHaveBeenCalledTimes(2)
+    // 不是拒绝语义：只走静默重拉，不弹提示。
+    expect(showToastMock).not.toHaveBeenCalled()
+  })
+
+  it('其它会话的 agent.session_ended 不触发本工作台刷新', async () => {
+    stubWide(true)
+    mountWorkspace()
+    await flush()
+    const detailCalls = getClaudeSession.mock.calls.length
+    const listCalls = listClaudeSessions.mock.calls.length
+
+    dispatchEvent(agentSessionEndedEvent('other-sess', 7))
+    await flush()
+
+    expect(getClaudeSession.mock.calls.length).toBe(detailCalls)
+    expect(listClaudeSessions.mock.calls.length).toBe(listCalls)
+    expect(showToastMock).not.toHaveBeenCalled()
   })
 })
 

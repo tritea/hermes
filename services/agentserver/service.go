@@ -223,28 +223,39 @@ func (s *Service) reconcileActiveSessions(tokenID string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	n, err := s.states.EndActiveSessionsByToken(ctx, tokenID, s.clock.Now())
+	rows, err := s.states.EndActiveSessionsByToken(ctx, tokenID, s.clock.Now())
 	if err != nil {
 		s.log.Warn("failed to reconcile active agent sessions on reconnect",
 			"token_id", tokenID, "err", err)
 		return
 	}
-	if n > 0 {
+	if len(rows) > 0 {
 		s.log.Info("reconciled stale running agent sessions on reconnect",
-			"token_id", tokenID, "rows", n)
+			"token_id", tokenID, "rows", len(rows))
 	}
 }
 
 // onOffline 在一条连接下线时跑：清白名单登记，并把该 Token 名下未结束的
 // 会话标记结束。States 缺省（最小装配）时只清登记。
+//
+// 票 35：写库之外对每条被结束的行发布一条 agent.session_ended——前端状态
+// 收敛的唯一通道是轮次信号（agent.message 等）触发的静默重拉，离线结束
+// 后不再有任何轮次信号，不发事件打开中的页面会永远停在“正在工作”。无
+// 活动行不发任何事件；发布失败只记日志（publishUserEvent 内部处理），
+// 不影响已完成的写库。
 func (s *Service) onOffline(tokenID string) {
 	s.clearAnnounced(tokenID)
 	if s.states != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := s.states.EndActiveSessionsByToken(ctx, tokenID, s.clock.Now()); err != nil {
+		ended, err := s.states.EndActiveSessionsByToken(ctx, tokenID, s.clock.Now())
+		if err != nil {
 			s.log.Warn("failed to end active agent sessions on offline",
 				"token_id", tokenID, "err", err)
+			return
+		}
+		for _, row := range ended {
+			s.publishAgentSessionEnded(ctx, row.UserID, row.ID)
 		}
 	}
 }

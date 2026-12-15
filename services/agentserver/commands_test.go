@@ -74,6 +74,10 @@ type fakeStates struct {
 	mu    sync.Mutex
 	calls []stateCall
 	ended []string // EndActiveSessionsByToken 收到的 tokenID
+	// activeByToken 预置“该 Token 名下未结束的行”（票 35 离线结束用例
+	// 播种）：EndActiveSessionsByToken 返回这些行并清空（与真仓储的幂等
+	// 语义一致——结束后再调返回空）。
+	activeByToken map[string][]model.ClaudeSession
 }
 
 func (f *fakeStates) UpdateAgentSessionState(_ context.Context, userID, rowID, sessionKey, state string, endedAt *time.Time) error {
@@ -83,11 +87,15 @@ func (f *fakeStates) UpdateAgentSessionState(_ context.Context, userID, rowID, s
 	return nil
 }
 
-func (f *fakeStates) EndActiveSessionsByToken(_ context.Context, tokenID string, _ time.Time) (int64, error) {
+func (f *fakeStates) EndActiveSessionsByToken(_ context.Context, tokenID string, _ time.Time) ([]model.ClaudeSession, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ended = append(f.ended, tokenID)
-	return 0, nil
+	rows := f.activeByToken[tokenID]
+	delete(f.activeByToken, tokenID)
+	out := make([]model.ClaudeSession, len(rows))
+	copy(out, rows)
+	return out, nil
 }
 
 func (f *fakeStates) snapshot() []stateCall {

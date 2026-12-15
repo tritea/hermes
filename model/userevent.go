@@ -49,6 +49,13 @@ const (
 	// （票 27）：payload {claude_session_id, code}。对应会话行已被服务器标
 	// ended，网页据此收敛状态徽标并提示原因。
 	UserEventAgentSessionRejected UserEventType = "agent.session_rejected"
+	// UserEventAgentSessionEnded 服务端主动结束（票 35）：代理连接下线时
+	// 服务器把该 Token 名下未结束的 running/waiting 行标 ended（票 02 写库
+	// 语义不变），对每条被结束的行发布本事件。payload 只带
+	// {claude_session_id}（会话行 ID，与 agent.session_rejected 同形但不带
+	// code——不是拒绝语义，前端不 toast）。离线结束后不再有任何轮次信号，
+	// 打开中的网页据此静默重拉详情与列表，收敛“已结束”。
+	UserEventAgentSessionEnded UserEventType = "agent.session_ended"
 )
 
 // ValidUserEventType 报告类型是否在封闭词汇内。边界校验用：
@@ -63,7 +70,8 @@ func ValidUserEventType(t string) bool {
 		UserEventInstructionUpdated,
 		UserEventAgentMessage,
 		UserEventAgentMessageRejected,
-		UserEventAgentSessionRejected:
+		UserEventAgentSessionRejected,
+		UserEventAgentSessionEnded:
 		return true
 	}
 	return false

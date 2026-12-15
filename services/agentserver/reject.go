@@ -110,24 +110,32 @@ func (s *Service) handleSessionRejected(ctx context.Context, tok model.APIToken,
 	s.publishAgentReject(ctx, tok.UserID, model.UserEventAgentSessionRejected, frame.SessionRowID, code)
 }
 
+// publishUserEvent 是用户事件的统一出口（票 35 从 publishAgentReject 抽
+// 出）：先落 user_events（长轮询按游标权威读取），再经进程内总线唤醒等
+// 待中的长轮询。feed 缺省（最小装配）时只发总线信号；refID 为空是调用方
+// 错误，直接跳过。追加失败只记日志：权威状态已由调用方先写库，事件断一
+// 条由下一次轮次信号兜底，不回滚、不报错。
+func (s *Service) publishUserEvent(ctx context.Context, userID string, typ model.UserEventType, refID string, payload map[string]any) {
+	if refID == "" {
+		return
+	}
+	if s.feed != nil {
+		if _, err := s.feed.Append(ctx, userID, typ, refID, payload); err != nil {
+			s.log.Warn("failed to append user event",
+				"user_id", userID, "type", string(typ), "ref_id", refID, "err", err)
+		}
+	}
+	if s.bus != nil {
+		s.bus.Publish(userID, realtime.Event{Type: string(typ), RefID: refID, Payload: payload})
+	}
+}
+
 // publishAgentReject 发布一条代理拒绝事件（票 27）：与 agent.message 同一
 // 模式——先落 user_events（长轮询按游标权威读取），再经进程内总线唤醒
 // 等待中的长轮询。feed 缺省（最小装配）时只发总线信号。
 func (s *Service) publishAgentReject(ctx context.Context, userID string, typ model.UserEventType, rowID, code string) {
-	if rowID == "" {
-		return
-	}
-	payload := map[string]any{
+	s.publishUserEvent(ctx, userID, typ, rowID, map[string]any{
 		"claude_session_id": rowID,
 		"code":              code,
-	}
-	if s.feed != nil {
-		if _, err := s.feed.Append(ctx, userID, typ, rowID, payload); err != nil {
-			s.log.Warn("failed to append agent rejection event",
-				"user_id", userID, "type", string(typ), "row_id", rowID, "err", err)
-		}
-	}
-	if s.bus != nil {
-		s.bus.Publish(userID, realtime.Event{Type: string(typ), RefID: rowID, Payload: payload})
-	}
+	})
 }

@@ -21,8 +21,9 @@ type SessionStateWriter interface {
 	// 的新 ID 落到 targetRow，ADR-0014）、映射后的状态与结束时间点（nil 不动）。
 	UpdateAgentSessionState(ctx context.Context, userID, rowID, sessionKey, state string, endedAt *time.Time) error
 	// EndActiveSessionsByToken 把一个代理 Token 名下未结束的会话标记结束：
-	// 代理连接下线时“web 显示离线”（票 02 验收）。返回受影响行数（诊断）。
-	EndActiveSessionsByToken(ctx context.Context, tokenID string, at time.Time) (int64, error)
+	// 代理连接下线时“web 显示离线”（票 02 验收）。返回被结束的行（票 35：
+	// 离线结束要对每行发布 agent.session_ended，发布方需要行 ID 与属主）。
+	EndActiveSessionsByToken(ctx context.Context, tokenID string, at time.Time) ([]model.ClaudeSession, error)
 }
 
 // handleSessionState 处理 session.state：行查找走属主条件，状态映射后落行。

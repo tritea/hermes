@@ -336,7 +336,23 @@ function touchesCurrentSession(ev: StreamEvent): boolean {
   if (ev.type === StreamEventType.AgentSessionRejected) {
     return rejectionOf(ev.payload)?.sessionID === sessionID.value
   }
+  // 票 35：服务端主动结束（代理断线，行已被标 ended）——离线结束后不
+  // 再有任何轮次信号，这条事件是打开中页面收敛“已结束”的唯一途径。与
+  // session_rejected 同形：ref_id=行 ID，载荷 {claude_session_id}=行 ID，
+  // 两处任一命中当前行即算；不是拒绝语义：命中走既有静默重拉，不 toast
+  // （上面的 toast 循环只认 AgentSessionRejected，本分支天然不进）。
+  if (ev.type === StreamEventType.AgentSessionEnded) {
+    return ev.ref_id === sessionID.value || endedRowIDOf(ev.payload) === sessionID.value
+  }
   return false
+}
+
+// endedRowIDOf 宽松解析一条 agent.session_ended 载荷里的会话行 ID（票 35）：
+// 键缺/型不对返回空串（载荷按普通对象收，防御风格与上方一致）。
+function endedRowIDOf(payload: unknown): string {
+  if (payload === null || typeof payload !== 'object') return ''
+  const v = (payload as Record<string, unknown>).claude_session_id
+  return typeof v === 'string' ? v : ''
 }
 
 // refreshSessionQuiet 静默重拉选中会话的详情：不清空旧快照（面板不闪

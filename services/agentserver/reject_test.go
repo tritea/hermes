@@ -129,19 +129,19 @@ func (m *mapStates) UpdateAgentSessionState(_ context.Context, _ string, rowID, 
 	return nil
 }
 
-func (m *mapStates) EndActiveSessionsByToken(_ context.Context, tokenID string, _ time.Time) (int64, error) {
+func (m *mapStates) EndActiveSessionsByToken(_ context.Context, tokenID string, _ time.Time) ([]model.ClaudeSession, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.endedTokens = append(m.endedTokens, tokenID)
-	var n int64
+	var ended []model.ClaudeSession
 	for id, state := range m.rows {
 		if state == model.ClaudeSessionStateRunning || state == model.ClaudeSessionStateWaiting {
 			m.rows[id] = model.ClaudeSessionStateEnded
 			m.endedAt[id] = true
-			n++
+			ended = append(ended, model.ClaudeSession{ID: id, UserID: agentToken.UserID, State: model.ClaudeSessionStateEnded})
 		}
 	}
-	return n, nil
+	return ended, nil
 }
 
 func (m *mapStates) stateOf(rowID string) string {

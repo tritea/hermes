@@ -61,6 +61,11 @@ export const StreamEventType = {
   // session_rejected 让会话状态收敛“已结束”并提示原因。
   AgentMessageRejected: 'agent.message_rejected',
   AgentSessionRejected: 'agent.session_rejected',
+  // 服务端主动结束（remote-agent 票 35）：代理断线时服务器把该接入码名下
+  // 未结束的行标 ended 后逐行发布本事件，载荷只有 {claude_session_id}
+  // （行 ID，与 session_rejected 同形但无 code——不是拒绝语义，不 toast）。
+  // 打开中的工作台据此静默重拉详情与列表，收敛“已结束”。
+  AgentSessionEnded: 'agent.session_ended',
 } as const
 
 // —— 认证与用户（api.md 第 5 节） ——

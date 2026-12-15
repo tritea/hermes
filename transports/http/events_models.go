@@ -6,7 +6,7 @@ package http
 // StreamEventItem 是 GET /events 回应里的一条事件（api.md 第 9 节）。
 type StreamEventItem struct {
 	Seq       int64          `json:"seq" example:"3"`
-	Type      string         `json:"type" example:"request.created" enums:"request.created,request.updated,notice.created,notice.updated,session.updated,instruction.updated,agent.message,agent.message_rejected,agent.session_rejected"`
+	Type      string         `json:"type" example:"request.created" enums:"request.created,request.updated,notice.created,notice.updated,session.updated,instruction.updated,agent.message,agent.message_rejected,agent.session_rejected,agent.session_ended"`
 	RefID     string         `json:"ref_id" example:"0197c1ad-…"`
 	Payload   map[string]any `json:"payload"`
 	CreatedAt string         `json:"created_at" example:"2026-01-01T00:00:00Z"`

@@ -448,13 +448,40 @@ func (s *Store) ListActiveAgentSessions(ctx context.Context, userID string) ([]m
 // EndActiveSessionsByToken 把一个代理 Token 名下未结束的会话标记结束
 // （票 02：代理连接下线时 web 显示离线）。只动 running/waiting 且未记
 // 结束的行——idle 的行不动（会话还在等下一条消息，代理重启后可 resume），
-// 已 ended 的行不动（幂等）。返回受影响行数（诊断用）。
-func (s *Store) EndActiveSessionsByToken(ctx context.Context, tokenID string, at time.Time) (int64, error) {
-	result := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+// 已 ended 的行不动（幂等）。返回被结束的行（票 35：对每行发布
+// agent.session_ended 需要知道结束了哪些行与行属主，诊断与发布共用一份）。
+//
+// 先查后改（仓库既有写法，不用 RETURNING——SQLite 与 SQL Server 方言都
+// 兼容）：候选集只取 running/waiting 且未记结束的行；更新仍按同一状态
+// 条件收敛（防查改之间状态漂移的行被误标）；再读回终态作返回清单——
+// 查改之间被并发路径（代理上报 exited/error 等）收尾的行也算“已结束”，
+// 页面照样要收敛；仍在跑的行不进清单，不发“已结束”事件。
+func (s *Store) EndActiveSessionsByToken(ctx context.Context, tokenID string, at time.Time) ([]model.ClaudeSession, error) {
+	var candidates []model.ClaudeSession
+	if err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
 		Where("api_token_id = ? AND state IN ? AND ended_at IS NULL", tokenID, []string{model.ClaudeSessionStateRunning, model.ClaudeSessionStateWaiting}).
+		Find(&candidates).Error; err != nil {
+		return nil, fmt.Errorf("failed to list active sessions for end by token: %w", err)
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, len(candidates))
+	for i := range candidates {
+		ids[i] = candidates[i].ID
+	}
+	result := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("id IN ? AND state IN ? AND ended_at IS NULL", ids, []string{model.ClaudeSessionStateRunning, model.ClaudeSessionStateWaiting}).
 		Updates(map[string]any{"state": model.ClaudeSessionStateEnded, "ended_at": at})
 	if err := result.Error; err != nil {
-		return 0, fmt.Errorf("failed to end active sessions by token: %w", err)
+		return nil, fmt.Errorf("failed to end active sessions by token: %w", err)
 	}
-	return result.RowsAffected, nil
+	var ended []model.ClaudeSession
+	if err := dbtx.From(ctx, s.db).
+		Where("id IN ? AND state = ?", ids, model.ClaudeSessionStateEnded).
+		Order("created_at ASC").
+		Find(&ended).Error; err != nil {
+		return nil, fmt.Errorf("failed to read back ended sessions: %w", err)
+	}
+	return ended, nil
 }

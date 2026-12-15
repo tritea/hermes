@@ -212,6 +212,13 @@ func (f *fakeFeed) last() model.UserEvent {
 	return f.events[len(f.events)-1]
 }
 
+// all 取已记录的全部事件快照（多条事件的顺序断言用）。
+func (f *fakeFeed) all() []model.UserEvent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]model.UserEvent(nil), f.events...)
+}
+
 // fakeTx 直接执行：单协程用例不需要真事务。
 type fakeTx struct{}
 

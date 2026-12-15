@@ -362,6 +362,7 @@ WebSocket 端点 `GET /api/v1/agent/ws`（`wss://…/api/v1/agent/ws`）。只�
 | `agent.delta` | `{claude_session_id, stream_id, block_index, text}`（票 07）：远程代理会话的实时流式增量（逐字到达的流式气泡）。**bus-only 事件，不落库**：条目不带 `seq`、不推进游标、不参与断线续传（重连不补发，终稿由 `agent.message` 权威补全）；`claude_session_id` 与 `agent.message` 同口径（会话行 ID），前端按 `(stream_id, block_index)` 累积片段，终稿到达后清空流式气泡 |
 | `agent.message_rejected` | `{claude_session_id, code}`（票 27）：远程助手拒绝了 `message.send`。服务器落 `user_events` 并发总线唤醒；网页把仍等待回执的回显标“未送达：<原因>”（code 白名单见 7.1），不落消息行、不改会话状态 |
 | `agent.session_rejected` | `{claude_session_id, code}`（票 27）：远程助手拒绝了 `session.start` / `session.resume`。服务器已把该会话行标 `ended`；网页收敛状态徽标并提示原因 |
+| `agent.session_ended` | `{claude_session_id}`（票 35）：服务端主动结束——代理连接下线时服务器把该接入码名下未结束的行标 `ended`（写库语义见 7.1 离线），对每条被结束的行发布一条；`claude_session_id` 是会话行 ID，与 `agent.session_rejected` 同形但**不带 `code`**（不是拒绝语义）。打开中的网页据此静默重拉详情与列表，收敛“已结束”；无活动行不发任何事件 |
 
 没有新事件时最多等待 `wait` 秒，然后返回空列表和原游标。每个用户最多同时挂 3 个长轮询，超出的请求立即返回空列表。
 

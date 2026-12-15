@@ -120,3 +120,8 @@ const (
 	EventAgentMessageRejected = "agent.message_rejected"
 	EventAgentSessionRejected = "agent.session_rejected"
 )
+
+// EventAgentSessionEnded 是服务端主动结束的唤醒信号（票 35）：代理下线把
+// 该 Token 名下未结束的行标 ended 后逐行发布——权威载荷已落 user_events，
+// 这里只唤醒长轮询立即重查。事件类型字符串与 model.UserEventType 同值。
+const EventAgentSessionEnded = "agent.session_ended"
