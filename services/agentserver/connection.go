@@ -4,6 +4,7 @@ package agentserver
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -13,6 +14,36 @@ import (
 // outQueueSize 是每条连接出站帧队列的深度：下发通道异步投递，
 // 慢消费者不能拖住发布方（Registry.Send 的 WHY 注释）。
 const outQueueSize = 64
+
+// 读上限按认证状态分档（票 43，spec 决策 50）：认证前 32 KiB 足够承载
+// 首帧 auth（只有 Token 与协议版本）；认证后代理发来的是整包业务帧
+// （messages.append 一轮/整份回填、resumable.report、dir.report），默认
+// 32768 字节一超就按 1009 断开整条连接——生产实测把运行中的会话全部打
+// 成“已结束”。认证后放宽到 4 MiB，配合代理侧的分帧与列表分页。
+const (
+	// AgentReadLimitPreAuth 是首帧认证前的读上限（与库默认一致，显式写
+	// 出来让两档的分界在代码里可见）。
+	AgentReadLimitPreAuth = 32 << 10
+	// AgentReadLimit 是认证后的读上限。
+	AgentReadLimit = 4 << 20
+)
+
+// readLimitSetter 是传输层（真实 WS 连接）可选的读上限能力：接口断言成
+// 功才上调，测试里的假连接不必实现（票 43）。
+type readLimitSetter interface {
+	SetReadLimit(n int64)
+}
+
+// isFrameTooLarge 报告读错误是否因超过读上限（1009）：coder/websocket 把
+// 原因放在 close 错误文本里（"read limited at N bytes" / StatusMessageTooBig），
+// 代理包不依赖该库，按文本识别。
+func isFrameTooLarge(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "read limited") || strings.Contains(msg, "StatusMessageTooBig")
+}
 
 // writeTimeout 是一帧下发的写预算：写卡住说明对端或网络已死，读循环会
 // 随之感知断开。
@@ -27,6 +58,12 @@ func (s *Service) HandleConnection(ctx context.Context, conn AgentConn, releaseU
 	releaseUnauth()
 	if !ok {
 		return
+	}
+	// 票 43：认证通过后上调读上限——业务帧是整包的，认证前的 32 KiB 会
+	// 把正常的一轮消息、列表回报打成 1009 断开整条连接。可选接口：测试
+	// 里的假连接不实现即保持原行为。
+	if limiter, ok := conn.(readLimitSetter); ok {
+		limiter.SetReadLimit(AgentReadLimit)
 	}
 	s.runLoop(ctx, conn, tok)
 }
@@ -55,6 +92,12 @@ func (s *Service) authenticate(ctx context.Context, conn AgentConn) (tok model.A
 	for {
 		frame, err := conn.ReadFrame(ctx)
 		if err != nil {
+			// 票 43：超限在读侧表现为 1009，原因不明说就只剩一行笼统的
+			// “invalid auth frame”——把上限与原因记进日志，下次一眼可诊断。
+			if isFrameTooLarge(err) {
+				s.log.Warn("agent frame exceeded pre-auth read limit, closing connection",
+					"limit", AgentReadLimitPreAuth, "err", err)
+			}
 			// 定时器已触发的超时路径在上面拒绝过了；连接先断或 ctx 取消
 			// （服务器关闭）时无事可做，都不重复拒绝。
 			if !timerFired.Load() {
@@ -156,6 +199,12 @@ func (s *Service) runLoop(ctx context.Context, conn AgentConn, tok model.APIToke
 	for {
 		frame, err := conn.ReadFrame(ctx)
 		if err != nil {
+			// 票 43：超限断开必须说清原因（今日生产里它只表现为笼统的读
+			// 失败，排查一轮才知道是 32768 的读上限）。
+			if isFrameTooLarge(err) {
+				s.log.Warn("agent frame exceeded read limit, closing connection",
+					"token_id", tok.ID, "limit", AgentReadLimit, "err", err)
+			}
 			return // 对端断开或 ctx 取消：走统一的退出清理
 		}
 		if errFrame := s.dispatch(ctx, tok, frame, &watermark); errFrame != nil {

@@ -34,6 +34,7 @@ func registerAgentRoutes(api gin.IRouter, deps Deps) {
 	g.GET("/agent/proxies/:id/devices", h.listProxyDevices)
 	g.GET("/agent/resumable", h.listResumable)
 	g.GET("/agent/dirs", h.listDirs)
+	g.GET("/agent/folders", h.listFolders)
 	g.POST("/agent/sessions/stop-all", h.stopAllSessions) // 安全操作：不限流
 
 	// 票 23 C0：建会话/续开是"发起动作"，挂每用户限流；GET 是读，不占预算。
@@ -87,6 +88,9 @@ func (h *agentHandlers) ws(c *gin.Context) {
 		release()
 		return
 	}
+	// 票 43：认证前维持 32 KiB（首帧只有 Token 与协议版本）；认证通过后
+	// 由 HandleConnection 经 SetReadLimit 上调到 4 MiB。
+	ws.SetReadLimit(agentserver.AgentReadLimitPreAuth)
 	conn := &wsAgentConn{ws: ws}
 	// WHY 用请求的 context 作父：服务器关闭或对端断开时请求 context 取消，
 	// 阻塞中的读循环随之退出，测试与服务停止都不会悬挂连接；handler 自身
@@ -150,3 +154,7 @@ func (c *wsAgentConn) Close(code int, reason string) error {
 
 // CloseNow 立即断开（不等待对端回执）。
 func (c *wsAgentConn) CloseNow() { _ = c.ws.CloseNow() }
+
+// SetReadLimit 调整本连接的读上限（票 43 的可选能力，认证后由
+// agentserver.HandleConnection 上调）。
+func (c *wsAgentConn) SetReadLimit(n int64) { c.ws.SetReadLimit(n) }

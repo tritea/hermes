@@ -85,7 +85,7 @@ func notRecordedErr() error {
 // folderNotAllowedErr 与 commands.go 的离线分支同一 409 语义：目录不在
 // 代理当前连接上报的白名单里，指令无法送达。
 func folderNotAllowedErr() error {
-	return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
+	return services.NewError(409, model.CodeAgentOffline, "这个文件夹不在远程助手允许的范围里")
 }
 
 // resumeConflictErr 是 running 会话的 409：原地续开会让两个 claude 进程

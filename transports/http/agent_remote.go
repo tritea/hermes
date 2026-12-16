@@ -7,9 +7,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/httpx"
 	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
 )
@@ -127,8 +130,17 @@ func (h *agentHandlers) createSession(c *gin.Context) {
 // @Failure     504 {object} httpx.Envelope "agent_offline：代理未响应"
 // @Router      /api/v1/agent/resumable [get]
 func (h *agentHandlers) listResumable(c *gin.Context) {
-	rows, err := h.agents.ResumableSessions(c.Request.Context(), userIDOf(c),
-		c.Query("agent_id"), c.Query("folder"))
+	// 票 43（spec 决策 50）：offset/limit 可选——两个参数都不给时保持旧的
+	// 数组回应（未刷新的旧前端照常工作）；给了任一参数回
+	// {items,total,offset,limit}（offset 默认 0，limit 默认 50、夹在 1..200）。
+	// subtree=0/false 只要恰好等于 folder 的目录（默认子树扫描）。
+	offset, limit, paged, ok := pageQuery(c)
+	if !ok {
+		return
+	}
+	subtree := subtreeQuery(c)
+	rows, total, err := h.agents.ResumableSessions(c.Request.Context(), userIDOf(c),
+		c.Query("agent_id"), c.Query("folder"), offset, limit, subtree)
 	if err != nil {
 		// 客户端断开时没有必要（也写不出去）再回错误：等待表项已由服务层清理。
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -150,7 +162,11 @@ func (h *agentHandlers) listResumable(c *gin.Context) {
 			"folder": row.Folder,
 		})
 	}
-	httpx.OK(c, http.StatusOK, items)
+	if !paged {
+		httpx.OK(c, http.StatusOK, items)
+		return
+	}
+	httpx.OK(c, http.StatusOK, pagedResponse(c, items, total, offset, limit))
 }
 
 // listDirs 处理 GET /agent/dirs?agent_id=&folder=（票 12，spec 增补 III
@@ -171,8 +187,14 @@ func (h *agentHandlers) listResumable(c *gin.Context) {
 // @Failure     504 {object} httpx.Envelope "agent_offline：代理未响应"
 // @Router      /api/v1/agent/dirs [get]
 func (h *agentHandlers) listDirs(c *gin.Context) {
-	rows, err := h.agents.AgentDirs(c.Request.Context(), userIDOf(c),
-		c.Query("agent_id"), c.Query("folder"))
+	// 票 43：与 GET /agent/resumable 同一分页约定（无参数=旧数组，有参数=
+	// {items,total,offset,limit}）。
+	offset, limit, paged, ok := pageQuery(c)
+	if !ok {
+		return
+	}
+	rows, total, err := h.agents.AgentDirs(c.Request.Context(), userIDOf(c),
+		c.Query("agent_id"), c.Query("folder"), offset, limit)
 	if err != nil {
 		// 客户端断开时没有必要（也写不出去）再回错误：等待表项已由服务层清理。
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -187,6 +209,80 @@ func (h *agentHandlers) listDirs(c *gin.Context) {
 			"name": row.Name,
 			"path": row.Path,
 		})
+	}
+	if !paged {
+		httpx.OK(c, http.StatusOK, items)
+		return
+	}
+	httpx.OK(c, http.StatusOK, pagedResponse(c, items, total, offset, limit))
+}
+
+// pageQuery 解析分页参数（票 43）：两个参数都不出现 = 旧形态（offset 0、
+// limit 0=全部）且 paged=false；出现任一参数即分页，offset 默认 0、limit
+// 默认 50 并夹在 1..200。解析失败时已写 400 validation_failed 并返回 ok=false。
+func pageQuery(c *gin.Context) (offset, limit int, paged, ok bool) {
+	q := c.Request.URL.Query()
+	hasOffset, hasLimit := q.Has("offset"), q.Has("limit")
+	if !hasOffset && !hasLimit {
+		return 0, 0, false, true
+	}
+	parse := func(key string, def int) (int, error) {
+		raw := q.Get(key)
+		if raw == "" {
+			return def, nil
+		}
+		return strconv.Atoi(raw)
+	}
+	offset, err := parse("offset", 0)
+	if err != nil || offset < 0 {
+		httpx.ErrorWithDetails(c, http.StatusBadRequest, model.CodeValidationFailed, "请求参数不合法",
+			[]httpx.FieldError{{Field: "offset", Rule: "non_negative_integer"}})
+		return 0, 0, false, false
+	}
+	limit, err = parse("limit", defaultPageLimit)
+	if err != nil || limit < 1 {
+		httpx.ErrorWithDetails(c, http.StatusBadRequest, model.CodeValidationFailed, "请求参数不合法",
+			[]httpx.FieldError{{Field: "limit", Rule: "positive_integer"}})
+		return 0, 0, false, false
+	}
+	if limit > maxPageLimit {
+		limit = maxPageLimit
+	}
+	return offset, limit, true, true
+}
+
+// subtreeQuery 解析 subtree 参数（票 43 增补）：缺省为真（子树扫描）；
+// 0/false 表示只要恰好等于 folder 的目录。
+func subtreeQuery(c *gin.Context) bool {
+	raw := strings.ToLower(c.Query("subtree"))
+	return !(raw == "0" || raw == "false")
+}
+
+// 分页默认值与上限（票 43）：一页 50 条，最多 200。
+const (
+	defaultPageLimit = 50
+	maxPageLimit     = 200
+)
+
+// pagedResponse 组装分页回应 {items,total,offset,limit}。
+func pagedResponse(c *gin.Context, items []gin.H, total, offset, limit int) gin.H {
+	return gin.H{"items": items, "total": total, "offset": offset, "limit": limit}
+}
+
+// listFolders 处理 GET /agent/folders?agent_id=（票 43 增补）：目录索引
+// [{folder,count}]，供会话页侧边栏按目录分组懒加载。
+func (h *agentHandlers) listFolders(c *gin.Context) {
+	infos, err := h.agents.AgentFolders(c.Request.Context(), userIDOf(c), c.Query("agent_id"))
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		writeServiceError(c, h.log, err)
+		return
+	}
+	items := make([]gin.H, 0, len(infos))
+	for _, info := range infos {
+		items = append(items, gin.H{"folder": info.Folder, "count": info.Count})
 	}
 	httpx.OK(c, http.StatusOK, items)
 }

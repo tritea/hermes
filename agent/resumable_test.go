@@ -117,7 +117,7 @@ func TestScanResumables(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "sessions-index.json"), []byte(
 		`{"entries":[{"sessionId":"sid-old","summary":"索引展示名"}]}`), 0o644))
 
-	got := scanResumables(root, folder, testLogger(t))
+	got := scanResumables(root, folder, true, testLogger(t))
 	require.Len(t, got, 2, "只扫描 *.jsonl，忽略 notes.txt")
 	assert.Equal(t, "sid-new", got[0].SessionID, "按 created_at 倒序")
 	assert.Equal(t, "sid-old", got[1].SessionID)
@@ -193,6 +193,25 @@ func TestSubtreeDirs(t *testing.T) {
 	})
 }
 
+// 展示名截断（票 43，spec 决策 50）：sessions-index 的展示名按与摘要一致的
+// 120 字上限截断——首条提示很长时，一帧 resumable.report 曾因此涨到上百 KB。
+func TestScanResumables_TruncatesDisplayNames(t *testing.T) {
+	root := t.TempDir()
+	folder := `C:/work/demo`
+	dir := filepath.Join(root, encodeProjectDir(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	longPrompt := strings.Repeat("很长的首条提示", 100)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sid-long.jsonl"), []byte(
+		`{"type":"user","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":"会话"}}`+"\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sessions-index.json"), []byte(
+		fmt.Sprintf(`{"entries":[{"sessionId":"sid-long","firstPrompt":%q}]}`, longPrompt)), 0o644))
+
+	got := scanResumables(root, folder, true, testLogger(t))
+	require.Len(t, got, 1)
+	assert.LessOrEqual(t, len([]rune(got[0].DisplayName)), 121, "展示名按 120 字上限截断（含省略号）")
+	assert.True(t, strings.HasSuffix(got[0].DisplayName, "…"), "超长展示名带省略号")
+}
+
 // 子树扫描（票 13）：folder 子树内每个子目录的编码目录存在才扫，每条带
 // 归属子目录（folder=该 transcript 的 cwd 所在目录）；时间倒序。
 func TestScanResumables_CoversSubtree(t *testing.T) {
@@ -213,7 +232,7 @@ func TestScanResumables_CoversSubtree(t *testing.T) {
 	writeTranscript(sub, "sid-sub", "2026-12-02T10:00:00Z", "子目录会话")
 	writeTranscript(deep, "sid-deep", "2026-12-03T10:00:00Z", "深层会话")
 
-	got := scanResumables(projectsRoot, folder, testLogger(t))
+	got := scanResumables(projectsRoot, folder, true, testLogger(t))
 	require.Len(t, got, 3, "子树三个层级的本地会话都在列表里")
 	byID := map[string]agentserver.ResumableSession{}
 	for _, item := range got {
@@ -247,7 +266,7 @@ func TestScanResumables_DedupesSessionIDs(t *testing.T) {
 	writeTranscript(folder, "2026-12-01T10:00:00Z")
 	writeTranscript(sub, "2026-12-02T10:00:00Z")
 
-	got := scanResumables(projectsRoot, folder, testLogger(t))
+	got := scanResumables(projectsRoot, folder, true, testLogger(t))
 	require.Len(t, got, 1, "同一会话键只报一条")
 	assert.Equal(t, "sid-dup", got[0].SessionID)
 	assert.Equal(t, sub, got[0].Folder, "保留最新的那条，归属取其所在子目录")
@@ -265,8 +284,8 @@ func TestScanResumables_CapsAtLimit(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("sid-%03d.jsonl", i)), []byte(content), 0o644))
 	}
 
-	got := scanResumables(projectsRoot, folder, testLogger(t))
-	require.Len(t, got, maxResumableSessions, "总量截断到上限 100")
+	got := scanResumables(projectsRoot, folder, true, testLogger(t))
+	require.Len(t, got, maxResumableSessions, "总量截断到上限 500（票 43 放宽）")
 	// 截断保最新的：最旧的 sid-000 不在列表里。
 	assert.Equal(t, fmt.Sprintf("sid-%03d", maxResumableSessions), got[0].SessionID)
 	assert.NotContains(t, sessionIDsOfScanned(got), "sid-000", "最旧的被截掉")

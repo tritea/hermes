@@ -125,13 +125,16 @@ type Service struct {
 	// 可续开查询的等待表（票 05b）：request_id → 一次性投递通道。超时、
 	// HTTP 客户端断开与报告迟到三条路径都要清理，否则 map 泄漏。
 	resumableMu      sync.Mutex
-	pendingResumable map[string]chan []ResumableSession
+	pendingResumable map[string]chan resumablePage
 	resumableTimeout time.Duration
 	// 子目录查询的等待表（票 12）：与可续开查询同一模式（request_id →
 	// 一次性投递通道，超时/断开/投递三条路径都要清理）。等待上限与可续开
 	// 查询共用一个配置值（本地磁盘操作，口径一致）。
 	dirMu       sync.Mutex
-	pendingDirs map[string]chan []DirEntry
+	pendingDirs map[string]chan dirsPage
+	// 目录索引查询的等待表（票 43 增补）：与可续开/子目录查询同一模式。
+	folderMu       sync.Mutex
+	pendingFolders map[string]chan []FolderInfo
 	// announced 是各 Token 上报的白名单登记（票 02，announce.go）：票 36 起
 	// 下线不删除——登记降级为“最后已知快照”（LastAnnounced 读，网页指纹/
 	// 档位展示与签名态用），门禁读法（Announced）只认当前连接的上报。
@@ -193,8 +196,9 @@ func New(cfg Config) *Service {
 		pairTimeout:      pairTimeout,
 		registry:         newRegistry(),
 		pendingDecisions: map[string][]Frame{},
-		pendingResumable: map[string]chan []ResumableSession{},
-		pendingDirs:      map[string]chan []DirEntry{},
+		pendingResumable: map[string]chan resumablePage{},
+		pendingDirs:      map[string]chan dirsPage{},
+		pendingFolders:   map[string]chan []FolderInfo{},
 		announced:        map[string]announcedEntry{},
 		unauth:           map[string]int{},
 		pendingPair:      map[string]chan Frame{},

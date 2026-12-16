@@ -29,6 +29,8 @@ type fakeConn struct {
 	closeNow    bool
 	notify      chan struct{}
 	peerOnce    sync.Once
+	// readLimits 记录 SetReadLimit 的调用（票 43：只在认证后上调一次）。
+	readLimits []int64
 }
 
 func newFakeConn() *fakeConn {
@@ -81,6 +83,14 @@ func (c *fakeConn) CloseNow() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closeNow = true
+}
+
+// SetReadLimit 记录读上限的调整（票 43 的可选能力）：认证通过后应恰好
+// 上调一次到 AgentReadLimit。
+func (c *fakeConn) SetReadLimit(n int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.readLimits = append(c.readLimits, n)
 }
 
 func (c *fakeConn) push(f agentserver.Frame) { c.inbound <- f }
@@ -305,6 +315,21 @@ func TestBeginUnauth_LimitsPerIPAndIdempotentRelease(t *testing.T) {
 	first()
 	first() // 重复 release 不得把计数打穿
 	require.NotNil(t, h.svc.BeginUnauth("1.2.3.4"), "重复 release 不能多退名额")
+}
+
+// 票 43：读上限按认证状态分档——认证前不动（32 KiB），认证通过后恰好上调
+// 一次到 AgentReadLimit（4 MiB）。
+func TestHandleConnection_RaisesReadLimitAfterAuth(t *testing.T) {
+	h := newHarness(t)
+	h.connect(t)
+
+	h.conn.mu.Lock()
+	limits := append([]int64(nil), h.conn.readLimits...)
+	h.conn.mu.Unlock()
+	require.Equal(t, []int64{agentserver.AgentReadLimit}, limits,
+		"认证通过后应把读上限上调到 4 MiB（且只在认证后调一次）")
+	assert.Equal(t, 32<<10, agentserver.AgentReadLimitPreAuth)
+	assert.Equal(t, 4<<20, agentserver.AgentReadLimit)
 }
 
 func TestHandleConnection_AuthOKRegistersOnlineAndDeliversSend(t *testing.T) {

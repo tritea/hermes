@@ -21,17 +21,19 @@ import (
 	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
 )
 
-// 可续开扫描的上限（票 05b、票 13）：一次最多回报 100 条（子树全覆盖后
-// 条目变多，上限同步放宽），按创建时间倒序；摘要截断到约 120 字——只够
-// 人对照，不构成正文外泄。子树枚举本身另有防炸上限（maxResumableDepth/
-// maxResumableDirs），防止把超大目录树整个走进扫描里。
+// 可续开扫描的上限（票 05b、票 13）：一次最多回报 500 条（票 43 分页后
+// 放宽），按创建时间倒序；摘要截断到约 120 字——只够人对照，不构成正文
+// 外泄。子树枚举本身另有防炸上限（maxResumableDepth/maxResumableDirs），
+// 防止把超大目录树整个走进扫描里。
 const (
-	maxResumableSessions  = 100
+	// 票 43（spec 决策 50）：分页后帧大小有界，上限只防炸——会话 100→500、
+	// 子树目录 200→1000。
+	maxResumableSessions  = 500
 	resumableSummaryLimit = 120
 	// maxResumableDepth/maxResumableDirs 是子树枚举的防炸上限（票 13）：
-	// 深度 ≤4、目录总数 ≤200——node_modules 这类又深又广的树到量即停。
+	// 深度 ≤4、目录总数 ≤1000——node_modules 这类又深又广的树到量即停。
 	maxResumableDepth = 4
-	maxResumableDirs  = 200
+	maxResumableDirs  = 1000
 )
 
 // encodeProjectDir 把 cwd 编码成 ~/.claude/projects 下的目录名：字母数字
@@ -211,12 +213,18 @@ func subtreeDirs(folder string, maxDepth, maxDirs int) []string {
 // 条。每条的 Folder 是该 transcript 所在编码目录对应的子目录路径（枚举
 // 时已知，反推不需要解析 transcript 内容）。projectsRoot 可注入（测试用
 // t.TempDir，绝不读写真实 HOME）。
-func scanResumables(projectsRoot, folder string, log *slog.Logger) []agentserver.ResumableSession {
+func scanResumables(projectsRoot, folder string, subtree bool, log *slog.Logger) []agentserver.ResumableSession {
 	if log == nil {
 		log = slog.Default()
 	}
+	// 票 43 增补：subtree=false 只看恰好等于 folder 的目录（不走进子树），
+	// 供侧边栏按目录懒加载时精确取该目录的会话。
+	dirs := []string{folder}
+	if subtree {
+		dirs = subtreeDirs(folder, maxResumableDepth, maxResumableDirs)
+	}
 	var items []scannedTranscript
-	for _, dir := range subtreeDirs(folder, maxResumableDepth, maxResumableDirs) {
+	for _, dir := range dirs {
 		// 编码目录存在才扫：绝大多数子目录根本没有本地 claude 会话，
 		// 一次 Stat 就跳过，不把 os.ReadDir 的错误当噪声。
 		transcripts := filepath.Join(projectsRoot, encodeProjectDir(dir))
@@ -304,9 +312,11 @@ func scanTranscriptDir(folder, dir string, log *slog.Logger) []scannedTranscript
 		}
 		items = append(items, scannedTranscript{
 			item: agentserver.ResumableSession{
-				SessionID:   sessionID,
-				Folder:      folder,
-				DisplayName: displayNames[sessionID],
+				SessionID: sessionID,
+				Folder:    folder,
+				// 票 43：展示名与摘要同一 120 字上限——它来自 sessions-index
+				// 的 summary 或整条 firstPrompt，不截断时一帧几十上百 KB。
+				DisplayName: truncate(displayNames[sessionID], resumableSummaryLimit),
 				Summary:     meta.Summary,
 				CreatedAt:   createdAt,
 			},
@@ -366,19 +376,88 @@ func (m *SessionManager) handleResumableQuery(frame agentserver.Frame) {
 		m.cfg.Log.Warn("resumable query for folder outside whitelist dropped", "folder", frame.Folder)
 		return
 	}
-	go m.scanAndReport(frame.RequestID, frame.Folder)
+	subtree := frame.Subtree == nil || *frame.Subtree
+	go m.scanAndReport(frame.RequestID, frame.Folder, frame.Offset, frame.Limit, subtree)
 }
 
 // scanAndReport 扫描并回报（resumable.report 的 seq 由客户端出站序号机制
-// 统一盖章，与 reportState/sendAppend 同一路径）。
-func (m *SessionManager) scanAndReport(requestID, folder string) {
-	list := scanResumables(m.projectsRoot, folder, m.cfg.Log)
-	m.SendFrame(agentserver.Frame{
-		Type:       agentserver.FrameResumableReport,
-		RequestID:  requestID,
-		Folder:     folder,
-		Resumables: list,
-	})
+// 统一盖章，与 reportState/sendAppend 同一路径）。票 43：扫描返回上限内的
+// 全量（最新在前），报告只是请求的那一页——total 是上限内的总数，旧服务器
+// 不下发 offset/limit（零值）时回整份。
+func (m *SessionManager) scanAndReport(requestID, folder string, offset, limit int, subtree bool) {
+	list := scanResumables(m.projectsRoot, folder, subtree, m.cfg.Log)
+	total := len(list)
+	frameOf := func(items []agentserver.ResumableSession) agentserver.Frame {
+		return agentserver.Frame{
+			Type:       agentserver.FrameResumableReport,
+			RequestID:  requestID,
+			Folder:     folder,
+			Subtree:    &subtree,
+			Offset:     offset,
+			Limit:      limit,
+			Total:      total,
+			Resumables: items,
+		}
+	}
+	page := pageSlice(list, offset, limit)
+	if limit <= 0 {
+		// 票 43 复核（部署顺序防御）：旧服务器不认识分页——它按 32 KiB 的
+		// 默认读上限收帧，未分页的整份报告（上限 500 条）会把连接打成
+		// 1009。无分页时仍按字节预算截尾（total 照报扫描总数，新服务器
+		// 据此知道还有更多）。
+		page = fitReportPrefix(page, frameOf, maxLegacyReportBytes)
+	}
+	m.SendFrame(frameOf(page))
+}
+
+// maxLegacyReportBytes 是未分页回报的序列化字节预算（票 43 复核）：旧服务器
+// 的读上限是库默认 32 KiB，留出帧头与 JSON 余量后取 24 KiB——新代理接旧
+// 服务器时整份报告不超它，连接不会被打成 1009。
+const maxLegacyReportBytes = 24 << 10
+
+// fitReportPrefix 返回 items 的最长前缀，使 frameOf(前缀) 的序列化结果不
+// 超过预算（二分查找：帧大小随条数单调增）。单条都放不下时返回空前缀——
+// 预算优先（分页后的新服务器会继续翻页）。
+func fitReportPrefix[T any](items []T, frameOf func([]T) agentserver.Frame, budget int) []T {
+	if len(items) == 0 {
+		return items
+	}
+	size := func(n int) int {
+		raw, err := json.Marshal(frameOf(items[:n]))
+		if err != nil {
+			return budget + 1
+		}
+		return len(raw)
+	}
+	if size(len(items)) <= budget {
+		return items
+	}
+	lo, hi := 0, len(items)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if size(mid) <= budget {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return items[:lo]
+}
+
+// pageSlice 取一页（票 43）：offset 越界返回空；limit<=0 = 全部（上限内，
+// 兼容旧服务器的“不分页”语义）。
+func pageSlice[T any](list []T, offset, limit int) []T {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(list) {
+		return []T{}
+	}
+	rest := list[offset:]
+	if limit > 0 && limit < len(rest) {
+		return rest[:limit]
+	}
+	return rest
 }
 
 // defaultClaudeProjectsRoot 返回 ~/.claude/projects（生产路径）。

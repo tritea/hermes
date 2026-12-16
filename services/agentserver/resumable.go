@@ -28,34 +28,42 @@ type ResumableResult struct {
 	Folder      string
 }
 
+// resumablePage 是一次可续开报告的内容（票 43）：这一页的条目与扫描总数。
+type resumablePage struct {
+	items []ResumableSession
+	total int
+}
+
 // ResumableSessions 向在线代理查询某白名单目录下的本地 transcripts（票 05b）：
 // 校验归于属主、在线与目录白名单后，经注册表下发 resumable.query，在 HTTP
 // 请求内等待报告（上限 resumableTimeout）。等待表项在超时、客户端断开与
-// 投递三条路径都会清理，不给 map 留泄漏。
-func (s *Service) ResumableSessions(ctx context.Context, userID, agentID, folder string) ([]ResumableResult, error) {
+// 投递三条路径都会清理，不给 map 留泄漏。票 43：offset/limit 分页与
+// subtree=false 的精确目录模式随查询下发；返回这一页与扫描总数（旧代理不
+// 带 total 时总数取本页条数）。
+func (s *Service) ResumableSessions(ctx context.Context, userID, agentID, folder string, offset, limit int, subtree bool) ([]ResumableResult, int, error) {
 	tok, err := s.agentToken(ctx, userID, agentID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if !s.registry.Online(tok.ID) {
-		return nil, offlineErr()
+		return nil, 0, offlineErr()
 	}
 	ann, err := s.whitelistOf(tok.ID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// 子树语义（票 12，决策 17）：目录在任一上报根的子树内即可查——可续开
 	// 扫描按所选目录自己的编码目录进行（每个 cwd 有自己的 transcripts）。
 	if !UnderWhitelist(folder, ann.Folders) {
-		return nil, folderNotAllowedErr()
+		return nil, 0, folderNotAllowedErr()
 	}
 	if s.sessionAdmin == nil {
-		return nil, internalErr()
+		return nil, 0, internalErr()
 	}
 
 	requestID := uuid.NewString()
 	// 缓冲 1：投递方永不被阻塞；等待方超时后迟到投递也不会卡住。
-	wait := make(chan []ResumableSession, 1)
+	wait := make(chan resumablePage, 1)
 	s.resumableMu.Lock()
 	s.pendingResumable[requestID] = wait
 	s.resumableMu.Unlock()
@@ -67,25 +75,28 @@ func (s *Service) ResumableSessions(ctx context.Context, userID, agentID, folder
 		Type:      FrameResumableQuery,
 		RequestID: requestID,
 		Folder:    folder,
+		Offset:    offset,
+		Limit:     limit,
+		Subtree:   &subtree,
 	}) {
-		return nil, offlineErr()
+		return nil, 0, offlineErr()
 	}
 
 	timer := time.NewTimer(s.resumableTimeout)
 	defer timer.Stop()
 	select {
-	case list := <-wait:
-		owned, err := s.sessionAdmin.AgentSessionKeysOwned(ctx, userID, sessionIDsOf(list))
+	case page := <-wait:
+		owned, err := s.sessionAdmin.AgentSessionKeysOwned(ctx, userID, sessionIDsOf(page.items))
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve interactive sessions: %w", err)
+			return nil, 0, fmt.Errorf("failed to resolve interactive sessions: %w", err)
 		}
-		return annotateInteractive(list, owned), nil
+		return annotateInteractive(page.items, owned), page.total, nil
 	case <-timer.C:
 		// 504：网关等待上游（代理）超时的语义，错误码沿用 agent_offline。
-		return nil, services.NewError(504, model.CodeAgentOffline, "代理未响应")
+		return nil, 0, services.NewError(504, model.CodeAgentOffline, "代理未响应")
 	case <-ctx.Done():
 		// 客户端断开：不写回应（handler 直接返回），表项由 defer 清理。
-		return nil, ctx.Err()
+		return nil, 0, ctx.Err()
 	}
 }
 
@@ -101,7 +112,7 @@ func (s *Service) handleResumableReport(tok model.APIToken, frame Frame, waterma
 		return s.invalidFrame(frame)
 	}
 	*watermark = frame.Seq
-	if !s.deliverResumable(frame.RequestID, frame.Resumables) {
+	if !s.deliverResumable(frame.RequestID, frame.Resumables, frame.Total) {
 		s.log.Warn("resumable report for unknown request dropped",
 			"token_id", tok.ID, "request_id", frame.RequestID)
 	}
@@ -109,8 +120,9 @@ func (s *Service) handleResumableReport(tok model.APIToken, frame Frame, waterma
 }
 
 // deliverResumable 把报告投递给等待方并删除表项；未知 request_id 返回 false。
-// 缓冲通道只有 1，等待方已超时也不会阻塞投递（值随通道被回收）。
-func (s *Service) deliverResumable(requestID string, list []ResumableSession) bool {
+// 缓冲通道只有 1，等待方已超时也不会阻塞投递（值随通道被回收）。票 43：
+// 旧代理不带 total（零值）时总数取本页条数。
+func (s *Service) deliverResumable(requestID string, list []ResumableSession, total int) bool {
 	s.resumableMu.Lock()
 	wait, ok := s.pendingResumable[requestID]
 	if ok {
@@ -122,8 +134,11 @@ func (s *Service) deliverResumable(requestID string, list []ResumableSession) bo
 	}
 	// 复制一份：帧解码后的切片归读循环所有，不把可变别名交给等待方。
 	owned := append([]ResumableSession(nil), list...)
+	if total <= 0 {
+		total = len(owned)
+	}
 	select {
-	case wait <- owned:
+	case wait <- resumablePage{items: owned, total: total}:
 	default:
 	}
 	return true

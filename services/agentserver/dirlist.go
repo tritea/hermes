@@ -18,26 +18,32 @@ import (
 // AgentDirs 向在线代理查询某白名单根的直属子目录（票 12）：校验链与可续
 // 开查询完全一致（归属/在线），目录必须是上报根之一——根判定用子树语义
 // 的上界（票 12）：列举的语义就是“根下第一层”，不做子树展开校验。
-func (s *Service) AgentDirs(ctx context.Context, userID, agentID, folder string) ([]DirEntry, error) {
+// dirsPage 是一次子目录报告的内容（票 43）：这一页与全部直属子目录数。
+type dirsPage struct {
+	items []DirEntry
+	total int
+}
+
+func (s *Service) AgentDirs(ctx context.Context, userID, agentID, folder string, offset, limit int) ([]DirEntry, int, error) {
 	tok, err := s.agentToken(ctx, userID, agentID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if !s.registry.Online(tok.ID) {
-		return nil, offlineErr()
+		return nil, 0, offlineErr()
 	}
 	ann, err := s.whitelistOf(tok.ID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if !isAnnouncedRoot(folder, ann.Folders) {
-		return nil, folderNotAllowedErr()
+		return nil, 0, folderNotAllowedErr()
 	}
 
 	requestID := uuid.NewString()
 	// 缓冲 1：投递方永不被阻塞；等待方超时后迟到投递也不会卡住（与可续开
 	// 查询的等待表同一手法）。
-	wait := make(chan []DirEntry, 1)
+	wait := make(chan dirsPage, 1)
 	s.dirMu.Lock()
 	s.pendingDirs[requestID] = wait
 	s.dirMu.Unlock()
@@ -49,8 +55,10 @@ func (s *Service) AgentDirs(ctx context.Context, userID, agentID, folder string)
 		Type:      FrameDirList,
 		RequestID: requestID,
 		Folder:    folder,
+		Offset:    offset,
+		Limit:     limit,
 	}) {
-		return nil, offlineErr()
+		return nil, 0, offlineErr()
 	}
 
 	// 与可续开查询同一等待上限（10 秒，可配置）：列举一个目录是本地磁盘
@@ -58,14 +66,14 @@ func (s *Service) AgentDirs(ctx context.Context, userID, agentID, folder string)
 	timer := time.NewTimer(s.resumableTimeout)
 	defer timer.Stop()
 	select {
-	case dirs := <-wait:
-		return dirs, nil
+	case page := <-wait:
+		return page.items, page.total, nil
 	case <-timer.C:
 		// 504：网关等待上游（代理）超时的语义，错误码沿用 agent_offline。
-		return nil, services.NewError(504, model.CodeAgentOffline, "代理未响应")
+		return nil, 0, services.NewError(504, model.CodeAgentOffline, "代理未响应")
 	case <-ctx.Done():
 		// 客户端断开：不写回应（handler 直接返回），表项由 defer 清理。
-		return nil, ctx.Err()
+		return nil, 0, ctx.Err()
 	}
 }
 
@@ -81,7 +89,7 @@ func (s *Service) handleDirReport(tok model.APIToken, frame Frame, watermark *in
 		return s.invalidFrame(frame)
 	}
 	*watermark = frame.Seq
-	if !s.deliverDirs(frame.RequestID, frame.Dirs) {
+	if !s.deliverDirs(frame.RequestID, frame.Dirs, frame.Total) {
 		s.log.Warn("dir report for unknown request dropped",
 			"token_id", tok.ID, "request_id", frame.RequestID)
 	}
@@ -91,7 +99,8 @@ func (s *Service) handleDirReport(tok model.APIToken, frame Frame, watermark *in
 // deliverDirs 把报告投递给等待方并删除表项；未知 request_id 返回 false。
 // 缓冲通道只有 1，等待方已超时也不会阻塞投递（值随通道被回收）。复制一
 // 份：帧解码后的切片归读循环所有，不把可变别名交给等待方（不可变原则）。
-func (s *Service) deliverDirs(requestID string, dirs []DirEntry) bool {
+// 票 43：旧代理不带 total（零值）时总数取本页条数。
+func (s *Service) deliverDirs(requestID string, dirs []DirEntry, total int) bool {
 	s.dirMu.Lock()
 	wait, ok := s.pendingDirs[requestID]
 	if ok {
@@ -102,8 +111,11 @@ func (s *Service) deliverDirs(requestID string, dirs []DirEntry) bool {
 		return false
 	}
 	owned := append([]DirEntry(nil), dirs...)
+	if total <= 0 {
+		total = len(owned)
+	}
 	select {
-	case wait <- owned:
+	case wait <- dirsPage{items: owned, total: total}:
 	default:
 	}
 	return true

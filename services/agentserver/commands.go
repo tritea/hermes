@@ -62,7 +62,7 @@ func (s *Service) loadAgentSession(ctx context.Context, userID, rowID string) (*
 // offlineErr 是统一的 409 agent_offline：代理离线、非代理会话与白名单未
 // 上报都归入这一分支（api 契约的单一冲突语义，前端按同一个码提示）。
 func offlineErr() error {
-	return services.NewError(409, model.CodeAgentOffline, "代理不在线或未就绪，指令无法送达")
+	return services.NewError(409, model.CodeAgentOffline, "远程助手当前不在线，请稍后再试")
 }
 
 // whitelistOf 取行绑定代理当前连接的白名单；未上报按离线未就绪处理。
@@ -93,7 +93,7 @@ func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage 
 		return err
 	}
 	if !UnderWhitelist(row.CWD, got.Folders) {
-		return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
+		return services.NewError(409, model.CodeAgentOffline, "这个文件夹不在远程助手允许的范围里")
 	}
 	if !s.registry.Send(row.APITokenID, Frame{
 		Type:            FrameSessionStart,
@@ -160,7 +160,7 @@ func (s *Service) sendResumeFrame(ctx context.Context, userID string, target *mo
 		return err
 	}
 	if !UnderWhitelist(sourceCWD, got.Folders) {
-		return services.NewError(409, model.CodeAgentOffline, "目录不在代理白名单内")
+		return services.NewError(409, model.CodeAgentOffline, "这个文件夹不在远程助手允许的范围里")
 	}
 	importHistory := false
 	if s.store != nil {

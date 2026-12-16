@@ -332,8 +332,14 @@ func (c *Client) dial(ctx context.Context) (*websocket.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial %s: %w", u, err)
 	}
+	// 票 43：读服务端帧的上限 1 MiB——库默认 32 KiB，而 session.start 的
+	// 9000 字上限在多字节字符下已经逼近 32 KiB，正常指令会被打成 1009。
+	conn.SetReadLimit(agentReadLimit)
 	return conn, nil
 }
+
+// agentReadLimit 是代理读服务端帧的上限（票 43）。
+const agentReadLimit = 1 << 20
 
 // httpTransport 构造拨号用 HTTP 客户端（票 23）：默认不走系统代理；配置了
 // 证书指纹时启用钉扎——VerifyConnection 用叶子证书 SHA-256 比对配置指纹

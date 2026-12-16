@@ -55,6 +55,13 @@ type agentFrame struct {
 	RequestID  string           `json:"request_id,omitempty"`
 	Folder     string           `json:"folder,omitempty"`
 	Resumables []agentResumable `json:"resumables,omitempty"`
+	// 票 43 的分页字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
+	Offset  int   `json:"offset,omitempty"`
+	Limit   int   `json:"limit,omitempty"`
+	Total   int   `json:"total,omitempty"`
+	Subtree *bool `json:"subtree,omitempty"`
+	// FolderInfos 是 folders.report 的目录索引（票 43 增补）。
+	FolderInfos []agentFolderInfo `json:"folder_infos,omitempty"`
 	// 票 12 的子目录列举字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
 	Dirs []agentDir `json:"dirs,omitempty"`
 	// 票 23 的安全字段（黑盒视角）：指令帧的来源 IP 透传。
@@ -103,6 +110,12 @@ type agentPairedDev struct {
 	Name       string `json:"name"`
 	CreatedAt  string `json:"created_at"`
 	LastUsedAt string `json:"last_used_at,omitempty"`
+}
+
+// agentFolderInfo 是 folders.report 里一条目录索引的黑盒视图（票 43 增补）。
+type agentFolderInfo struct {
+	Folder string `json:"folder"`
+	Count  int    `json:"count"`
 }
 
 // agentDir 是 dir.report 里一条直属子目录的黑盒视图（票 12）。

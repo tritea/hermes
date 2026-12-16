@@ -31,7 +31,7 @@ func (m *SessionManager) handleDirList(frame agentserver.Frame) {
 		m.cfg.Log.Warn("dir list for folder outside local whitelist roots dropped", "folder", frame.Folder)
 		return
 	}
-	go m.listAndReport(frame.RequestID, frame.Folder)
+	go m.listAndReport(frame.RequestID, frame.Folder, frame.Offset, frame.Limit)
 }
 
 // isLocalRoot 报告 folder 是否恰好是本地白名单根之一（精确根匹配，沿用
@@ -47,15 +47,29 @@ func (m *SessionManager) isLocalRoot(folder string) bool {
 }
 
 // listAndReport 列举并回报（dir.report 的 seq 由客户端出站序号机制统一
-// 盖章，与 reportState/sendAppend 同一路径）。
-func (m *SessionManager) listAndReport(requestID, folder string) {
+// 盖章，与 reportState/sendAppend 同一路径）。票 43：报告只是请求的那一页
+// ——total 是全部直属子目录数，旧服务器不下发 offset/limit 时回整份。
+func (m *SessionManager) listAndReport(requestID, folder string, offset, limit int) {
 	dirs := listSubdirs(folder, m.cfg.Log)
-	m.SendFrame(agentserver.Frame{
-		Type:      agentserver.FrameDirReport,
-		RequestID: requestID,
-		Folder:    folder,
-		Dirs:      dirs,
-	})
+	total := len(dirs)
+	frameOf := func(items []agentserver.DirEntry) agentserver.Frame {
+		return agentserver.Frame{
+			Type:      agentserver.FrameDirReport,
+			RequestID: requestID,
+			Folder:    folder,
+			Offset:    offset,
+			Limit:     limit,
+			Total:     total,
+			Dirs:      items,
+		}
+	}
+	page := pageSlice(dirs, offset, limit)
+	if limit <= 0 {
+		// 票 43 复核：旧服务器按 32 KiB 默认读上限收帧——未分页的整份回报
+		// 同样按字节预算截尾（total 照报全部直属子目录数）。
+		page = fitReportPrefix(page, frameOf, maxLegacyReportBytes)
+	}
+	m.SendFrame(frameOf(page))
 }
 
 // listSubdirs 列举 folder 的直属子目录（一层）：隐藏目录（. 开头）与

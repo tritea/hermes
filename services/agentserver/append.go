@@ -40,6 +40,9 @@ func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame,
 		// 子目录列举的回报（票 12）：只投递给等待中的 HTTP 请求；对不上
 		// request_id 的迟到报告只记日志（水位照常推进）。
 		return s.handleDirReport(tok, frame, watermark)
+	case FrameFoldersReport:
+		// 目录索引的回报（票 43 增补）：与其余报告同一投递/清理模式。
+		return s.handleFoldersReport(tok, frame, watermark)
 	case FramePairResult:
 		// 配对回执（票 24）：投递给等待中的配对端点；迟到/未知丢弃（水
 		// 位照常推进）。

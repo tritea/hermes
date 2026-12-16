@@ -58,6 +58,11 @@ const (
 	// request_id 关联与超时模式。
 	FrameDirList   = "dir.list"
 	FrameDirReport = "dir.report"
+	// 目录索引（票 43 增补）：服务器发起查询，代理只读列举本地白名单各根
+	// 子树里有本地 transcript 的目录及其直接会话数（不读文件内容），供
+	// 侧边栏树按目录分组懒加载。与 resumable/dir 同一 request_id 模式。
+	FrameFoldersQuery  = "folders.query"
+	FrameFoldersReport = "folders.report"
 )
 
 // 权限决策的封闭词汇（票 03，只增不改）：allow 放行并回填 updatedInput；
@@ -174,6 +179,20 @@ type Frame struct {
 	RequestID  string             `json:"request_id,omitempty"`
 	Folder     string             `json:"folder,omitempty"`
 	Resumables []ResumableSession `json:"resumables,omitempty"`
+	// 以下为票 43 的分页字段（只增不改）。resumable.query / dir.list 携带
+	// 可选 offset/limit（limit<=0 = 要全部，上限内）；对应 report 回显
+	// offset/limit 并带 total（扫描到的总数，受代理侧上限约束）。旧代理不
+	// 认分页时照旧回报整份，服务器按 total=实际条数 透传。
+	Offset int `json:"offset,omitempty"`
+	Limit  int `json:"limit,omitempty"`
+	Total  int `json:"total,omitempty"`
+	// Subtree 是 resumable.query 的可选子树开关（票 43 增补）：缺省/true =
+	// 今天的子树扫描；false = 只看恰好等于 folder 的目录（不走进子树）。
+	// resumable.report 原样回显。
+	Subtree *bool `json:"subtree,omitempty"`
+	// FolderInfos 是 folders.report 的目录索引（票 43 增补）：每个有本地
+	// transcript 的目录及其直属 *.jsonl 数；按 folder 排序。
+	FolderInfos []FolderInfo `json:"folder_infos,omitempty"`
 	// 以下为票 12 的子目录列举字段。Dirs 是 dir.report 里的直属子目录
 	// （name 是目录名，path 是完整路径——前端直接用作会话 cwd）。
 	Dirs []DirEntry `json:"dirs,omitempty"`
@@ -220,6 +239,14 @@ type ResumableSession struct {
 	Summary     string `json:"summary,omitempty"`
 	// CreatedAt 是 RFC3339 文本；取不到时允许空串（前端 optional）。
 	CreatedAt string `json:"created_at,omitempty"`
+}
+
+// FolderInfo 是 folders.report 里的一条目录索引（票 43 增补）：Folder 是
+// 目录完整路径，Count 是该目录直属的本地 transcript（*.jsonl）数——只数
+// 文件名，不读内容。没有 transcript 的目录不上报。
+type FolderInfo struct {
+	Folder string `json:"folder"`
+	Count  int    `json:"count"`
 }
 
 // DirEntry 是 dir.report 里的一条直属子目录（票 12）：Name 是目录名（展示

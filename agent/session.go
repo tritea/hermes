@@ -319,6 +319,9 @@ func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 	case agentserver.FrameDirList:
 		// 票 12：列举白名单根下的直属子目录并回报；列举在独立 goroutine 里跑。
 		m.handleDirList(frame)
+	case agentserver.FrameFoldersQuery:
+		// 票 43 增补：目录索引（侧边栏按目录分组的懒加载）；独立 goroutine。
+		m.handleFoldersQuery(frame)
 	default:
 		m.sessionError(frame, "unknown_frame")
 	}
@@ -1190,14 +1193,61 @@ func (m *SessionManager) toIncomingLocked(msgs []uploadMessage) []agentserver.In
 	return out
 }
 
+// maxAppendFrameBytes 是单帧 messages.append 的序列化字节预算（票 43，spec
+// 决策 50）：一轮长回答、整份历史回填都可能远超服务端认证前的读上限——代理
+// 不再发无界帧。单条消息自身超预算时独占一帧（无法再拆）。
+const maxAppendFrameBytes = 256 << 10
+
+// appendFrameOverhead 是帧级字段（type/seq/claude_session_id 与 JSON 骨架）
+// 的余量：逐条按 json.Marshal 计量消息体，再加上它作为一帧的估算体积。
+const appendFrameOverhead = 1 << 10
+
+// chunkAppendBatch 按字节预算把一批上传消息折成若干帧的消息段（票 43）：
+// 顺序不变；单条超预算的消息独占一帧。批量很小（含空批量）时只出一段
+// （空批量不出段——调用方不必先判空）。
+func chunkAppendBatch(batch []agentserver.IncomingMessage) [][]agentserver.IncomingMessage {
+	if len(batch) == 0 {
+		return nil
+	}
+	var out [][]agentserver.IncomingMessage
+	var cur []agentserver.IncomingMessage
+	size := appendFrameOverhead
+	for _, msg := range batch {
+		n := len(msg.Text) + 256 // 单条消息的字段（role/content_type/seq/...）余量
+		if raw, err := json.Marshal(msg); err == nil {
+			n = len(raw)
+		}
+		if len(cur) > 0 && size+n > maxAppendFrameBytes {
+			out = append(out, cur)
+			cur = nil
+			size = appendFrameOverhead
+		}
+		cur = append(cur, msg)
+		size += n
+		if size > maxAppendFrameBytes {
+			// 单条自身就超预算：独占一帧，下一条另起。
+			out = append(out, cur)
+			cur = nil
+			size = appendFrameOverhead
+		}
+	}
+	if len(cur) > 0 {
+		out = append(out, cur)
+	}
+	return out
+}
+
 // sendAppend 上传一批消息（messages.append 的 claude_session_id 是行 ID，
-// 票 01 契约）。
+// 票 01 契约）。票 43：按字节预算分帧——历史回填、每轮合帧与监视上传都走
+// 这一个出口，分帧只在出口做一次，各调用方无需各改各的。
 func (m *SessionManager) sendAppend(rowID string, batch []agentserver.IncomingMessage) {
-	m.SendFrame(agentserver.Frame{
-		Type:            agentserver.FrameMessagesAppend,
-		ClaudeSessionID: rowID,
-		Messages:        batch,
-	})
+	for _, chunk := range chunkAppendBatch(batch) {
+		m.SendFrame(agentserver.Frame{
+			Type:            agentserver.FrameMessagesAppend,
+			ClaudeSessionID: rowID,
+			Messages:        chunk,
+		})
+	}
 }
 
 // appendSystemNote 立即上传一条 role=system 的对话说明（票 27）：本机策略
