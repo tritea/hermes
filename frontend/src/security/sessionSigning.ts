@@ -2,7 +2,8 @@
 // 要求签名、浏览器是否已配对”，页面据此禁用/放行并在发送时静默附 auth。
 // 判定纯读本地状态 + 面板快照，不发额外请求。
 import type { AgentProxy } from '@/api/schema'
-import { getPairedProxy, isSecureCryptoAvailable } from '@/security/pairing'
+import { getLatestPairedProxy, getPairedProxy, isSecureCryptoAvailable } from '@/security/pairing'
+import type { PairingRecord } from '@/security/pairing'
 import { signCommand } from '@/security/signing'
 import type { CommandAuth } from '@/security/signing'
 
@@ -30,9 +31,29 @@ export const UNSIGNED_STATE: ProxySigningState = {
 // proxySigningStateOf 解析一台助手的签名要求与本地配对状态。
 export async function proxySigningStateOf(proxy: AgentProxy | undefined): Promise<ProxySigningState> {
   if (proxy === undefined) return UNSIGNED_STATE
-  const proxyFP = proxy.proxy_fp ?? ''
   const requireSigned = proxy.require_signed ?? ''
-  if (proxyFP === '') return UNSIGNED_STATE
+  // 快照指纹是唯一权威：非空时不回查、不合并不覆盖（服务端有信息就听服务端
+  // 的）。为空的空档（票 37，spec 决策 45）：服务端重启后内存快照表清空、
+  // 代理按退避重连，几秒内轮询拿到 proxy_fp=''——按 agent_id 回查本机最新
+  // 配对记录兜底；记录是配对成功那一刻落下的（指纹对过配对串、代理证明验
+  // 过），过期记录只会被代理侧验签拒绝，没有绕过面。取不到才回未判定态。
+  let proxyFP = proxy.proxy_fp ?? ''
+  if (proxyFP === '') {
+    let fallback: PairingRecord | undefined
+    try {
+      fallback = proxy.agent_id === '' ? undefined : await getLatestPairedProxy(proxy.agent_id)
+    } catch {
+      // 本地读失败（IndexedDB 打不开等）按“查无记录”处理（票 37 评审）：
+      // 这条空档路径的既有语义就是“没有本地凭据 → 未判定态”——不伪造
+      // 配对（paired=false，commandAuth 不附签名），代理侧验签仍是权威
+      // 门，最坏结果是那条消息被代理拒绝、下一次轮询自愈；不值得为一次
+      // 瞬时读故障把整个发送区锁死。非空指纹路径（getPairedProxy）维持
+      // 原样，不在这次改动里兜。
+      return UNSIGNED_STATE
+    }
+    if (fallback === undefined) return UNSIGNED_STATE
+    proxyFP = fallback.proxy_fp
+  }
   const paired = (await getPairedProxy(proxyFP)) !== undefined
   const blocked = requireSigned === 'all' && !paired
   return {

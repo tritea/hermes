@@ -259,6 +259,19 @@ export function getPairedProxy(proxyFP: string): Promise<PairingRecord | undefin
   return loadRecord(proxyFP.toLowerCase())
 }
 
+// getLatestPairedProxy 取某助手（agent_id）下 paired_at 最新的一条本机配对
+// 记录（票 37，spec 决策 45）：服务端重启后内存快照表清空、代理按退避重连，
+// 这段空档里页面轮询拿到 proxy_fp=''——签名态按本地记录兜底。记录是配对
+// 成功那一刻落下的（指纹对过配对串、代理证明验过），过期记录只会被代理侧
+// 验签拒绝，没有绕过面。ISO 时间戳字典序即时序；该助手从未配对返回
+// undefined。走 listRecords 收口，IndexedDB 与内存回退同一条路径。
+export async function getLatestPairedProxy(agentID: string): Promise<PairingRecord | undefined> {
+  const records = await listRecords()
+  const matched = records.filter((record) => record.agent_id === agentID)
+  if (matched.length === 0) return undefined
+  return matched.reduce((newest, record) => (record.paired_at > newest.paired_at ? record : newest))
+}
+
 // getPairingKeyPair 读配对设备的本机密钥对（签名用）。
 export function getPairingKeyPair(proxyFP: string): Promise<PairingKeyPair | undefined> {
   return loadKeyPair(proxyFP.toLowerCase())
