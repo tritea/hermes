@@ -2,6 +2,7 @@
 // 连续失败的锁定倒计时与设置页的解锁状态。请求层经 stepUpGate 调
 // begin()，用户完成验证后原请求由 client.ts 自动重试一次。
 import { defineStore } from 'pinia'
+import { emitStepUpUnlocked } from '@/api/authEvents'
 import { ApiError } from '@/api/client'
 import {
   getStepUpStatus,
@@ -141,6 +142,9 @@ export const useStepUpStore = defineStore('stepUp', {
         const status = await verifyStepUpCode(code)
         this.applyStatus(status)
         this.finish(true)
+        // 票 46：默认全拦后 403 会停掉长轮询，验证成功要发信号让
+        // realtime/wiring 重新拉起循环（与续期成功的 auth.recovered 同法）。
+        emitStepUpUnlocked()
       } catch (err) {
         this.captureError(err)
       } finally {

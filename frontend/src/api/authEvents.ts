@@ -5,6 +5,9 @@ type AuthListener = () => void
 
 const lostListeners: AuthListener[] = []
 const recoveredListeners: AuthListener[] = []
+// 票 46：邮箱验证通过。默认全拦后长轮询也会因 403 step_up_required 停下，
+// 验证成功要像续期成功一样把循环拉起来——同一手法，独立的信号。
+const stepUpUnlockedListeners: AuthListener[] = []
 
 export function onAuthLost(listener: AuthListener): () => void {
   lostListeners.push(listener)
@@ -22,6 +25,15 @@ export function onAuthRecovered(listener: AuthListener): () => void {
 
 export function emitAuthRecovered(): void {
   for (const listener of [...recoveredListeners]) listener()
+}
+
+export function onStepUpUnlocked(listener: AuthListener): () => void {
+  stepUpUnlockedListeners.push(listener)
+  return () => removeListener(stepUpUnlockedListeners, listener)
+}
+
+export function emitStepUpUnlocked(): void {
+  for (const listener of [...stepUpUnlockedListeners]) listener()
 }
 
 function removeListener(list: AuthListener[], listener: AuthListener): void {

@@ -19,7 +19,7 @@ vi.mock('@/api/storage', () => ({ getAccessToken: vi.fn() }))
 
 import { startLongPoll } from '@/realtime/longPoll'
 import { getAccessToken } from '@/api/storage'
-import { emitAuthRecovered } from '@/api/authEvents'
+import { emitAuthRecovered, emitStepUpUnlocked } from '@/api/authEvents'
 import { isRealtimeRunning, startRealtime, stopRealtime } from '@/realtime/wiring'
 
 const startLongPollMock = vi.mocked(startLongPoll)
@@ -85,6 +85,41 @@ describe('realtime wiring 循环生命周期', () => {
     expect(isRealtimeRunning()).toBe(false)
 
     emitAuthRecovered()
+    expect(startLongPollMock).toHaveBeenCalledTimes(1)
+    expect(isRealtimeRunning()).toBe(false)
+  })
+
+  // 票 46：邮箱验证改成默认全拦后，长轮询也会因 403 step_up_required 停
+  // 止；验证通过必须把循环拉起来，否则 realtime 直到刷新前一直静默。
+  it('循环因 403 停止后，验证通过（step_up.unlocked）重启新循环', async () => {
+    const first = fakeHandle()
+    startLongPollMock.mockReturnValueOnce(first)
+    startRealtime()
+
+    first.exit()
+    await flushMicrotasks()
+    expect(isRealtimeRunning()).toBe(false)
+
+    emitStepUpUnlocked()
+    expect(isRealtimeRunning()).toBe(true)
+    expect(startLongPollMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('循环健在时 step_up.unlocked 不重复启动', () => {
+    startRealtime()
+    emitStepUpUnlocked()
+    expect(startLongPollMock).toHaveBeenCalledTimes(1)
+    expect(isRealtimeRunning()).toBe(true)
+  })
+
+  it('stopRealtime（登出）后 step_up.unlocked 不重启', () => {
+    const handle = fakeHandle()
+    startLongPollMock.mockReturnValueOnce(handle)
+    startRealtime()
+    stopRealtime()
+    expect(isRealtimeRunning()).toBe(false)
+
+    emitStepUpUnlocked()
     expect(startLongPollMock).toHaveBeenCalledTimes(1)
     expect(isRealtimeRunning()).toBe(false)
   })

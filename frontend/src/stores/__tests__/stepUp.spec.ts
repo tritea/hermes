@@ -12,6 +12,7 @@ vi.mock('@/api/endpoints', () => ({
 
 import * as endpoints from '@/api/endpoints'
 import { ApiError } from '@/api/client'
+import { onStepUpUnlocked } from '@/api/authEvents'
 import { useStepUpStore } from '@/stores/stepUp'
 
 const unlockedStatus = {
@@ -54,6 +55,38 @@ describe('stepUp store', () => {
     expect(store.unlocked).toBe(true)
     expect(store.expiresAt).toBe(unlockedStatus.expires_at)
     expect(endpoints.verifyStepUpCode).toHaveBeenCalledWith('123456')
+  })
+
+  // 票 46：默认全拦后长轮询也会因 403 停下，验证成功要发出接线信号让
+  // realtime/wiring 重新拉起循环。
+  it('验证成功发出 step_up.unlocked 信号', async () => {
+    const store = useStepUpStore()
+    vi.mocked(endpoints.verifyStepUpCode).mockResolvedValue(unlockedStatus)
+    const signal = vi.fn()
+    const off = onStepUpUnlocked(signal)
+    try {
+      store.begin(new ApiError(403, 'step_up_required', '请先完成邮箱安全验证'))
+      await store.verify('123456')
+      expect(signal).toHaveBeenCalledTimes(1)
+    } finally {
+      off()
+    }
+  })
+
+  it('验证失败不发信号（循环不该在没解锁时被拉起）', async () => {
+    const store = useStepUpStore()
+    vi.mocked(endpoints.verifyStepUpCode).mockRejectedValue(
+      new ApiError(400, 'validation_failed', '验证码不正确'),
+    )
+    const signal = vi.fn()
+    const off = onStepUpUnlocked(signal)
+    try {
+      store.begin(new ApiError(403, 'step_up_required', '请先完成邮箱安全验证'))
+      await store.verify('000000')
+      expect(signal).not.toHaveBeenCalled()
+    } finally {
+      off()
+    }
   })
 
   it('取消验证：等待者收到 false，弹窗关闭', async () => {
