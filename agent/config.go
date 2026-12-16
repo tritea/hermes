@@ -56,6 +56,12 @@ func loadConfig(path string, overrides Config) (Config, error) {
 	if cfg.Security.TranscriptWatchInterval == 0 {
 		cfg.Security.TranscriptWatchInterval = DefaultTranscriptWatchInterval
 	}
+	// 票 40：外部行判定的观察期未配置时落默认 15s。与监视间隔同一模式：默
+	// 认在 loadConfig 落而不是 Resolved——零值 = 不设观察期（未知行当场判外
+	// 部），测试直连构造 SessionConfig 时才有逃生门。
+	if cfg.Security.TranscriptWatchProbation == 0 {
+		cfg.Security.TranscriptWatchProbation = DefaultTranscriptWatchProbation
+	}
 	// 封闭词汇校验（票 23）：mode/red/when_local_active 出词汇即拒绝启动。
 	if err := validateSecurity(cfg.Security); err != nil {
 		return cfg, err

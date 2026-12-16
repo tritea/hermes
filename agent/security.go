@@ -53,6 +53,12 @@ const (
 	// loadConfig 落默认（Resolved 不碰它：零值必须保持“关闭”语义，测试直
 	// 连构造 SessionConfig 时才有逃生门）。
 	DefaultTranscriptWatchInterval = 5 * time.Second
+
+	// DefaultTranscriptWatchProbation 是外部行判定的观察期默认（票 40，spec
+	// 决策 48）：15s——续开后 CLI 自己写的合成行（stdout 事件滞后于
+	// transcript 写入）在观察期内注册即静默；真实外部写入最迟 15s+一个轮
+	// 询间隔浮出。零值 = 不设观察期（未知行当场判外部，测试直连逃生门）。
+	DefaultTranscriptWatchProbation = 15 * time.Second
 )
 
 // DefaultAlwaysAsk 是默认强制询问清单（票 28，替代票 23 的整类四件套）：
@@ -121,6 +127,11 @@ type SecurityConfig struct {
 	// TranscriptWatchInterval 是 transcript 外部写入监视的轮询间隔（票 33）：
 	// YAML 未写时 loadConfig 默认 5s；0/负数关闭（测试逃生门与显式关停）。
 	TranscriptWatchInterval time.Duration `yaml:"transcript_watch_interval"`
+	// TranscriptWatchProbation 是 transcript 外部写入监视的观察期（票 40，
+	// spec 决策 48）：未知行挂起观察这么久仍未注册才判外部——续开后 CLI 自
+	// 己写的合成行（stdout 事件滞后于 transcript 写入）不再被误判。YAML 未
+	// 写时 loadConfig 默认 15s；零值 = 不设观察期（测试直连逃生门）。
+	TranscriptWatchProbation time.Duration `yaml:"transcript_watch_probation"`
 	// RequireSigned 是签名门禁档位（票 24，security-design §4.1）：空值由
 	// Resolved 落默认 all（安全默认——未配对设备的指令与批准一律拒绝）。
 	RequireSigned string `yaml:"require_signed"`

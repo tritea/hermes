@@ -353,6 +353,14 @@ func TestSessionStop_InterruptsAndExits(t *testing.T) {
 		return false
 	}, 10*time.Second, 10*time.Millisecond, "stop 后应上报 exited")
 	assert.Equal(t, 0, m.Count(), "退出后释放本地句柄")
+
+	// 票 39（evidence 规则）：假 claude 未被打断形态收尾（无打断痕迹），
+	// success 的轮次结束行不得被停止请求改写成“已停止”——只请求未生效的
+	// result 原样保留。
+	turnEnds := turnEndLines(up.snapshot(), "row-1")
+	require.Len(t, turnEnds, 1, "应恰好一条轮次结束行，实际：%v", turnEnds)
+	assert.Contains(t, turnEnds[0], "success", "未生效的停止不得改写 success 轮次结束行")
+	assert.NotContains(t, turnEnds[0], "已停止")
 }
 
 // 进程崩溃（启动即死）：上报 exited，会话释放。

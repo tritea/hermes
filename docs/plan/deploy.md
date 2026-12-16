@@ -52,6 +52,7 @@ security:
   max_messages_per_hour: 60 # 远程指令滑动窗口限额；负数关闭
   when_local_active: deny # 本机 Claude 仍有活动时拒绝接管（deny=守卫开，allow=关）
   transcript_watch_interval: 5s # 票 33：接管后监视本机旧窗口写入的轮询间隔；0/负数关闭
+  transcript_watch_probation: 15s # 票 40：外部行判定的观察期；0/负数=不设观察期（未知行当场判外部）
   require_signed: all     # 票 24 签名门禁：all（默认，全拦截）| write_and_approve | red_only | off
   audit_log: ""           # 本机审计 JSONL 路径；空=默认 ~/.hermes-agent/audit.jsonl
   pause_file: ""          # 急停哨兵路径；空=默认 ~/.hermes-agent/paused
@@ -104,7 +105,7 @@ security:
 
 **使用规范（方案一）：接管之后，这台电脑上对本对话的一切输入请走网页**——不要再用旧的本机交互窗口继续同一对话。接管的续开是原地的（同一会话键、同一 transcript），旧窗口和远程助手写的是同一份会话记录；两边同时写就是分叉。
 
-代理对托管中的会话轮询该 transcript（`security.transcript_watch_interval`，默认 5s、0/负数关闭）：发现**不属于远程子进程的外部追加**（旧窗口又在写）时，把新行按历史回填的同一套折算规则上传网页——消息带 `origin=local_window` 标注（网页渲染“本机窗口”徽标），并插一条醒目的分叉提示（每会话一次），本地审计记 `watch.foreign_write`。所以即使有人误用了旧窗口，**分叉可见、数据不丢**：写过的内容会出现在网页对话里。
+代理对托管中的会话轮询该 transcript（`security.transcript_watch_interval`，默认 5s、0/负数关闭；外部行判定带观察期 `security.transcript_watch_probation`，默认 15s、0/负数=不设——续开后 CLI 自己写的合成行在观察期内注册即静默，票 40）：发现**不属于远程子进程的外部追加**（旧窗口又在写）时，把新行按历史回填的同一套折算规则上传网页——消息带 `origin=local_window` 标注（网页渲染“本机窗口”徽标），并插一条醒目的分叉提示（每会话一次），本地审计记 `watch.foreign_write`。所以即使有人误用了旧窗口，**分叉可见、数据不丢**：写过的内容会出现在网页对话里。
 
 方向性限制（设计如此，文档如实写明）：
 

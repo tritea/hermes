@@ -51,6 +51,19 @@ type SessionConfig struct {
 	// WatchExitGrace 是 transcript 监视的进程退出宽限（票 33 的测试缝）：
 	// 生产留空用默认 2 分钟；测试收窄。
 	WatchExitGrace time.Duration
+	// WatchForeignProbation 是 transcript 监视的外部判定观察期（票 40 的测
+	// 试缝）：生产留空用 security.transcript_watch_probation（loadConfig 落
+	// 默认 15s）；测试收窄到毫秒级。两处都为零 = 不设观察期（未知行当场判
+	// 外部，票 33/38 的既有行为）。
+	WatchForeignProbation time.Duration
+	// ExitDrain 是进程退出后尾部事件排空的等待上限（票 49 的测试缝）：零值
+	// 用 DefaultExitDrain（2s）；负数 = 不等待（只取已缓冲事件）。上限防的
+	// 是 claude 派生的后台进程占着 stdout 管道写端导致 EOF 迟迟不来。
+	ExitDrain time.Duration
+	// SentPromptTTL 是已发提示条目的保留时长（票 38 的测试缝）：生产留空
+	// 用默认 30 分钟；测试收窄到毫秒级。零值语义由 pruneSentPromptsLocked
+	// 统一落默认，配置面（security.*）不暴露。
+	SentPromptTTL time.Duration
 	// Security 是本机安全策略（票 23）：零值由 NewSessionManager 统一落
 	// 默认（standard 档、默认 env 白名单、限额 60/h）。
 	Security SecurityConfig
@@ -88,6 +101,11 @@ const flushThreshold = 20
 // 上传帧量太大，整轮等 result 又失去“逐字到达”。事件边界（assistant/
 // user/result 等非增量事件）同样触发冲刷。
 const DefaultDeltaFlush = 200 * time.Millisecond
+
+// DefaultExitDrain 是进程退出后尾部事件排空的等待上限（票 49）：默认 2s，
+// 防 claude 派生的后台进程占着 stdout 管道写端导致 EOF 迟迟不来。
+// SessionConfig.ExitDrain 测试缝可收窄；负数 = 不等待（只取已缓冲事件）。
+const DefaultExitDrain = 2 * time.Second
 
 // TakeoverActiveWindow 是接管的 transcript 活跃窗口（票 22，spec 决策 34）：
 // 目标 transcript 在该窗口内有写入即视为“本机可能仍在跑”——Hermes 只能
@@ -131,6 +149,22 @@ type managedSession struct {
 	// 身份也登记进来（消费一次语义）。m.mu 内访问：会话循环与监视协程两边
 	// 都要碰。
 	known map[string]bool
+	// sentPrompts 是本代理亲手交给 claude 的提示文本（票 38，spec 决策 46）：
+	// CLI 写 transcript 用户行的时刻早于 stdout 回放（2026-12-15 实测滞后
+	// 3.5~12.3s），监视器轮询落进滞后窗时“uuid 未注册”的判定会把网页自己
+	// 发的提示误判成外部写入。条目是按内容认领的对照材料：写入成功时登记
+	// （runSession 的首条提示与 handleMessageSend 的各直写分支），监视器按
+	// 文本消费（消费一次），回放到达或 TTL 过期即剔除。m.mu 内访问：会话
+	// 循环、指令通道与监视协程三方都要碰。
+	sentPrompts []sentPrompt
+	// stopRequested 标记“代理侧已请求停止当前轮”（票 39，spec 决策 47）：
+	// 代理侧发起打断的四条路径（stop/interrupt/急停/deny_interrupt）仅在
+	// running 轮上置位；CLI 的打断痕迹据此改写上传形态。m.mu 内访问。
+	stopRequested bool
+	// stopMarkerSeen 是“CLI 的打断痕迹确实到过”的证据标记（票 39 evidence
+	// 规则）：收尾 result 只有带着证据才改写成白话“已停止”行——只请求未
+	// 生效的 result 原样保留。m.mu 内访问。
+	stopMarkerSeen bool
 	// batch 是待上传的消息（按轮合帧）。
 	batch []agentserver.IncomingMessage
 	// perms 是等待服务器决策的权限转发（票 03）：按 tool_use_id 关联，
@@ -514,6 +548,9 @@ func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
 			if err == nil {
 				sess.state = stateRunning
 				sess.awaitingFirstInput = false
+				// 票 38：写入成功才登记（失败时没有行会落盘，登记只会误吞
+				// 同文本的外部行）。
+				m.promptWrittenLocked(sess, frame.Text)
 			}
 			m.mu.Unlock()
 			if err != nil {
@@ -530,6 +567,10 @@ func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
 		err := sess.proc.SendUserMessage(frame.Text)
 		if err == nil {
 			sess.state = stateRunning
+			// 票 38：idle 直写（下一轮的开始）与运行中 steering 都在此处；
+			// spawning 队列在 result 边界放行时重新走回本分支，登记随之
+			// 发生（队列条目不在入队时登记——写入成功才算数）。
+			m.promptWrittenLocked(sess, frame.Text)
 		}
 		m.mu.Unlock()
 		if err != nil {
@@ -545,11 +586,17 @@ func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
 
 // handleStop 处理 session.stop：interrupt（research 第 7 节）并关 stdin；
 // 进程退出后由会话循环上报 exited。票 23：本机审计记录远程发起的停止。
+// 票 39：stop 也是“代理侧发起的打断”——仅 running 轮置位请求标记，打断
+// 痕迹与收尾 result 走“已停止”证据链（见 stopmarker.go）。
 func (m *SessionManager) handleStop(frame agentserver.Frame) {
 	m.mu.Lock()
 	sess, ok := m.sessions[frame.SessionRowID]
+	live := ok && sess.state != stateExited
+	if ok {
+		m.requestStopLocked(sess) // 票 39：running/spawning 轮置位（见 stopmarker.go）
+	}
 	m.mu.Unlock()
-	if !ok || sess.state == stateExited {
+	if !live {
 		m.sessionError(frame, "unknown_session")
 		return
 	}
@@ -564,17 +611,25 @@ func (m *SessionManager) handleStop(frame agentserver.Frame) {
 
 // handleInterrupt 处理 session.interrupt（票 21，spec 决策 33）：只打断当
 // 前轮（Interrupt），**不 CloseStdin**——进程保留，claude 中断当前动作并
-// 吐 result（research 第 7 节），会话循环照常走轮边界：打断痕迹与 result
-// 摘要落库、状态收敛 idle、会话可继续。这是与 handleStop 的本质区别：
+// 吐 result（research 第 7 节），会话循环照常走轮边界：白话“已停止”轮次
+// 结束行落库（票 39）、状态收敛 idle、会话可继续。这是与 handleStop 的
+// 本质区别：
 // stop = Interrupt+CloseStdin（打断后进程在当前轮结束即退出，web 可
 // resume）；interrupt = claude code 的 Esc 等价（下一轮零启动成本）。
 // 幂等：claude 对空闲进程 Interrupt 无害（已 idle 再点安全）；行无存活
 // 进程回 unknown_session（服务器只记日志，与 stop 同口径）。
+// 票 39：interrupt 也是“代理侧发起的打断”——仅 running 轮置位请求标记
+// （打断痕迹与收尾 result 走“已停止”证据链，见 stopmarker.go）；标记的
+// 清除只由收尾 result 或 finishSession 完成。
 func (m *SessionManager) handleInterrupt(frame agentserver.Frame) {
 	m.mu.Lock()
 	sess, ok := m.sessions[rowIDOf(frame)]
+	live := ok && sess.state != stateExited
+	if ok {
+		m.requestStopLocked(sess) // 票 39：running/spawning 轮置位（见 stopmarker.go）
+	}
 	m.mu.Unlock()
-	if !ok || sess.state == stateExited {
+	if !live {
 		m.sessionError(frame, "unknown_session")
 		return
 	}
@@ -633,6 +688,10 @@ func (m *SessionManager) runSession(sess *managedSession, firstMessage string) {
 	if firstMessage != "" {
 		if err := sess.proc.SendUserMessage(firstMessage); err != nil {
 			m.cfg.Log.Warn("failed to send first message", "row_id", sess.rowID, "err", err)
+		} else {
+			// 票 38：spawn 首条提示（start/resume/自动续开共用）在写入成功
+			// 时登记——监视器按内容认领自己的滞后行靠这份对照材料。
+			m.registerSentPrompt(sess, firstMessage)
 		}
 	}
 	flushTick := time.NewTicker(m.cfg.DeltaFlush)
@@ -646,11 +705,56 @@ func (m *SessionManager) runSession(sess *managedSession, firstMessage string) {
 			}
 			m.handleEvent(sess, ev)
 		case <-sess.proc.Wait():
+			// 票 49：进程退出时事件通道里常还缓冲着尾部事件（打断标记、
+			// result、最后一段助手文本）——select 两分支同就绪时随机选择，
+			// 直接收尾会把它们丢掉（网页少最后几条消息；行 uuid 不注册 →
+			// 票 40 的观察期把这些行判成外部行）。先排空再收尾。
+			m.drainTailEvents(sess)
 			m.finishSession(sess)
 			return
 		case <-flushTick.C:
 			// 合帧窗口到点：把累积的增量合成 messages.delta 发出（票 07）。
 			m.flushDeltas(sess)
+		}
+	}
+}
+
+// drainTailEvents 在进程退出后排空事件通道里的尾部事件（票 41，spec 决策
+// 49）：持续取事件并照常 handleEvent，直到通道关闭（读协程读到 EOF 后关闭
+// 通道）或超过有界等待——上限防 claude 派生的后台进程占着 stdout 管道写端
+// 导致 EOF 迟迟不来（默认 2s，SessionConfig.ExitDrain 测试缝；负数 = 不等
+// 待）。到上限后再做一次非阻塞清尾：已缓冲的事件是可投递的，不取白丢；此
+// 后才由调用方 finishSession 收尾。排空期间消费者仍在取事件，读协程不会因
+// 缓冲满而丢行。
+func (m *SessionManager) drainTailEvents(sess *managedSession) {
+	bound := m.cfg.ExitDrain
+	if bound == 0 {
+		bound = DefaultExitDrain
+	}
+	if bound < 0 {
+		bound = 0
+	}
+	deadline := time.After(bound)
+	for {
+		select {
+		case ev, ok := <-sess.proc.Events():
+			if !ok {
+				return // 通道已关闭（EOF）：排空完成
+			}
+			m.handleEvent(sess, ev)
+		case <-deadline:
+			// 上限到：不再等 EOF，但已缓冲的事件继续非阻塞取完再收尾。
+			for {
+				select {
+				case ev, ok := <-sess.proc.Events():
+					if !ok {
+						return
+					}
+					m.handleEvent(sess, ev)
+				default:
+					return
+				}
+			}
 		}
 	}
 }
@@ -685,12 +789,20 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 	// 同 uuid，2026-12-14 实测）——放在回填抑制检查之前：被丢弃的重复
 	// replay 也对应着子进程写出的行，身份不能漏。空 uuid 跳过（老版本
 	// CLI 没有公共字段时监视退化为哈希判定，见 watch.go）。
-	if ev.UUID != "" {
+	// 票 38：与 uuid 注册同一把锁，user 文本事件顺带移除对应的“已发提示”
+	// 条目（回放已到，条目不必久留——留着只会让 TTL 内同文本的外部行被误
+	// 吞；监视器已按文本消费过的条目此处是空操作）。
+	if ev.UUID != "" || ev.Type == "user" {
 		m.mu.Lock()
 		if sess.known == nil {
 			sess.known = map[string]bool{}
 		}
-		sess.known[ev.UUID] = true
+		if ev.UUID != "" {
+			sess.known[ev.UUID] = true
+		}
+		if ev.Type == "user" {
+			m.consumeSentPromptEventLocked(sess, ev)
+		}
 		m.mu.Unlock()
 	}
 	// 票 20：回填窗口内的重复 replay 丢弃（见 replaySuppressed）。
@@ -703,6 +815,16 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 		// 不会再产生事件）。
 		go m.relayPermission(sess, *ev.Permission)
 		return
+	}
+	// 票 39：user 事件的打断痕迹在归一化之前按原始块文本处理——工具打断
+	// 变体藏在 tool_result 的原始输出里，toolResultSummary 的 ~80 rune 截断
+	// 会把长输出后面的变体截丢，必须先改写再摘要；纯打断标记的 text 块也
+	// 在此移除（可见痕迹由随后的“已停止”轮次结束行表达）。命中即落证据
+	// （stopMarkerSeen）；标记不在场时块原样返回。
+	if ev.Type == "user" {
+		m.mu.Lock()
+		ev.Blocks = m.applyStopEvidenceToBlocksLocked(sess, ev.Blocks)
+		m.mu.Unlock()
 	}
 	msgs, sid := normalizeEvent(ev)
 	isInit := ev.Type == "system" && ev.Subtype == "init"
@@ -729,6 +851,15 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 	var boundaryDeltas map[string]*pendingDelta
 	if ev.Type == "result" {
 		sess.deltas = nil // 轮边界清空累积状态（票 07）
+		// 票 39（evidence 规则）：只有 CLI 的打断痕迹确实到过（证据在场）
+		// 才把轮次结束行改写成白话“已停止”形态（与成功态同一模板，不带
+		// errors 附言）——用户自己点的停止不是错误，CLI 的原始诊断不进对
+		// 话时间线；只请求未生效的 result 原样保留：success 照常，真实错误
+		// 保留完整原文（票 34 的规则不变）。读位即清位：两个标记只覆盖紧
+		// 接着的这个 result。
+		if m.takeStopEvidenceLocked(sess) {
+			msgs = stoppedResultMessages(ev)
+		}
 	} else if len(sess.deltas) > 0 {
 		boundaryDeltas = sess.deltas
 		sess.deltas = nil
@@ -762,7 +893,9 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 		batch = sess.batch
 		sess.batch = nil
 	}
-	// 队列只在轮边界（result）放行：中间事件不能把排队的消息偷走。
+	// 队列只在轮边界（result）放行：中间事件不能把排队的消息偷走。放行的
+	// 消息经 handleMessageSend 的 idle 直写分支写出（票 38 的已发提示登记
+	// 在该分支写入成功时发生）。
 	var queued []string
 	if ev.Type == "result" {
 		queued = sess.queue
@@ -1022,7 +1155,10 @@ func (m *SessionManager) relayPermission(sess *managedSession, ask permissionAsk
 		}
 		if decision.Interrupt {
 			// deny_interrupt（spec 3.7）：先回执 deny，再补发 interrupt 控制帧
-			// 打断当前轮——拒绝并停止由 web 决策表达。
+			// 打断当前轮——拒绝并停止由 web 决策表达。票 39：这也是代理侧发
+			// 起的打断，打断痕迹与收尾 result 走“已停止”证据链（见
+			// stopmarker.go）。
+			m.requestStop(sess)
 			if err := sess.proc.Interrupt(); err != nil {
 				m.cfg.Log.Warn("failed to interrupt after deny_interrupt", "row_id", sess.rowID, "err", err)
 			}
@@ -1112,6 +1248,11 @@ func (m *SessionManager) finishSession(sess *managedSession) {
 	batch := sess.batch
 	sess.batch = nil
 	sess.state = stateExited
+	// 票 39 标记卫生：进程退出即清（请求与证据一并）——没生效的停止不得
+	// 残留（同一行续开是新会话对象，标记本就不跨进程，这里的复位是防御性
+	// 的：收尾批次若在退出后冲洗，形态已在 handleEvent 定死）。
+	sess.stopRequested = false
+	sess.stopMarkerSeen = false
 	delete(m.sessions, rowID)
 	m.mu.Unlock()
 	// 票 28：对话结束（进程退出）→“本对话内不再询问”的记忆自动失效；
@@ -1268,6 +1409,10 @@ func (m *SessionManager) PauseCheck() bool {
 		for _, sess := range m.sessions {
 			if sess.proc != nil && sess.state != stateExited {
 				procs = collectPauseProcs(procs, sess)
+				// 票 39：急停也是代理侧发起的打断——running/spawning 轮置位请
+				// 求标记，打断痕迹与收尾 result 走“已停止”证据链（见
+				// stopmarker.go）。
+				m.requestStopLocked(sess)
 			}
 		}
 		m.cfg.Audit.Record(AuditEntry{

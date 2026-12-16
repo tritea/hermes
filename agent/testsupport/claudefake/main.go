@@ -51,6 +51,9 @@ type config struct {
 	// streamStep 是相邻 text_delta 段的间隔（FAKE_CLAUDE_STREAM_STEP_MS）：
 	// 非零时按它Sleep，让增量跨越代理的合帧窗口（定时冲刷路径的驱动器）。
 	streamStep time.Duration
+	// stdinLog 非空时把每个到达的 stdin 帧类别（type；control 帧带 subtype）
+	// 按到达序追加进该文件（FAKE_CLAUDE_STDIN_LOG，票 39 的写入顺序断言用）。
+	stdinLog string
 	// replayHist 是 init 之后额外回显的历史用户消息（FAKE_CLAUDE_REPLAY_HIST，
 	// 逗号分隔，票 20）：模拟“续开时回放历史用户消息”的 CLI 行为，供回填
 	// 窗口的 replay 抑制断言（真实 2.1.91 实测 resume 不回放历史，见
@@ -139,7 +142,39 @@ func envConfig() config {
 	if v := os.Getenv("FAKE_CLAUDE_UUID"); v != "" {
 		lineUUID = v
 	}
+	if v := os.Getenv("FAKE_CLAUDE_STDIN_LOG"); v != "" {
+		c.stdinLog = v
+	}
 	return c
+}
+
+// logStdinFrame 把一行 stdin 帧的类别追加进 FAKE_CLAUDE_STDIN_LOG 文件（票
+// 39 的写入顺序断言用）：记 type；control_request/control_response 带上各
+// 自的 subtype，按到达序逐行落盘（scanner 循环串行调用）。
+func logStdinFrame(path, line string) {
+	var probe struct {
+		Type    string `json:"type"`
+		Request struct {
+			Subtype string `json:"subtype"`
+		} `json:"request"`
+		Response struct {
+			Subtype string `json:"subtype"`
+		} `json:"response"`
+	}
+	_ = json.Unmarshal([]byte(line), &probe)
+	kind := probe.Type
+	switch probe.Type {
+	case "control_request":
+		kind = "control_request/" + probe.Request.Subtype
+	case "control_response":
+		kind = "control_response/" + probe.Response.Subtype
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	fmt.Fprintf(f, "%s\n", kind)
+	_ = f.Close()
 }
 
 // sessionIDFromArgs 在 argv 里扫描 --session-id / --resume / --fork-session（与真 CLI
@@ -203,8 +238,13 @@ func main() {
 
 	var mu sync.Mutex
 	pending := []string{}
-	var turn *time.Timer
 	inTurn := false
+	// turnDone/turnActive 是挂起轮的收尾信号（票 39）：stdin EOF 时真 CLI 会
+	// 把进行中的轮跑完、吐 result 再退出（research 第 7 节）——假 claude 此
+	// 前直接退出会丢掉被打断轮的收尾事件，stop 路径的断言依赖这最后的
+	// result。空闲进程无挂起轮，EOF 立即退出。
+	turnDone := make(chan struct{})
+	turnActive := false
 	// permResponses 是 can_use_tool 决策的投递通道（按 request_id 关联）：
 	// 主循环读 stdin 收 control_response，握手协程从这取决策。
 	permResponses := map[string]chan map[string]any{}
@@ -274,6 +314,17 @@ func main() {
 					}
 				}
 			}
+			// 权限握手期间到达的打断（deny_interrupt 等）：真 CLI 会中止本轮
+			// 的正常收尾、改出被打断的轮——握手后复核一次（票 39 的
+			// deny_interrupt 断言依赖；phase2 开头读的 aborted 在握手前）。
+			mu.Lock()
+			abortedLate := abortPending
+			abortPending = false
+			mu.Unlock()
+			if abortedLate {
+				emitInterruptedTail(sid, len(texts))
+				return
+			}
 		}
 		emitStreamEvents(sid, cfg.streamText, cfg.streamStep)
 		writeLine(map[string]any{"type": "assistant", "session_id": sid, "message": map[string]any{
@@ -291,6 +342,13 @@ func main() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
+		}
+		// 票 39：到达序日志（FAKE_CLAUDE_STDIN_LOG）——“deny 回执先于
+		// interrupt 写入 claude”的写入顺序断言依赖（deny_interrupt 等安全
+		// 语义的顺序由代理代码结构保证，测试按到达序钉住）。scanner 循环
+		// 是 stdin 的唯一读取方，落盘天然串行。
+		if cfg.stdinLog != "" {
+			logStdinFrame(cfg.stdinLog, line)
 		}
 		var probe struct {
 			Type string `json:"type"`
@@ -343,9 +401,12 @@ func main() {
 		startTurn := !inTurn
 		if startTurn {
 			inTurn = true
+			turnActive = true
+			turnDone = make(chan struct{})
 			// 迟到的 interrupt（空闲期到达）不带进新一轮。
 			abortPending = false
 		}
+		done := turnDone
 		mu.Unlock()
 		if startTurn {
 			// 阶段一：init 尽快出（默认 10ms；INIT_DELAY_MS 拉长 spawning 窗口），
@@ -358,7 +419,7 @@ func main() {
 			if resultDelay <= 0 {
 				resultDelay = 10 * time.Millisecond
 			}
-			turn = time.AfterFunc(initDelay, func() {
+			time.AfterFunc(initDelay, func() {
 				// 阶段一出 init + 当下全部待发消息的回显，并清空队列；
 				// 此后到阶段二之间到达的消息是 steering，随阶段二回显。
 				mu.Lock()
@@ -376,37 +437,64 @@ func main() {
 					mu.Unlock()
 					if aborted {
 						emitInterrupted(sid, steered)
-						return
+					} else {
+						emitResult(sid, steered)
 					}
-					emitResult(sid, steered)
+					close(done)
+					// turnActive 在事件写出、done 关闭之后才复位：EOF 若落在
+					// 收尾窗口内，EOF 处理会等 done（而不是抢在事件写出前退
+					// 出）——挂起轮的收尾事件不能丢（票 39）。
+					mu.Lock()
+					turnActive = false
+					mu.Unlock()
 				})
 			})
-			turn = nil // 生命周期由 AfterFunc 自管，这里不留引用
 		}
 	}
-	// stdin EOF：跑完当前轮退出（research 第 7 节）。
-	if turn != nil {
-		turn.Stop()
+	// stdin EOF：把进行中的轮跑完再退出（research 第 7 节，票 39）；空闲进
+	// 程无挂起轮，立即退出。
+	mu.Lock()
+	active := turnActive
+	eofDone := turnDone
+	mu.Unlock()
+	if active {
+		select {
+		case <-eofDone:
+		case <-time.After(10 * time.Second):
+		}
 	}
 	os.Exit(0)
 }
 
+// edeDiagnostic 是真 CLI 打断轮 result 的 errors 原文（2026-12-15 实测，
+// 票 39 现象里的原始诊断串）。
+var edeDiagnostic = "[ ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"
+
 // emitInterrupted 出“被打断的轮”（票 21，research 第 7 节实测形态）：排队
-// 消息照常回显，随后是系统注入的打断痕迹文本（无 isReplay），最后 result
+// 消息照常回显，随后是系统注入的打断标记文本（无 isReplay），最后 result
 // subtype=error_during_execution、is_error=true——claude 中断当前动作并
-// 返回 result，进程保持存活等下一条消息（与真 CLI 的 Esc 同语义）。
+// 返回 result，进程保持存活等下一条消息（与真 CLI 的 Esc 同语义）。票 39：
+// 标记正文与 errors 都对照真 CLI 的实测形态——代理匹配的是真 CLI，不是假
+// claude 的历史形态。
 func emitInterrupted(sid string, texts []string) {
 	for _, t := range texts {
 		writeLine(replayUser(t))
 	}
+	emitInterruptedTail(sid, len(texts))
+}
+
+// emitInterruptedTail 出被打断轮的收尾（打断标记 + ede 诊断 result）：
+// emitInterrupted 与权限握手期间的打断（deny_interrupt）共用。numTurns 报
+// 告本轮的实际消息数（真 CLI 的 num_turns 语义，不硬编码 0）。
+func emitInterruptedTail(sid string, numTurns int) {
 	writeLine(map[string]any{"type": "user", "session_id": sid, "message": map[string]any{
 		"role":    "user",
-		"content": []map[string]any{{"type": "text", "text": "[Request interrupted by user for tool use]"}},
+		"content": []map[string]any{{"type": "text", "text": "[Request interrupted by user]"}},
 	}})
 	writeLine(map[string]any{
 		"type": "result", "subtype": "error_during_execution", "session_id": sid,
-		"is_error": true, "num_turns": len(texts), "duration_ms": 50, "result": nil,
-		"errors": []string{"[Request interrupted by user for tool use]"},
+		"is_error": true, "num_turns": numTurns, "duration_ms": 50, "result": nil,
+		"errors": []string{edeDiagnostic},
 	})
 }
 

@@ -121,6 +121,33 @@ func TestSession_PauseWatcherInterrupts(t *testing.T) {
 	}, 3*time.Second, 10*time.Millisecond, "急停激活要进本机审计")
 }
 
+// TestSessionPause_InterruptedTurnYieldsStoppedLine 急停打断的轮走“已停止”
+// 证据链（票 39）：急停打断 running 会话 → CLI 的打断标记被抑制、轮次结束
+// 行是白话“已停止”形态。急停与 stop/interrupt 共用同一个标签（刻意简化，
+// 见 stopmarker.go）。
+func TestSessionPause_InterruptedTurnYieldsStoppedLine(t *testing.T) {
+	t.Setenv("FAKE_CLAUDE_INTERRUPT_ABORT", "1")
+	t.Setenv("FAKE_CLAUDE_DELAY_MS", "1200")
+	pauseFile := filepath.Join(t.TempDir(), "paused")
+	m, up := newTestManager(t, func(c *SessionConfig) {
+		c.Security.PauseFile = pauseFile
+	})
+	folder := startOf(m)
+	startSession(t, m, folder, "row-pause", "sid-1", "慢轮消息")
+	waitForState(t, up, agentserver.SessionStateRunning, 10*time.Second)
+
+	require.NoError(t, CreatePauseFile(pauseFile))
+	require.True(t, m.PauseCheck(), "哨兵存在即急停")
+	waitForState(t, up, agentserver.SessionStateIdle, 10*time.Second)
+
+	assert.NotContains(t, uploadedUserTexts(up.snapshot(), "row-pause"),
+		"[Request interrupted by user]", "打断标记不上传（票 39）")
+	turnEnds := turnEndLines(up.snapshot(), "row-pause")
+	require.Len(t, turnEnds, 1, "应恰好一条轮次结束行，实际：%v", turnEnds)
+	assert.Regexp(t, `^本轮结束（已停止，\d+ 轮，耗时 \d+\.\ds）$`, turnEnds[0],
+		"急停打断的轮走“已停止”白话形态")
+}
+
 // TestSession_ModeOffRejectsRemote mode=off 拒绝一切远程指令（票 23）：
 // start/resume/send 回 mode_off；stop（安全操作）照常处理。
 func TestSession_ModeOffRejectsRemote(t *testing.T) {

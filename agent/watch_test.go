@@ -450,6 +450,223 @@ func TestWatch_ForkSwitchesTranscriptAndSkipsExisting(t *testing.T) {
 	assert.Equal(t, "分叉文件的外部行", foreignUploads(up.snapshot())[0].Text)
 }
 
+// TestWatch_LinesBeforeFirstPollStillClassified 盲窗补口（票 33）：创建监
+// 视器与首轮轮询之间写入的行（生产里默认一个 5s 轮询间隔）仍要判定——自己
+// 的滞后行按内容认领不上传，外部行照常上传带分叉提示。回归背景：首轮
+// pollOnce 曾把“首次见到路径”当成目标切换再重置一次偏移，盲窗内的行被当
+// 存量跳过、永不判定。
+func TestWatch_LinesBeforeFirstPollStillClassified(t *testing.T) {
+	m, up := newWatchManager(t, nil)
+	folder := startOf(m)
+	sess := &managedSession{rowID: "row-blind", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
+	w := m.newWatcher(sess)
+	m.registerSentPrompt(sess, "网页发出的提示")
+	// 创建与首轮轮询之间落盘：一行是自己的提示（滞后窗形态，uuid 未注册），
+	// 一行是真正的外部写入。
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "own-blind", "2026-12-14T22:00:00Z", "网页发出的提示"),
+		userLine(watchSID, "foreign-blind", "2026-12-14T22:00:05Z", "从未发过的外部行"))
+	w.pollOnce()
+
+	foreign := foreignUploads(up.snapshot())
+	require.Len(t, foreign, 1, "创建与首轮轮询之间的外部行应照常上传（盲窗不得吞行）")
+	assert.Equal(t, "从未发过的外部行", foreign[0].Text)
+	require.Len(t, systemNotes(up.snapshot()), 1, "外部行仍插分叉提示")
+	m.mu.Lock()
+	_, ownRegistered := sess.known["own-blind"]
+	n := len(sess.sentPrompts)
+	m.mu.Unlock()
+	assert.True(t, ownRegistered, "自己的滞后行应按内容认领（身份入集合）")
+	assert.Equal(t, 0, n, "命中的已发提示条目应被消费")
+}
+
+// —— 票 40（spec 决策 48）：外部行判定的观察期 ——
+
+// watchProbation 是观察期用例的时长：生产默认 15s 在测试里等不起，经
+// SessionConfig.WatchForeignProbation 收窄到毫秒级。
+const watchProbation = 60 * time.Millisecond
+
+// TestWatch_ProbationOwnSyntheticLineNeverForeign 验收①：续开后 CLI 自己写
+// 的合成行（`No response requested.` 之类，stdout 事件滞后于 transcript 写
+// 入）在观察期内 uuid 注册 → 从不上传、无分叉提示。票 38 的按文本认领只
+// 覆盖 stdin 用户提示，这类合成行靠观察期兜底。
+func TestWatch_ProbationOwnSyntheticLineNeverForeign(t *testing.T) {
+	m, up := newWatchManager(t, func(c *SessionConfig) { c.WatchForeignProbation = watchProbation })
+	folder := startOf(m)
+	sess := &managedSession{rowID: "row-prob-own", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
+	w := m.newWatcher(sess)
+
+	// transcript 行先落盘（续开 CLI 的合成助手行；此刻无人注册它的 uuid）。
+	appendLines(t, m, folder, watchSID,
+		assistantLine(watchSID, "own-synth", "2026-12-16T00:00:00Z", "", "No response requested."))
+	w.pollOnce() // 未知行：进入 pending 观察（不当场判外部）
+	assert.Empty(t, foreignUploads(up.snapshot()), "观察期内不得当场判外部")
+
+	// stdout 事件在观察期内到达：handleEvent 注册行 uuid（合成行是自己的）。
+	m.handleEvent(sess, claudeEvent{Type: "assistant", UUID: "own-synth", SessionID: watchSID})
+	w.pollOnce() // 复核：uuid 已注册 → 静默丢弃
+	time.Sleep(2 * watchProbation)
+	w.pollOnce() // 观察期已过：已丢弃的行不得再浮出
+	assert.Empty(t, foreignUploads(up.snapshot()), "自己的合成行从不上传（含滞后注册）")
+	assert.Empty(t, systemNotes(up.snapshot()), "不得插分叉提示")
+}
+
+// TestWatch_ProbationExpiredStillForeign 验收②③：未知行超过观察期仍未注册
+// → 照旧上传并带分叉提示；复核发生在没有新增字节的轮询上（两次 pollOnce
+// 之间没有任何追加）。
+func TestWatch_ProbationExpiredStillForeign(t *testing.T) {
+	m, up := newWatchManager(t, func(c *SessionConfig) { c.WatchForeignProbation = watchProbation })
+	folder := startOf(m)
+	sess := &managedSession{rowID: "row-prob-f", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
+	w := m.newWatcher(sess)
+
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "foreign-40", "2026-12-16T01:00:00Z", "从未发过的外部行"))
+	w.pollOnce() // 进入 pending（未到期，不上传）
+	assert.Empty(t, foreignUploads(up.snapshot()), "观察期内不得上传")
+
+	time.Sleep(2 * watchProbation)
+	w.pollOnce() // 到期浮出——本次轮询没有新增字节（上面未追加任何行）
+	foreign := foreignUploads(up.snapshot())
+	require.Len(t, foreign, 1, "观察期已过仍未注册的行照旧判外部")
+	assert.Equal(t, "从未发过的外部行", foreign[0].Text)
+	assert.Equal(t, agentserver.MessageOriginLocalWindow, foreign[0].Origin)
+	require.Len(t, systemNotes(up.snapshot()), 1, "外部行仍插分叉提示")
+}
+
+// TestWatch_ProbationBatchOrderSingleNote 验收④：多条外部行按 transcript/
+// firstSeen 顺序成批上传，分叉提示恰好一条。
+func TestWatch_ProbationBatchOrderSingleNote(t *testing.T) {
+	m, up := newWatchManager(t, func(c *SessionConfig) { c.WatchForeignProbation = watchProbation })
+	folder := startOf(m)
+	sess := &managedSession{rowID: "row-prob-b", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
+	w := m.newWatcher(sess)
+
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "fb-1", "2026-12-16T02:00:00Z", "外部行一"))
+	w.pollOnce()
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "fb-2", "2026-12-16T02:00:05Z", "外部行二"),
+		userLine(watchSID, "fb-3", "2026-12-16T02:00:10Z", "外部行三"))
+	w.pollOnce()
+	time.Sleep(2 * watchProbation)
+	w.pollOnce()
+
+	foreign := foreignUploads(up.snapshot())
+	require.Len(t, foreign, 3, "三条外部行都应浮出")
+	assert.Equal(t, []string{"外部行一", "外部行二", "外部行三"},
+		[]string{foreign[0].Text, foreign[1].Text, foreign[2].Text}, "上传顺序 = transcript/firstSeen 顺序")
+	require.Len(t, systemNotes(up.snapshot()), 1, "分叉提示只插一条")
+}
+
+// TestWatch_ZeroProbationKeepsImmediateJudgment 验收⑤：零值观察期 = 原行为
+// ——未知行在第一次轮询就判外部（票 33/38 的既有外部行用例不感知本票）。
+func TestWatch_ZeroProbationKeepsImmediateJudgment(t *testing.T) {
+	m, up := newWatchManager(t, nil) // 测试直连：两处观察期均为零 = 不设观察期
+	folder := startOf(m)
+	sess := &managedSession{rowID: "row-prob-0", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
+	w := m.newWatcher(sess)
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "foreign-now", "2026-12-16T03:00:00Z", "立即判外部"))
+	w.pollOnce()
+	foreign := foreignUploads(up.snapshot())
+	require.Len(t, foreign, 1, "零值观察期保持当场判定")
+	assert.Equal(t, "立即判外部", foreign[0].Text)
+	w.pollOnce() // 无残留 pending：不重复上传
+	assert.Len(t, foreignUploads(up.snapshot()), 1, "已判定行不得重复上传")
+}
+
+// TestWatch_ProductionProbationFromSecurityConfig 生产取值路径：观察期也可
+// 以经 SecurityConfig（loadConfig 落默认 15s 走的就是这条路）到达监视器，
+// 不只测试缝。
+func TestWatch_ProductionProbationFromSecurityConfig(t *testing.T) {
+	m, up := newWatchManager(t, func(c *SessionConfig) {
+		c.Security.TranscriptWatchProbation = watchProbation // 生产路径（非测试缝）
+	})
+	folder := startOf(m)
+	sess := &managedSession{rowID: "row-prod-p", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
+	w := m.newWatcher(sess)
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "foreign-prod", "2026-12-16T04:00:00Z", "生产观察期"))
+	w.pollOnce()
+	assert.Empty(t, foreignUploads(up.snapshot()), "生产观察期生效：观察期内不上传")
+	time.Sleep(2 * watchProbation)
+	w.pollOnce()
+	require.Len(t, foreignUploads(up.snapshot()), 1, "观察期已过照旧浮出")
+}
+
+// TestWatch_ExitGraceDrainsPendingToVerdict 观察期 × 退出宽限的边界（票 40
+// 复核）：宽限的最后一个观察期里首次见到的外部行，不再随宽限到点被丢弃——
+// 到点后继续轮询到 pending 判定完毕（settle 受观察期约束，多等有时界）。
+func TestWatch_ExitGraceDrainsPendingToVerdict(t *testing.T) {
+	t.Setenv("FAKE_CLAUDE_UUID", ownUUID)
+	t.Setenv("FAKE_CLAUDE_CRASH_MS", "80")
+	const (
+		exitGrace = 600 * time.Millisecond
+		probation = 150 * time.Millisecond
+	)
+	m, up := newWatchManager(t, func(c *SessionConfig) {
+		c.WatchExitGrace = exitGrace
+		c.WatchForeignProbation = probation
+	})
+	folder := startOf(m)
+	m.HandleCommand(agentserver.Frame{
+		Type: agentserver.FrameSessionResume, SessionRowID: "row-tail40",
+		ClaudeSessionID: watchSID, Cwd: folder, Text: "hi",
+	})
+	// 进程崩溃退出：监视器进入退出宽限。
+	require.Eventually(t, func() bool { return m.Count() == 0 }, 5*time.Second, 10*time.Millisecond)
+	exitAt := time.Now()
+
+	// 首次见到落在宽限的最后一个观察期里：firstSeen ≈ 宽限结束前 80ms，
+	// 观察期到点（+150ms）晚于宽限结束——旧行为在这里直接停、行被丢弃。
+	time.Sleep(time.Until(exitAt.Add(exitGrace - 80*time.Millisecond)))
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "tail-pending", "2026-12-16T05:00:00Z", "宽限尾部的外部行"))
+
+	// 到点后继续观察到判定完毕，行照常浮出（随后 pending 清空，监视器停）。
+	require.Eventually(t, func() bool {
+		return len(foreignUploads(up.snapshot())) >= 1
+	}, 5*time.Second, 20*time.Millisecond, "宽限尾部的 pending 应被观察到判定为止")
+	assert.Equal(t, "宽限尾部的外部行", foreignUploads(up.snapshot())[0].Text)
+}
+
+// TestWatch_TranscriptOnlySyntheticLineSkipped 票 40 复核（2026-12-16 实测
+// 三例）：续开末轮被打断的会话时，CLI 写一行自己的合成助手行
+// “No response requested.”（isApiErrorMessage）收尾悬挂轮，但 stdout 永远
+// 没有对应事件——观察期救不了它（没有 uuid 会注册），到点即误判外部。该行
+// 跳过全部判定：不上传、无额外分叉提示、不占 pending、身份不登记；相邻的
+// 普通未注册助手行照常判定（本用例不会因“关闭判定”而假绿）。
+func TestWatch_TranscriptOnlySyntheticLineSkipped(t *testing.T) {
+	m, up := newWatchManager(t, func(c *SessionConfig) { c.WatchForeignProbation = watchProbation })
+	folder := startOf(m)
+	sess := &managedSession{rowID: "row-tonly", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
+	w := m.newWatcher(sess)
+
+	appendLines(t, m, folder, watchSID,
+		assistantLine(watchSID, "tonly-synth", "2026-12-16T06:00:00Z", "", "No response requested."),
+		assistantLine(watchSID, "tonly-normal", "2026-12-16T06:00:05Z", "", "普通未注册助手行"))
+	w.pollOnce() // 合成行跳过全部判定；普通行挂起观察
+	time.Sleep(2 * watchProbation)
+	w.pollOnce() // 普通行到点浮出为外部行；合成行始终不出现
+
+	foreign := foreignUploads(up.snapshot())
+	require.Len(t, foreign, 1, "只有普通未注册助手行被判外部，实际：%v", foreign)
+	assert.Equal(t, "普通未注册助手行", foreign[0].Text)
+	require.Len(t, systemNotes(up.snapshot()), 1, "分叉提示只随普通外部行插一条")
+
+	// 多拍之后：合成行无残留（不浮出、不留 pending、身份不登记）。
+	time.Sleep(2 * watchProbation)
+	w.pollOnce()
+	assert.Len(t, foreignUploads(up.snapshot()), 1, "合成行永远不上传")
+	m.mu.Lock()
+	_, synthRegistered := sess.known["tonly-synth"]
+	pendingCount := len(w.pending)
+	m.mu.Unlock()
+	assert.False(t, synthRegistered, "合成行身份不得登记（永远没有事件来注册它）")
+	assert.Equal(t, 0, pendingCount, "合成行不留 pending")
+}
+
 // TestWatch_Table_LineIdentityAndSplit 纯函数表驱动：行身份（uuid 优先、缺
 // uuid 用行哈希且跨轮询稳定）与整行/半行切分。
 func TestWatch_Table_LineIdentityAndSplit(t *testing.T) {
@@ -484,5 +701,251 @@ func TestWatch_Table_LineIdentityAndSplit(t *testing.T) {
 				assert.Equal(t, tc.wantRest, rest)
 			})
 		}
+	})
+}
+
+// —— 票 38（spec 决策 46）：本代理亲手发出的提示按内容预登记 ——
+
+// sentPromptTextsOf 取会话当前已发提示条目的文本快照（白盒断言用，票 38）。
+func sentPromptTextsOf(t *testing.T, m *SessionManager, sess *managedSession) []string {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(sess.sentPrompts))
+	for _, sp := range sess.sentPrompts {
+		out = append(out, sp.text)
+	}
+	return out
+}
+
+// TestWatch_OwnPromptMatchedByTextBeforeReplay 主链路 + 实测时序复现（验收
+// ①⑦，spec 决策 46）：CLI 写 transcript 用户行的时刻早于 stdout 回放
+// （2026-12-15 实测滞后 3.5~12.3s）。行先落盘、uuid 尚未注册的滞后窗里，
+// 轮询按“文本等于未消费的已发提示”认领自己的行：不上传、不插分叉提示、
+// 身份入集合、条目消费掉；随后到达的 stdout 回放照常以普通回显上传。
+func TestWatch_OwnPromptMatchedByTextBeforeReplay(t *testing.T) {
+	t.Setenv("FAKE_CLAUDE_UUID", ownUUID)
+	t.Setenv("FAKE_CLAUDE_INIT_DELAY_MS", "900") // 拉长 spawning 窗：回放未到
+	m, up := newWatchManager(t, nil)
+	folder := startOf(m)
+	m.HandleCommand(agentserver.Frame{
+		Type: agentserver.FrameSessionResume, SessionRowID: "row-38",
+		ClaudeSessionID: watchSID, Cwd: folder, Text: "网页发出的提示",
+	})
+	// 首条提示已写给 claude（spawn 的会话协程与测试并发，条目登记先行）。
+	m.mu.Lock()
+	sess := m.sessions["row-38"]
+	m.mu.Unlock()
+	require.NotNil(t, sess)
+	require.Eventually(t, func() bool {
+		return len(sentPromptTextsOf(t, m, sess)) > 0
+	}, 5*time.Second, 5*time.Millisecond, "spawn 的首条提示应登记为已发提示")
+
+	// 实测时序：transcript 行先于 stdout 回放落盘（真实 CLI 每行一个新
+	// uuid——此处用测试里无人注册的 uuid 复现“滞后窗内的行”）。盲窗修复后
+	// 首轮轮询不再重置偏移，提示行不必等首轮定位。
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "race-uuid-1", "2026-12-14T17:00:00Z", "网页发出的提示"))
+
+	time.Sleep(30 * watchInterval) // 几轮轮询都落在滞后窗内
+	assert.Empty(t, foreignUploads(up.snapshot()), "自己的提示行不得判为外部行（滞后窗内按文本认领）")
+	assert.Empty(t, systemNotes(up.snapshot()), "不得插分叉提示")
+	m.mu.Lock()
+	_, registered := sess.known["race-uuid-1"]
+	n := len(sess.sentPrompts)
+	m.mu.Unlock()
+	assert.True(t, registered, "按文本认领的行身份应入集合（消费一次语义）")
+	assert.Equal(t, 0, n, "命中的已发提示条目应被消费")
+
+	// 回放随后到达（INIT_DELAY 到点）：照常以普通回显上传（origin 为空）。
+	require.Eventually(t, func() bool {
+		for _, msg := range appendsOf(up.snapshot()) {
+			if msg.Role == "user" && msg.Text == "网页发出的提示" &&
+				msg.Origin != agentserver.MessageOriginLocalWindow {
+				return true
+			}
+		}
+		return false
+	}, 10*time.Second, 10*time.Millisecond, "stdout 回放应照常上传（普通回显）")
+}
+
+// TestWatch_ReplayRemovesEntryThenSameTextIsForeign 验收③：stdout 回放事
+// 件把条目移除后（监视器没有机会按文本消费），同文本的外部行照旧判外部——
+// 条目不 linger，白盒直连轮询（不跑子进程）。
+func TestWatch_ReplayRemovesEntryThenSameTextIsForeign(t *testing.T) {
+	m, up := newWatchManager(t, nil)
+	folder := startOf(m)
+	sess := &managedSession{rowID: "row-38b", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
+	w := m.newWatcher(sess)
+	w.pollOnce()
+	m.registerSentPrompt(sess, "同文本提示")
+	// 回放先到：handleEvent 的 user 文本事件移除条目。
+	m.handleEvent(sess, claudeEvent{
+		Type: "user", UUID: "replay-direct", IsReplay: true,
+		Blocks: []claudeBlock{{Kind: "text", Text: "同文本提示"}},
+	})
+	require.Empty(t, sentPromptTextsOf(t, m, sess), "回放到达应移除对应条目")
+
+	// 此后同文本的外部行（旧窗口恰好敲了同样的话）：uuid 未知且无条目可
+	// 消费 → 照旧判外部上传。
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "foreign-same-text", "2026-12-14T18:00:00Z", "同文本提示"))
+	w.pollOnce()
+	foreign := foreignUploads(up.snapshot())
+	require.Len(t, foreign, 1, "条目移除后同文本的外部行照旧判外部")
+	assert.Equal(t, "同文本提示", foreign[0].Text)
+}
+
+// TestWatch_UnmatchedTextStillForeign 验收② + 安全边界：文本对不上任何已
+// 发提示的未知行照旧判外部（上传 + 分叉提示，票 33 不弱化）；未命中的条
+// 目原样保留。
+func TestWatch_UnmatchedTextStillForeign(t *testing.T) {
+	m, up := newWatchManager(t, nil)
+	folder := startOf(m)
+	sess := &managedSession{rowID: "row-38c", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
+	w := m.newWatcher(sess)
+	w.pollOnce()
+	m.registerSentPrompt(sess, "已发提示甲")
+	require.Len(t, sentPromptTextsOf(t, m, sess), 1, "登记应生效")
+
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "foreign-38c", "2026-12-14T19:00:00Z", "从未发过的外部行"))
+	w.pollOnce()
+	foreign := foreignUploads(up.snapshot())
+	require.Len(t, foreign, 1, "对不上条目的行照旧判外部")
+	assert.Equal(t, "从未发过的外部行", foreign[0].Text)
+	assert.Equal(t, agentserver.MessageOriginLocalWindow, foreign[0].Origin)
+	require.Len(t, systemNotes(up.snapshot()), 1, "外部行仍插分叉提示")
+	assert.Len(t, sentPromptTextsOf(t, m, sess), 1, "未命中的条目不得被误消费")
+}
+
+// TestWatch_SameTextSentTwiceMatchesTwice 验收⑤：同一文本连发两次各有条
+// 目，两行各消费一条；条目耗尽后同文本行照旧判外部（不过度认领）。
+func TestWatch_SameTextSentTwiceMatchesTwice(t *testing.T) {
+	m, up := newWatchManager(t, nil)
+	folder := startOf(m)
+	sess := &managedSession{rowID: "row-38e", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
+	w := m.newWatcher(sess)
+	w.pollOnce()
+	m.registerSentPrompt(sess, "重复提示")
+	m.registerSentPrompt(sess, "重复提示")
+	require.Len(t, sentPromptTextsOf(t, m, sess), 2, "两次发送应各有条目")
+
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "dup-1", "2026-12-14T21:00:00Z", "重复提示"),
+		userLine(watchSID, "dup-2", "2026-12-14T21:00:05Z", "重复提示"))
+	w.pollOnce()
+	assert.Empty(t, foreignUploads(up.snapshot()), "两行都应按文本认领（各消费一条）")
+	assert.Empty(t, systemNotes(up.snapshot()))
+
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "dup-3", "2026-12-14T21:01:00Z", "重复提示"))
+	w.pollOnce()
+	require.Len(t, foreignUploads(up.snapshot()), 1, "条目耗尽后同文本行照旧判外部")
+	assert.Empty(t, sentPromptTextsOf(t, m, sess), "条目应恰好耗尽")
+}
+
+// TestWatch_SentPromptTTLExpires 验收④：条目超过 TTL 剔除——过期后同文本
+// 的行不再被认领（照旧判外部）；测试缝 SessionConfig.SentPromptTTL 收窄。
+func TestWatch_SentPromptTTLExpires(t *testing.T) {
+	m, up := newWatchManager(t, func(c *SessionConfig) { c.SentPromptTTL = 20 * time.Millisecond })
+	folder := startOf(m)
+	sess := &managedSession{rowID: "row-38d", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
+	w := m.newWatcher(sess)
+	w.pollOnce()
+	m.registerSentPrompt(sess, "过期提示")
+	require.Len(t, sentPromptTextsOf(t, m, sess), 1, "登记应生效")
+	time.Sleep(60 * time.Millisecond) // 超过 TTL
+
+	appendLines(t, m, folder, watchSID,
+		userLine(watchSID, "foreign-38d", "2026-12-14T20:00:00Z", "过期提示"))
+	w.pollOnce()
+	require.Len(t, foreignUploads(up.snapshot()), 1, "过期条目不再认领同文本行")
+	assert.Empty(t, sentPromptTextsOf(t, m, sess), "过期条目应被剔除")
+}
+
+// TestSentPrompt_TrimmedMatch 补充（票 38）：比对两侧都 TrimSpace——
+// transcript 行的文本形态与 stdin 文本可能有首尾空白差异。
+func TestSentPrompt_TrimmedMatch(t *testing.T) {
+	m, _ := newTestManager(t, nil)
+	sess := &managedSession{known: map[string]bool{}}
+	m.registerSentPrompt(sess, "带首尾空白的提示  ")
+	m.mu.Lock()
+	hit := m.takeSentPromptLocked(sess, []string{"带首尾空白的提示"})
+	m.mu.Unlock()
+	assert.True(t, hit, "TrimSpace 后应命中")
+	m.mu.Lock()
+	n := len(sess.sentPrompts)
+	m.mu.Unlock()
+	assert.Equal(t, 0, n, "命中条目应移除")
+}
+
+// TestSentPrompt_RegisteredAtWriteSites 验收⑥：本代理亲手交给 claude 的每
+// 处写入都在成功时登记条目——spawn 首条提示、无首条消息 resume 的首轮直写
+// （awaitingFirstInput 分支）、idle 直写、spawning 队列的 result 放行。
+func TestSentPrompt_RegisteredAtWriteSites(t *testing.T) {
+	assertRegistered := func(t *testing.T, m *SessionManager, rowID, text string) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			m.mu.Lock()
+			sess := m.sessions[rowID]
+			m.mu.Unlock()
+			if sess == nil {
+				return false
+			}
+			for _, s := range sentPromptTextsOf(t, m, sess) {
+				if s == text {
+					return true
+				}
+			}
+			return false
+		}, 5*time.Second, 5*time.Millisecond, "写入成功的提示 %q 应登记为已发提示", text)
+	}
+
+	t.Run("spawn first message", func(t *testing.T) {
+		// 拉长首条 init/回显的延迟：条目在回放到达即被移除（票 38 语义），
+		// 断言必须在 idle 之前（等 idle 就是等回放把条目消费掉）。
+		t.Setenv("FAKE_CLAUDE_INIT_DELAY_MS", "500")
+		m, up := newTestManager(t, nil)
+		startSession(t, m, startOf(m), "row-reg", "sid-1", "首条提示")
+		assertRegistered(t, m, "row-reg", "首条提示")
+		waitForState(t, up, agentserver.SessionStateIdle, 10*time.Second)
+	})
+
+	t.Run("awaiting first input direct write", func(t *testing.T) {
+		t.Setenv("FAKE_CLAUDE_INIT_DELAY_MS", "500")
+		m, _ := newTestManager(t, nil)
+		folder := startOf(m)
+		m.HandleCommand(agentserver.Frame{
+			Type: agentserver.FrameSessionResume, SessionRowID: "row-reg",
+			ClaudeSessionID: "sid-1", Cwd: folder, // 不带 Text：awaitingFirstInput
+		})
+		m.HandleCommand(agentserver.Frame{
+			Type: agentserver.FrameMessageSend, SessionRowID: "row-reg", Text: "首轮直写",
+		})
+		assertRegistered(t, m, "row-reg", "首轮直写")
+	})
+
+	t.Run("idle direct write", func(t *testing.T) {
+		t.Setenv("FAKE_CLAUDE_INIT_DELAY_MS", "500")
+		m, up := newTestManager(t, nil)
+		folder := startOf(m)
+		startSession(t, m, folder, "row-reg", "sid-1", "第一条")
+		waitForState(t, up, agentserver.SessionStateIdle, 10*time.Second)
+		m.HandleCommand(agentserver.Frame{
+			Type: agentserver.FrameMessageSend, SessionRowID: "row-reg", Text: "idle 直写",
+		})
+		assertRegistered(t, m, "row-reg", "idle 直写")
+	})
+
+	t.Run("queue released at result", func(t *testing.T) {
+		t.Setenv("FAKE_CLAUDE_INIT_DELAY_MS", "600")
+		m, _ := newTestManager(t, nil)
+		folder := startOf(m)
+		startSession(t, m, folder, "row-reg", "sid-1", "首条")
+		m.HandleCommand(agentserver.Frame{
+			Type: agentserver.FrameMessageSend, SessionRowID: "row-reg", Text: "排队消息",
+		})
+		assertRegistered(t, m, "row-reg", "排队消息")
 	})
 }

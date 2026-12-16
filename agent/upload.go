@@ -94,27 +94,52 @@ func userMessages(ev claudeEvent) []uploadMessage {
 	return msgs
 }
 
+// stopTurnSubtype 是“代理侧请求的停止”在轮次结束行里的 subtype 文案（票 39
+// 契约：与成功态同一模板，只是 subtype 换成中文“已停止”，不带 errors 附言；
+// 网页侧按这个固定格式收敛）。
+const stopTurnSubtype = "已停止"
+
+// turnEndText 折算轮次结束系统行的正文（票 34 的固定模板；票 39 的“已停止”
+// 形态共用同一模板，保证两侧对账同一把尺子）。
+func turnEndText(subtype string, numTurns int, durationMS int64) string {
+	return fmt.Sprintf("本轮结束（%s，%d 轮，耗时 %.1fs）", subtype, numTurns, float64(durationMS)/1000)
+}
+
 // resultMessages 折算 result 事件：轮边界以 system 角色透出（web 端三种
 // 角色气泡都渲染）；错误结果附 errors（排障可见）。
 func resultMessages(ev claudeEvent) []uploadMessage {
-	var b strings.Builder
-	fmt.Fprintf(&b, "本轮结束（%s，%d 轮，耗时 %.1fs）",
-		ev.Subtype, ev.NumTurns, float64(ev.DurationMS)/1000)
+	text := turnEndText(ev.Subtype, ev.NumTurns, ev.DurationMS)
 	if ev.IsError && len(ev.Errors) > 0 {
-		fmt.Fprintf(&b, "：%s", strings.Join(ev.Errors, "；"))
+		text = fmt.Sprintf("%s：%s", text, strings.Join(ev.Errors, "；"))
 	}
-	return []uploadMessage{{Role: "system", ContentType: "text", Text: b.String()}}
+	return []uploadMessage{{Role: "system", ContentType: "text", Text: text}}
 }
+
+// stoppedResultMessages 折算“由代理侧请求的停止”收尾的 result（票 39，
+// spec 决策 47）：用户自己点的停止不是错误——与成功态同一模板、subtype 换
+// 成“已停止”，不带 errors 附言（CLI 的原始诊断不进对话时间线）；真实错误
+// 的轮次不走这里，完整原文照旧（票 34 的规则不变）。
+func stoppedResultMessages(ev claudeEvent) []uploadMessage {
+	return []uploadMessage{{Role: "system", ContentType: "text", Text: turnEndText(stopTurnSubtype, ev.NumTurns, ev.DurationMS)}}
+}
+
+// toolResultPrefix/toolErrorPrefix 是 tool_result 摘要的两种前缀（票 11 的
+// 文本契约，toolResultSummary 产出）；票 39 的工具打断变体只可能藏在这两
+// 种摘要里，stopmarker.go 按前缀识别。
+const (
+	toolResultPrefix = "工具结果："
+	toolErrorPrefix  = "工具出错："
+)
 
 // toolResultSummary 把 tool_result 折成一行（票 11）：错误标出，JSON 数组
 // 折成条数式描述（前端折叠展示，完整结果不出代理），其余文本一行化截断
 // 到 ~80 字。
 func toolResultSummary(b claudeBlock) string {
-	prefix := "工具结果"
+	prefix := toolResultPrefix
 	if b.IsError {
-		prefix = "工具出错"
+		prefix = toolErrorPrefix
 	}
-	return truncate(fmt.Sprintf("%s：%s", prefix, compactResultText(b.Text)), resultSummaryLimit)
+	return truncate(prefix+compactResultText(b.Text), resultSummaryLimit)
 }
 
 // compactResultText 把结果正文折成短摘要：能 parse 成 JSON 数组时改条数式

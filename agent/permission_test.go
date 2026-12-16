@@ -6,6 +6,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -213,12 +215,21 @@ func TestSessionPermissionRelay_DenyWithMessage(t *testing.T) {
 }
 
 // deny_interrupt：决策 deny 另带 Interrupt → 先写 deny 回执、再补发
-// interrupt 控制帧打断当前轮。
+// interrupt 控制帧打断当前轮（票 39：打断痕迹与收尾 result 走“已停止”
+// 白话形态——权限卡已在上方说明“拒绝并停止”，标签刻意共用，见
+// stopmarker.go）。
 func TestSessionPermissionRelay_DenyInterruptAlsoInterrupts(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_PERMISSIONS", "1")
 	t.Setenv("FAKE_CLAUDE_TOOL", "Write")
 	t.Setenv("FAKE_CLAUDE_TOOL_INPUT", `{"file_path":"C:/work/demo/a.txt","content":"hi"}`)
+	// INTERRUPT_MARKER 让假 claude 同步补发 INTERRUPT_RECEIVED（补发 interrupt
+	// 控制帧的断言）；INTERRUPT_ABORT 让握手期间到达的打断改出被打断的轮
+	// （真 CLI 的 Esc 语义，票 39 的“已停止”断言依赖）；STDIN_LOG 记录到
+	// 达序，钉住“deny 回执先于 interrupt 写入 claude”的顺序。
 	t.Setenv("FAKE_CLAUDE_INTERRUPT_MARKER", "1")
+	t.Setenv("FAKE_CLAUDE_INTERRUPT_ABORT", "1")
+	stdinLog := filepath.Join(t.TempDir(), "stdin.log")
+	t.Setenv("FAKE_CLAUDE_STDIN_LOG", stdinLog)
 	m, up := newRelayManager(t, func(frame agentserver.Frame) agentserver.Frame {
 		return agentserver.Frame{
 			Type:         agentserver.FramePermissionDecision,
@@ -233,8 +244,45 @@ func TestSessionPermissionRelay_DenyInterruptAlsoInterrupts(t *testing.T) {
 
 	frames := awaitState(t, up, agentserver.SessionStateIdle)
 	texts := uploadedTexts(frames)
-	assert.Contains(t, texts, "PERM_DENIED", "deny 回执先写")
 	assert.Contains(t, texts, "INTERRUPT_RECEIVED", "deny_interrupt 额外补发 interrupt 控制帧")
+	assert.Contains(t, texts, "工具出错：拒绝并停止", "deny 附言进了 tool_result（is_error，只挡这一次调用）")
+	assert.NotContains(t, texts, "[Request interrupted by user]", "打断标记不上传（票 39）")
+	turnEnds := turnEndLines(up.snapshot(), "row-int")
+	require.Len(t, turnEnds, 1, "被打断的轮应恰好一条轮次结束行，实际：%v", turnEnds)
+	assert.Regexp(t, `^本轮结束（已停止，\d+ 轮，耗时 \d+\.\ds）$`, turnEnds[0],
+		"deny_interrupt 的轮走“已停止”白话形态")
+
+	// 轮已收尾（idle 到位）：按假 claude 的 stdin 到达序断言写入顺序——
+	// deny 回执先于 interrupt 控制帧（拒绝回执与打断的先后是安全语义，
+	// 代码结构保证，这里钉住）。
+	kinds := stdinLogKinds(t, stdinLog)
+	denyIdx, interruptIdx := -1, -1
+	for i, k := range kinds {
+		if k == "control_response/success" && denyIdx < 0 {
+			denyIdx = i
+		}
+		if k == "control_request/interrupt" && interruptIdx < 0 {
+			interruptIdx = i
+		}
+	}
+	require.GreaterOrEqual(t, denyIdx, 0, "deny 回执应出现在 stdin 帧日志，实际：%v", kinds)
+	require.GreaterOrEqual(t, interruptIdx, 0, "interrupt 控制帧应出现在 stdin 帧日志，实际：%v", kinds)
+	require.Less(t, denyIdx, interruptIdx, "deny 回执先于 interrupt 写入 claude")
+}
+
+// stdinLogKinds 读假 claude 的 stdin 帧日志（FAKE_CLAUDE_STDIN_LOG，每行一
+// 个帧类别，到达序）。
+func stdinLogKinds(t *testing.T, path string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err, "假 claude 的 stdin 帧日志应已写出")
+	var out []string
+	for _, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 // 进程在等待决策期间退出：等待解除、会话收尾上报 exited——relay 协程

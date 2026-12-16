@@ -127,3 +127,22 @@ func TestLoadConfig_TranscriptWatchInterval(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, -time.Second, cfg.Security.TranscriptWatchInterval)
 }
+
+// TestLoadConfig_TranscriptWatchProbation 票 40：外部行判定的观察期 YAML
+// 未写落默认 15s；显式配置按 duration 解析（零值/负数 = 不设观察期，测试
+// 直连逃生门——loadConfig 只补零值）。
+func TestLoadConfig_TranscriptWatchProbation(t *testing.T) {
+	// 未写该键：默认 15s。
+	cfg, err := loadConfig("", Config{Server: "https://x", Token: "t"})
+	require.NoError(t, err)
+	assert.Equal(t, DefaultTranscriptWatchProbation, cfg.Security.TranscriptWatchProbation)
+
+	// 显式配置：duration 字面量解析。
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(
+		"server: https://x\ntoken: t\nsecurity:\n  transcript_watch_probation: 2s\n"), 0o600))
+	cfg, err = loadConfig(path, Config{})
+	require.NoError(t, err)
+	assert.Equal(t, 2*time.Second, cfg.Security.TranscriptWatchProbation)
+}
