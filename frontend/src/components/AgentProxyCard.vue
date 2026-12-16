@@ -25,7 +25,8 @@ const { t } = useI18n({ useScope: 'global' })
 const online = computed(() => props.proxy.online === true)
 
 // paused 是远程助手在本机急停（票 27）：卡片显示“已暂停”，对应对话禁用
-// 发送；缺键（旧服务端/离线）按未暂停处理。
+// 发送；缺键按未暂停处理——离线条目带最后上报值照常展示（票 36），只有
+// 旧服务端缺这个键。
 const paused = computed(() => props.proxy.paused === true)
 
 // folders 白名单根的去重副本（脏数据防御，folderOptions 同款）。

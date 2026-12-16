@@ -350,10 +350,14 @@ func TestWhitelistAnnounce_FingerprintKeptOfflineAndOverwrittenOnReconnect(t *te
 	}, time.Second, 5*time.Millisecond, "白名单上报应已登记")
 
 	// 下线：门禁读法失效（语义不变），快照保留最后已知 fp/require_signed/paused。
+	// 门禁直接轮询 Announced：Online 翻假与离线钩子（markOffline）之间隔着
+	// 注册表的锁间隙，盯着 Online 的断言之后紧跟读 Announced 可能读到 offline
+	// 尚未置真（潜伏竞态，票 36 评审指出）——同一等待条件收口成一个 Eventually。
 	h.conn1.peerClosed()
-	require.Eventually(t, func() bool { return !h.svc.Online(agentToken.ID) }, time.Second, 5*time.Millisecond)
-	_, ok := h.svc.Announced(agentToken.ID)
-	assert.False(t, ok, "离线后门禁读法失效（语义不变）")
+	require.Eventually(t, func() bool {
+		_, ok := h.svc.Announced(agentToken.ID)
+		return !ok
+	}, time.Second, 5*time.Millisecond, "连接下线后白名单门禁失效（语义不变）")
 	last, ok := h.svc.LastAnnounced(agentToken.ID)
 	require.True(t, ok, "离线后快照读法保留")
 	assert.Equal(t, "fp-machine-a", last.ProxyFP)

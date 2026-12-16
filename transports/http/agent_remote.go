@@ -40,7 +40,8 @@ type agentResumeReq struct {
 }
 
 // listProxies 处理 GET /agent/proxies（api.md 第 7 节）：当前用户全部有效
-// purpose=agent 的 Token 行，带在线状态、当前连接上报的白名单与运行中会话数。
+// purpose=agent 的 Token 行，带在线状态、最后上报的白名单快照（票 36：离线
+// 保留最后已知值）与运行中会话数。
 //
 // @Summary     代理面板
 // @Description 返回当前用户全部有效的代理接入（purpose=agent 的 Token）：agent_id 是 Token 的 public_id（与 WS auth_ok 一致），online 取注册表；folders/proxy_fp/require_signed/paused 是代理最后上报的快照（票 36：离线保留最后已知值，网页签名态跨断线稳定；从未上报的 Token 为空数组/空串），running_sessions 是该 Token 名下 state=running 且未结束的会话数（票 16：空闲 idle 不算“运行中”）。无代理时返回空数组。该端点不依赖代理在线。

@@ -66,17 +66,19 @@ type agentFrame struct {
 	Approval      *agentApproval    `json:"approval,omitempty"`
 	ProxyFP       string            `json:"proxy_fp,omitempty"`
 	RequireSigned string            `json:"require_signed,omitempty"`
-	Nonce         string            `json:"nonce,omitempty"`
-	ExpiresAt     int64             `json:"expires_at,omitempty"`
-	ProxySig      string            `json:"proxy_sig,omitempty"`
-	DeviceName    string            `json:"device_name,omitempty"`
-	ClientPubKey  string            `json:"client_pubkey,omitempty"`
-	ClientProof   string            `json:"client_proof,omitempty"`
-	DeviceID      string            `json:"device_id,omitempty"`
-	ProxyPubKey   string            `json:"proxy_pubkey,omitempty"`
-	ProxyProof    string            `json:"proxy_proof,omitempty"`
-	PairOK        bool              `json:"ok,omitempty"`
-	Devices       []agentPairedDev  `json:"devices,omitempty"`
+	// 票 27 的本机急停字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
+	Paused       bool             `json:"paused,omitempty"`
+	Nonce        string           `json:"nonce,omitempty"`
+	ExpiresAt    int64            `json:"expires_at,omitempty"`
+	ProxySig     string           `json:"proxy_sig,omitempty"`
+	DeviceName   string           `json:"device_name,omitempty"`
+	ClientPubKey string           `json:"client_pubkey,omitempty"`
+	ClientProof  string           `json:"client_proof,omitempty"`
+	DeviceID     string           `json:"device_id,omitempty"`
+	ProxyPubKey  string           `json:"proxy_pubkey,omitempty"`
+	ProxyProof   string           `json:"proxy_proof,omitempty"`
+	PairOK       bool             `json:"ok,omitempty"`
+	Devices      []agentPairedDev `json:"devices,omitempty"`
 }
 
 // agentCommandAuth 是指令签名信封的黑盒视图（票 24）。

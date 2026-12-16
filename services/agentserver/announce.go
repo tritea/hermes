@@ -86,7 +86,7 @@ func (s *Service) Announced(tokenID string) (AnnouncedWhitelist, bool) {
 		return AnnouncedWhitelist{}, false
 	}
 	// 返回副本：调用方改切片不能改到登记值（不可变原则）。
-	return copyOf(got.whitelist), true
+	return copyWhitelist(got.whitelist), true
 }
 
 // LastAnnounced 取某 Token 最后一次上报的白名单（票 36）：离线也返回——
@@ -102,11 +102,11 @@ func (s *Service) LastAnnounced(tokenID string) (AnnouncedWhitelist, bool) {
 	if !ok {
 		return AnnouncedWhitelist{}, false
 	}
-	return copyOf(got.whitelist), true
+	return copyWhitelist(got.whitelist), true
 }
 
-// copyOf 返回登记内容的副本（不可变原则：调用方改切片不能改到登记值）。
-func copyOf(w AnnouncedWhitelist) AnnouncedWhitelist {
+// copyWhitelist 返回登记内容的副本（不可变原则：调用方改切片不能改到登记值）。
+func copyWhitelist(w AnnouncedWhitelist) AnnouncedWhitelist {
 	return AnnouncedWhitelist{
 		Folders:       append([]string(nil), w.Folders...),
 		ClaudeVersion: w.ClaudeVersion,

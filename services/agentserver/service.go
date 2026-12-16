@@ -167,7 +167,8 @@ func New(cfg Config) *Service {
 	}
 	pairTimeout := cfg.PairTimeout
 	maxUnauth := cfg.MaxUnauthPerIP
-	// 下线回调：清除白名单登记 + 把该 Token 名下未结束的会话标记结束
+	// 下线回调：白名单登记降级为离线快照（票 36：不再整条清除，最后上报
+	// 保留给网页快照/签名态）+ 把该 Token 名下未结束的会话标记结束
 	// （“代理重启后 web 显示离线”，票 02 验收）。代理重连后会重新上报
 	// 白名单与会话状态，最终一致；连接抖动的瞬间误标会被重连上报纠正。
 	svc := &Service{

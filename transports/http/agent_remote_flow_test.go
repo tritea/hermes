@@ -138,7 +138,7 @@ func TestAgentProxies_OfflineEntryKeepsLastAnnouncedSnapshot(t *testing.T) {
 	authenticate(t, ws, plain)
 	writeAgentFrame(t, ws, agentFrame{Type: "whitelist.announce", Seq: 1,
 		Folders:       []string{`C:/work/demo`, `C:/work/other`},
-		ClaudeVersion: "2.1.91", ProxyFP: "fp-machine-a", RequireSigned: "all"})
+		ClaudeVersion: "2.1.91", ProxyFP: "fp-machine-a", RequireSigned: "all", Paused: true})
 	waitAnnounced(t, k, tokenID)
 
 	type proxyRow struct {
@@ -147,6 +147,7 @@ func TestAgentProxies_OfflineEntryKeepsLastAnnouncedSnapshot(t *testing.T) {
 		Folders       []string `json:"folders"`
 		ProxyFP       string   `json:"proxy_fp"`
 		RequireSigned string   `json:"require_signed"`
+		Paused        bool     `json:"paused"`
 	}
 	readProxies := func(access string) []proxyRow {
 		t.Helper()
@@ -157,13 +158,14 @@ func TestAgentProxies_OfflineEntryKeepsLastAnnouncedSnapshot(t *testing.T) {
 		return items
 	}
 
-	// 在线：fp/require_signed 照常展示。
+	// 在线：fp/require_signed/paused 照常展示。
 	online := readProxies(access)
 	require.Len(t, online, 1)
 	assert.Equal(t, publicID, online[0].AgentID)
 	assert.True(t, online[0].Online)
 	assert.Equal(t, "fp-machine-a", online[0].ProxyFP)
 	assert.Equal(t, "all", online[0].RequireSigned)
+	assert.True(t, online[0].Paused, "在线条目带最后上报的急停状态（票 27）")
 
 	// 代理下线：online=false，最后上报的快照保留。
 	_ = ws.Close(websocket.StatusNormalClosure, "agent quit")
@@ -176,6 +178,7 @@ func TestAgentProxies_OfflineEntryKeepsLastAnnouncedSnapshot(t *testing.T) {
 	assert.False(t, offline[0].Online, "离线条目 online=false（语义不变）")
 	assert.Equal(t, "fp-machine-a", offline[0].ProxyFP, "离线条目保留最后上报的指纹（票 36）")
 	assert.Equal(t, "all", offline[0].RequireSigned, "离线条目保留最后的签名档位（票 36）")
+	assert.True(t, offline[0].Paused, "离线条目保留最后的急停状态（票 36 快照保留）")
 	assert.Equal(t, []string{`C:/work/demo`, `C:/work/other`}, offline[0].Folders, "离线条目保留最后上报的白名单（票 36）")
 
 	// 从未上报过的 Token：快照空值（fp 空 → 网页按未配对待，不能凭空出现）。
