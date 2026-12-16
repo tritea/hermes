@@ -18,11 +18,14 @@ export const routes: RouteRecordRaw[] = [
   { path: '/history', name: 'history', component: () => import('@/views/HistoryView.vue') },
   { path: '/requests/:id', name: 'request-detail', component: () => import('@/views/RequestDetailView.vue') },
   { path: '/notices/:id', name: 'notice-detail', component: () => import('@/views/NoticeDetailView.vue') },
-  { path: '/sessions', name: 'sessions', component: () => import('@/views/SessionsView.vue') },
+  // 票 45：会话页合成一个聊天工具——/sessions 重定向到 /chat（旧书签与
+  // 外部深链照常到达），会话详情 /sessions/:id 保留（从对话页头部进入）。
+  // 页内不再有钻取层级：列表与对话只由路由决定，返回键永远由路由处理。
+  { path: '/sessions', name: 'sessions', redirect: '/chat' },
   { path: '/sessions/:id', name: 'session-detail', component: () => import('@/views/SessionDetailView.vue') },
-  // 对话工作台（remote-agent 票 08）：独立对话视图 + 左侧列表可切换；
-  // /sessions/:id?tab=chat 深链由详情页重定向到这里（会话非远程时留在
-  // 详情页收件箱）。id 可省略：窄屏从对话态返回列表态就是 /chat。
+  // 聊天页（remote-agent 票 08；票 45 起是唯一的会话界面）：/chat = 侧栏
+  // （宽屏右侧空态引导），/chat/:id = 对话（宽屏左栏仍是侧栏，窄屏只显示
+  // 对话，返回键回到 /chat）。id 省略即列表态。
   { path: '/chat/:id?', name: 'chat-workspace', component: () => import('@/views/ChatWorkspaceView.vue') },
   { path: '/tokens', name: 'tokens', component: () => import('@/views/TokensView.vue') },
   { path: '/tokens/new', name: 'token-new', component: () => import('@/views/TokenNewView.vue') },

@@ -19,7 +19,9 @@ export default defineConfig({
         short_name: 'Hermes',
         description: 'Hermes 收件箱：处理待确认的事项、查看会话与提醒',
         start_url: '/',
+        // 票 45：装到主屏幕后不带浏览器界面、按竖屏使用（聊天工具形态）。
         display: 'standalone',
+        orientation: 'portrait',
         background_color: '#ffffff',
         theme_color: '#4f5be7',
       },

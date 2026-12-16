@@ -16,6 +16,7 @@ vi.mock('@/api/endpoints', () => ({
 }))
 
 import { login, logout, me } from '@/api/endpoints'
+import { folderIndexCache, resumablePageCache } from '@/components/chatSidebarCache'
 import { useAuthStore } from '@/stores/auth'
 
 const mocked = {
@@ -108,6 +109,21 @@ describe('auth store', () => {
 
     await expect(auth.signOut()).resolves.toBeUndefined()
     expect(window.localStorage.getItem('hermes.refresh_token')).toBeNull()
+  })
+
+  // 票 45 评审：登出后侧栏的小缓存（文件夹索引与各目录分页）不能留在
+  // 内存里——换账号登录时不该看到上一个账号的目录。
+  it('signOut 清空侧栏小缓存', async () => {
+    folderIndexCache.set('ag-1', [{ folder: '/x/hermes', count: 3 }])
+    resumablePageCache.set('ag-1|/x/hermes', { items: [], total: 3, offset: 0, limit: 50 })
+    mocked.logout.mockResolvedValue(undefined)
+    const auth = useAuthStore()
+    auth.applyIssued(issued())
+
+    await auth.signOut()
+
+    expect(folderIndexCache.get('ag-1')).toBeUndefined()
+    expect(resumablePageCache.get('ag-1|/x/hermes')).toBeUndefined()
   })
 
   it('bootstrap 有凭证时拉用户视图；无凭证不发请求', async () => {

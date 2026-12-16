@@ -260,7 +260,9 @@ async function cancel(item: Instruction): Promise<void> {
 }
 
 function goBack(): void {
-  router.push('/sessions')
+  // 票 45：会话列表就是聊天页 /chat（/sessions 只剩重定向，这里直接去
+  // 真正的列表，不绕一跳）。
+  router.push('/chat')
 }
 </script>
 

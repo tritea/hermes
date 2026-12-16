@@ -1,31 +1,30 @@
 <script setup lang="ts">
-// 对话工作台（remote-agent 票 08 + 票 15，spec 3.5/4.4/决策 21）：点开一
-// 个会话进入独立对话视图——桌面（≥900px）双栏，左栏会话列表随点随切（路
-// 由参数 /chat/:id 驱动，不整页刷新），右侧全高聊天主区（messenger 气泡
-// + 贴底跟随 + 流式气泡，见 SessionChatPanel）；窄屏单栏两态（列表 ↔ 对
-// 话，返回按钮回列表）。
+// 对话工作台（remote-agent 票 08 + 票 15；票 45 起侧栏即聊天工具的唯一
+// 列表）：桌面（≥900px）双栏——左栏是聊天侧栏（ChatSidebar：页签、助手
+// 条、文件夹树、懒加载、动作面板），右栏是全高聊天主区（messenger 气泡
+// + 贴底跟随 + 流式气泡，见 SessionChatPanel）；窄屏单栏两态（/chat 是
+// 侧栏占满，/chat/:id 只显示对话，返回键回 /chat）。
 //
-// 数据复用：列表走 listClaudeSessions（与 /sessions 同一来源），行要素
-// 复用 chatWorkspaceModel/formatRelative；会话详情只在选中时拉一次
-// getClaudeSession——面板需要 running/ended。会话界面统一（票 15）：不再
-// 按 source gate——所有会话渲染同一面板；hook 会话的消息流呈现过程痕迹
-// （面板的权限痕迹拉取按会话行 ID 工作，天然可用），composer 区域经插槽
-// 换成 ChatForkCard（分叉续开卡，ADR-0014）。目标代理从代理面板的在线代
-// 理里选（pickForkAgent）；分叉成功 replace 到分叉出的新会话行——新行即
-// 代理托管会话，对话立即可用。“新建远程会话”入口跳回 /sessions：完整的
-// 代理面板（在线状态、白名单、可续开列表）在那里，这里只保留轻量入口。
+// 票 45 的关键修复：页内不再有任何层级状态（原 /sessions 钻取 L1/L2/L3 与
+// 窄屏“隐藏列表头”逻辑整体移除），列表与对话只由路由决定——从对话返回
+// 永远是“重新渲染的完整侧栏”，不会出现只剩半截的列表页。
+//
+// 会话详情只在选中时拉一次 getClaudeSession——面板需要 running/ended。
+// 会话界面统一（票 15）：所有会话渲染同一面板；hook 会话的 composer 经
+// 插槽换成 ChatForkCard（分叉续开卡，ADR-0014）。目标助手从助手面板的
+// 在线项里选（pickForkAgent）；分叉成功 replace 到分叉出的新会话行。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showConfirmDialog, showToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { getClaudeSession, listAgentProxies, listClaudeSessions, resumeAgentSession } from '@/api/endpoints'
+import { getClaudeSession, listAgentProxies, resumeAgentSession } from '@/api/endpoints'
 import { requestSummarySchema } from '@/api/schema'
-import type { AgentProxy, SessionDetail, SessionSummary, StreamEvent } from '@/api/schema'
+import type { AgentProxy, SessionDetail, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import AppHeader from '@/components/AppHeader.vue'
 import ChatForkCard from '@/components/ChatForkCard.vue'
-import ChatSessionList from '@/components/ChatSessionList.vue'
+import ChatSidebar from '@/components/ChatSidebar.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import SessionChatPanel from '@/components/SessionChatPanel.vue'
 import { pickForkAgent, sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
@@ -35,41 +34,35 @@ import { findProxyByTokenName, proxySigningStateOf, UNSIGNED_STATE } from '@/sec
 import type { ProxySigningState } from '@/security/sessionSigning'
 import { useRealtimeStore } from '@/stores/realtime'
 
-// WIDE_QUERY 桌面双栏断点：≥900px 双栏，窄屏单栏两态。CHROME_QUERY 是
-// 全局导航断点（≥1024px 出侧栏）：/chat 不在底部标签栏的页面清单里，
-// 断点之下的列表态需要一个返回箭头，不然进得来出不去。
+// WIDE_QUERY 桌面双栏断点：≥900px 双栏，窄屏单栏两态（票 45）。
 const WIDE_QUERY = '(min-width: 900px)'
-const CHROME_QUERY = '(min-width: 1024px)'
 
 const { t } = useI18n({ useScope: 'global' })
 const route = useRoute()
 const router = useRouter()
 // 实时事件是工作台状态保真的唯一通道（ui 评审修复 5①）：服务端不发
-// session.updated，会话状态的 running→idle 迁移只能靠轮次信号重拉详情。
+// session.updated，会话状态的 running→idle 迁移只能靠轮次信号重拉详情；
+// 侧栏的列表徽标也靠同一信号静默重拉（refreshToken 计数）。
 const realtime = useRealtimeStore()
 
 const sessionID = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
 
-type ListState = 'loading' | 'ready' | 'error'
+// listVersion 侧栏列表的刷新计数：本会话的轮次信号到达时 +1，侧栏据此
+// 静默重拉第一页（票 45；面板详情走 refreshSessionQuiet）。
+const listVersion = ref(0)
 
-const listState = ref<ListState>('loading')
-const sessions = ref<SessionSummary[]>([])
 // session 选中会话的详情：对话面板按它取 running/ended 与来源；404 表示
 // 未知或不属于当前用户（api.md 第 2 节），普通失败给可重试错误态。
 const session = ref<SessionDetail | null>(null)
 const sessionMissing = ref(false)
 const sessionLoadFailed = ref(false)
 
-// isWide/hasChrome 由 matchMedia 驱动；matchMedia 不可用的环境（旧内核/
-// 测试桩缺失）按窄屏收——单栏有返回按钮兜底，布局不塌。
+// isWide 由 matchMedia 驱动；不可用的环境（旧内核/测试桩缺失）按窄屏收。
 const isWide = ref(false)
-const hasChrome = ref(false)
 let wideList: MediaQueryList | null = null
-let chromeList: MediaQueryList | null = null
 
 function onMediaChange(): void {
   if (wideList !== null) isWide.value = wideList.matches
-  if (chromeList !== null) hasChrome.value = chromeList.matches
 }
 
 function onList(list: MediaQueryList): void {
@@ -85,17 +78,13 @@ function offList(list: MediaQueryList): void {
 function watchMedia(): void {
   if (typeof window.matchMedia !== 'function') return
   wideList = window.matchMedia(WIDE_QUERY)
-  chromeList = window.matchMedia(CHROME_QUERY)
   onMediaChange()
   onList(wideList)
-  onList(chromeList)
 }
 
 function unwatchMedia(): void {
   if (wideList !== null) offList(wideList)
-  if (chromeList !== null) offList(chromeList)
   wideList = null
-  chromeList = null
 }
 
 // 双栏/两态的显示条件：桌面两栏都在；窄屏按是否选中会话二选一。
@@ -271,19 +260,6 @@ const mainTitle = computed(() => {
 // 不渲染。
 const mainShortKey = computed(() => (sessionID.value === '' ? '' : (session.value?.short_key ?? '')))
 
-// loadList 拉会话列表：失败给可重试错误态（列表是工作台的另一半，不能
-// 静默空着）。
-async function loadList(): Promise<void> {
-  listState.value = 'loading'
-  try {
-    sessions.value = await listClaudeSessions()
-    listState.value = 'ready'
-  } catch (err) {
-    listState.value = 'error'
-    showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
-  }
-}
-
 // loadSession 拉选中会话的详情：切会话先回未加载态（旧详情不能串给新会话）。
 // pending 徽标一并归零：新面板挂载后会按自己的拉取结果重新上报。
 async function loadSession(): Promise<void> {
@@ -305,10 +281,25 @@ async function loadSession(): Promise<void> {
   }
 }
 
-// select 点行切换：同会话不重复导航；路由参数驱动，组件按 sessionID 响应。
-function select(id: string): void {
-  if (id === sessionID.value) return
+// openConversation 侧栏点开一条对话（含续开/接管后的新行 ID）：同会话不
+// 重复导航；路由参数驱动，组件按 sessionID 响应。
+function openConversation(id: string): void {
+  if (id === '' || id === sessionID.value) return
   void router.push(`/chat/${id}`)
+}
+
+// isTurnFinishedNotice 一轮结束提醒（ticket 09）：载荷 kind=turn_finished。
+// 列表态没有本会话可对照，只按事件类型认（评审）。
+function isTurnFinishedNotice(ev: StreamEvent): boolean {
+  if (ev.type !== StreamEventType.NoticeCreated) return false
+  if (ev.payload === null || typeof ev.payload !== 'object') return false
+  return (ev.payload as Record<string, unknown>).kind === 'turn_finished'
+}
+
+// isListTurnSignal 列表态（/chat）下值得重拉侧栏的轮次信号：新消息落库或
+// 一轮结束（会话状态/提醒数变了）。
+function isListTurnSignal(ev: StreamEvent): boolean {
+  return ev.type === StreamEventType.AgentMessage || isTurnFinishedNotice(ev)
 }
 
 // touchesCurrentSession 选出“本会话有轮次进展”的事件（ui 评审修复 5①，
@@ -370,29 +361,14 @@ async function refreshSessionQuiet(): Promise<void> {
   }
 }
 
-// refreshListQuiet 静默重拉列表：只换数据不动加载态（列表不闪 loading，
-// 行徽标随轮次迁移保真）。失败保留旧行——列表是次级展示，旧行仍可读，
-// 不弹提示抢主区的报错位；下一条轮次信号再试（best-effort，注释即契约）。
-async function refreshListQuiet(): Promise<void> {
-  try {
-    sessions.value = await listClaudeSessions()
-  } catch {
-    // best-effort：静默失败可接受。
-  }
-}
-
-// goList 窄屏对话态返回列表；goSessions 去会话页签（完整代理面板所在）。
+// goList 窄屏对话态返回列表（票 45：列表就是 /chat，路由决定一切）。
 function goList(): void {
   void router.push('/chat')
 }
 
-function goSessions(): void {
-  void router.push('/sessions')
-}
-
 // seenEventSeq 记挂载时刻的事件水位：轮次信号只对挂载之后新到的事件反
-// 应（与对话面板同一初始化次序，历史事件由挂载时的 loadSession/loadList
-// 拉平，不需要再反应一次）。
+// 应（与对话面板同一初始化次序，历史事件由挂载时的详情/列表拉平，不需要
+// 再反应一次）。
 let seenEventSeq = 0
 
 // proxyPoll 是代理面板的轻量轮询（票 27）：急停状态切换没有用户事件
@@ -403,7 +379,6 @@ let proxyPoll: ReturnType<typeof setInterval> | null = null
 onMounted(() => {
   watchMedia()
   seenEventSeq = realtime.lastSeq
-  void loadList()
   void loadSession()
   proxyPoll = setInterval(() => {
     if (sessionID.value !== '') void loadProxies().then(refreshSigningState)
@@ -432,7 +407,12 @@ watch(
     seenEventSeq = realtime.lastSeq
     if (fresh.some(touchesCurrentSession)) {
       void refreshSessionQuiet()
-      void refreshListQuiet()
+      // 列表徽标同拍保真：侧栏按这个计数静默重拉第一页（票 45）。
+      listVersion.value += 1
+    } else if (sessionID.value === '' && fresh.some(isListTurnSignal)) {
+      // 评审：列表态（/chat）没有“本会话”，只看得到全局轮次信号——任何
+      // agent.message 或一轮结束提醒都该让侧栏徽标收敛。
+      listVersion.value += 1
     }
     // 票 27：建会话/续开被拒的 toast（事务性提示；状态徽标由上面的
     // 详情重拉收敛到“已结束”）。
@@ -447,38 +427,20 @@ watch(
 </script>
 
 <template>
-  <div class="chat-workspace" data-testid="chat-workspace">
-    <!-- 左栏：会话列表。桌面常驻；窄屏只在未选中会话（列表态）时显示。 -->
-    <aside v-if="showSide" class="chat-workspace__side" data-testid="chat-side">
-      <div class="chat-workspace__side-head">
-        <!-- 全局导航不在场（<1024px）时给返回箭头：/chat 不在底部标签栏
-             的页面清单里，列表态不能进得来出不去。 -->
-        <button
-          v-if="!hasChrome"
-          type="button"
-          class="chat-workspace__side-back"
-          :aria-label="t('common.back')"
-          data-testid="chat-side-back"
-          @click="goSessions"
-        >
-          <van-icon name="arrow-left" />
-        </button>
-        <h1 class="chat-workspace__side-title">{{ t('sessions.title') }}</h1>
-        <van-button size="small" plain round type="primary" data-testid="chat-new-session" @click="goSessions">
-          {{ t('agentPanel.newSession') }}
-        </van-button>
-      </div>
-      <van-loading v-if="listState === 'loading'" class="chat-workspace__list-loading" />
-      <EmptyState v-else-if="listState === 'error'" compact :text="t('common.loadFailed')" data-testid="chat-list-error">
-        <van-button size="small" round plain type="primary" data-testid="chat-list-retry" @click="loadList">
-          {{ t('common.retry') }}
-        </van-button>
-      </EmptyState>
-      <van-empty v-else-if="sessions.length === 0" :description="t('sessions.empty')" data-testid="chat-list-empty" />
-      <div v-else class="chat-workspace__list-body">
-        <ChatSessionList :sessions="sessions" :currentID="sessionID" @select="select" />
-      </div>
-    </aside>
+  <div
+    class="chat-workspace"
+    :class="{ 'chat-workspace--list': !isWide && sessionID === '' }"
+    data-testid="chat-workspace"
+  >
+    <!-- 左栏：聊天侧栏（票 45）。桌面常驻；窄屏只在未选中会话（列表态，
+         即 /chat）时显示。侧栏自己管数据与懒加载，工作台只把当前行与刷新
+         计数传进去、接收“打开某条对话”。 -->
+    <ChatSidebar
+      v-if="showSide"
+      :current-id="sessionID"
+      :refresh-token="listVersion"
+      @open="openConversation"
+    />
 
     <!-- 主区：对话。桌面常驻（未选会话给选择提示）；窄屏只在选中（对话
          态）时显示，头部带返回按钮回列表。头部只留展示名，短编号降级成
@@ -553,74 +515,6 @@ watch(
   min-height: 0;
   background: var(--bg);
 
-  // 左栏（约 280px）：列表列，桌面常驻、窄屏占满。
-  &__side {
-    flex: 0 0 280px;
-    width: 280px;
-    min-width: 0;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    border-right: 1px solid var(--border);
-    background: var(--surface);
-  }
-
-  &__side-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-3);
-    border-bottom: 1px solid var(--border);
-  }
-
-  // 返回箭头（AppHeader 同款圆形按钮）：窄屏/无侧栏断点下的列表态出口。
-  &__side-back {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    width: 34px;
-    height: 34px;
-    border: none;
-    border-radius: 50%;
-    background: transparent;
-    color: var(--ink-2);
-    font-size: 18px;
-    cursor: pointer;
-    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
-
-    &:active {
-      background: var(--accent-tint);
-      color: var(--accent);
-    }
-  }
-
-  &__side-title {
-    flex: 1;
-    min-width: 0;
-    font-size: var(--fs-15);
-    font-weight: 600;
-    color: var(--ink-1);
-    margin: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  &__list-loading {
-    padding: var(--sp-6);
-    text-align: center;
-  }
-
-  &__list-body {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: var(--sp-3);
-  }
-
   // 主区：全高 flex 列——消息区吃掉剩余高度内部滚动（在 SessionChatPanel
   // 的 full 形态里），输入区贴底。
   &__main {
@@ -693,16 +587,17 @@ watch(
     }
   }
 
-  // 窄屏单栏两态：列表与对话各占满整幅。
+  // 窄屏单栏两态：侧栏与对话各占满整幅（侧栏宽度由 ChatSidebar 自己按
+  // 断点收——桌面 300px 固定列、窄屏占满）。
   @media (max-width: 899.98px) {
-    &__side {
-      flex: 1;
-      width: 100%;
-      border-right: none;
-    }
-
     &__body {
       padding: var(--sp-2) var(--sp-3) 0;
+    }
+
+    // 列表态（/chat）底部有全局标签栏（App 只在 /chat 精确路径显示）：
+    // 让出它的高度，100dvh 才不会把页面撑出一截可滚动的空白。
+    &--list {
+      height: calc(100dvh - 50px);
     }
   }
 }

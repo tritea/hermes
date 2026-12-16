@@ -173,20 +173,6 @@ export function pickForkAgent(proxies: readonly AgentProxy[], cwd: string): Fork
   return { state: 'ambiguous', agentId: '' }
 }
 
-// —— /sessions 钻取式入口（票 17，spec 决策 26）——
-// 代理层级只承载代理托管的会话：L2 根目录行的会话数与 L3 下半的活跃会话
-// 都按“cwd 子树内的 agent 会话”客户端过滤（列表字段已带 cwd/source，不新
-// 增请求）；hook 会话属“本机会话”区（决策 19/22 路径），不混进代理层级。
-
-// agentSessionsInSubtree 该子树内的代理托管会话：source=agent 且 cwd 在
-// root 子树内（pathInSubtree，票 15）。cwd 缺失（旧服务端）不猜测——进不
-// 了任何子树；root 为空串（未选根）返回空。全部新数组：输入数组与对象不
-// 被改动（不可变约定）。
-export function agentSessionsInSubtree(sessions: readonly SessionSummary[], root: string): SessionSummary[] {
-  if (root === '') return []
-  return sessions.filter((session) => isRemoteSession(session) && pathInSubtree(session.cwd ?? '', root))
-}
-
 // —— 会话区 UI 梳理（票 34，spec 决策 42）：代理显示名的整表判定 ——
 
 // agentNamesInUse 列表里实际使用的代理归属名集合（去重、去空、只数代理

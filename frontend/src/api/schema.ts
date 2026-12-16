@@ -518,6 +518,31 @@ export const agentDirSchema = z.object({
   path: z.string(),
 })
 
+// —— 票 45：聊天式侧栏的分页与文件夹索引（票 43 契约）——
+// 文件夹索引（GET /agent/folders?agent_id=）：有对话记录的目录与会话数，
+// 按路径排序；轻量索引，文件夹展开才取该目录自身的会话。
+export const agentFolderSchema = z.object({
+  folder: z.string(),
+  count: z.number().default(0),
+})
+
+// 分页回应（票 43）：可续开会话与子目录列举都改成对象形状
+// {items, total, offset, limit}；不带分页参数的旧调用仍拿数组（给未刷新
+// 的旧前端），新前端一律带分页参数、只按对象解析。
+export const resumablePageSchema = z.object({
+  items: z.array(resumableSessionSchema),
+  total: z.number().default(0),
+  offset: z.number().default(0),
+  limit: z.number().default(0),
+})
+
+export const agentDirPageSchema = z.object({
+  items: z.array(agentDirSchema),
+  total: z.number().default(0),
+  offset: z.number().default(0),
+  limit: z.number().default(0),
+})
+
 // —— 管理员（api.md 第 11 节，票 14） ——
 
 export const adminUserSchema = z.object({
@@ -653,6 +678,9 @@ export type AgentProxy = z.infer<typeof agentProxySchema>
 export type ResumableSession = z.infer<typeof resumableSessionSchema>
 export type AgentSessionCreated = z.infer<typeof agentSessionCreatedSchema>
 export type AgentDir = z.infer<typeof agentDirSchema>
+export type AgentFolder = z.infer<typeof agentFolderSchema>
+export type ResumablePage = z.infer<typeof resumablePageSchema>
+export type AgentDirPage = z.infer<typeof agentDirPageSchema>
 export type AdminUser = z.infer<typeof adminUserSchema>
 export type AdminSettings = z.infer<typeof adminSettingsSchema>
 export type AdminStats = z.infer<typeof adminStatsSchema>

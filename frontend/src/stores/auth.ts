@@ -15,6 +15,7 @@ import {
   verifyRegion,
 } from '@/api/endpoints'
 import { clearTokens, getRefreshToken, hasTokens, setTokens } from '@/api/storage'
+import { resetChatSidebarCache } from '@/components/chatSidebarCache'
 import type { IssuedLogin, User } from '@/api/schema'
 
 interface AuthState {
@@ -89,6 +90,10 @@ export const useAuthStore = defineStore('auth', {
       this.user = null
       this.signedIn = false
       clearTokens()
+      // 票 45 评审：登出时清空侧栏的小缓存（文件夹索引与各目录分页）——
+      // 换账号登录不该看到上一个账号的目录。两个退出入口（桌面侧栏与设置
+      // 页）都走这里，所以放在共享的 signOut 里。
+      resetChatSidebarCache()
       if (refreshToken !== null) {
         try {
           await logout(refreshToken)

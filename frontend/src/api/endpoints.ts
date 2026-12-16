@@ -7,9 +7,12 @@ import {
   adminStatsSchema,
   adminUserSchema,
   adminUsersListSchema,
+  agentDirPageSchema,
   agentDirSchema,
+  agentFolderSchema,
   agentProxySchema,
   agentSessionCreatedSchema,
+  resumablePageSchema,
   pairedDeviceSchema,
   auditListSchema,
   decisionResultSchema,
@@ -40,7 +43,8 @@ import type {
   AdminSettings,
   AdminStats,
   AdminUser,
-  AgentDir,
+  AgentDirPage,
+  AgentFolder,
   AgentProxy,
   AgentSessionCreated,
   PairedDevice,
@@ -54,7 +58,7 @@ import type {
   RequestDetail,
   RequestStats,
   RequestSummary,
-  ResumableSession,
+  ResumablePage,
   SessionDetail,
   SessionEvent,
   SessionSummary,
@@ -519,29 +523,81 @@ export function createAgentSession(input: AgentCreateInput): Promise<AgentSessio
   )
 }
 
-// listResumableSessions 拉某代理某白名单目录下的可续开会话（ADR-0014：
-// 代理扫描本地 transcripts，白名单外不扫）。interactive=true 的条目续开
-// 时必须分叉。
-export function listResumableSessions(agentId: string, folder: string): Promise<ResumableSession[]> {
-  const params = new URLSearchParams({ agent_id: agentId, folder })
+// AGENT_PAGE_LIMIT 是侧栏分页的默认页大小（票 45）：文件夹展开时一次取
+// 50 条，滚动到底再取下一页；新建对话的子目录列举同档。
+export const AGENT_PAGE_LIMIT = 50
+
+// PageQuery 是分页端点的查询参数（票 45，票 43 契约）：偏移、页大小，
+// 以及可续开查询的子树开关（subtree=false 只取该目录自己的对话）。
+export interface PageQuery {
+  offset?: number
+  limit?: number
+  subtree?: boolean
+}
+
+// pageParams 拼分页参数：新前端一律带 offset/limit（不带分页参数的旧形态
+// 只给未刷新的旧前端，这里不依赖）。
+function pageParams(query: PageQuery): { offset: number; limit: number } {
+  return {
+    offset: query.offset ?? 0,
+    limit: query.limit ?? AGENT_PAGE_LIMIT,
+  }
+}
+
+// listAgentFolders 拉轻量文件夹索引（票 45，GET /agent/folders）：白名单
+// 子树里有对话记录的目录与会话数，按路径排序。侧栏打开时取一次，展开
+// 文件夹才取该目录自己的会话；代理离线 409 由调用方显示离线提示。
+export function listAgentFolders(agentId: string): Promise<AgentFolder[]> {
+  const params = new URLSearchParams({ agent_id: agentId })
+  return request({
+    method: 'GET',
+    path: `/agent/folders?${params.toString()}`,
+    schema: z.array(agentFolderSchema),
+  }).then((r) => r.data)
+}
+
+// listResumableSessions 拉某代理某目录下的可续开会话（ADR-0014：代理扫描
+// 本地 transcripts，白名单外不扫）。票 45 起分页取：subtree=false 只取该
+// 目录自己的对话，回应是 {items,total,offset,limit}；interactive=true 的
+// 条目续开时必须分叉。
+export function listResumableSessions(
+  agentId: string,
+  folder: string,
+  query: PageQuery = {},
+): Promise<ResumablePage> {
+  const { offset, limit } = pageParams(query)
+  const params = new URLSearchParams({
+    agent_id: agentId,
+    folder,
+    offset: String(offset),
+    limit: String(limit),
+    subtree: query.subtree === true ? '1' : '0',
+  })
   return request({
     method: 'GET',
     path: `/agent/resumable?${params.toString()}`,
-    schema: z.array(resumableSessionSchema),
+    schema: resumablePageSchema,
   }).then((r) => r.data)
 }
 
 // listAgentDirs 拉某代理某个白名单根的直属子目录（票 12，spec 决策 17）：
 // 服务端经代理 WS 下发 dir.list 并等待 dir.report。folder 必须恰好是上报
 // 白名单根之一（根下第一层的列举语义）；path 是完整路径，前端选它当新建
-// 会话的 folder。校验/超时口径与 listResumableSessions 一致（409 离线或
-// 非根目录、504 代理未响应）。
-export function listAgentDirs(agentId: string, folder: string): Promise<AgentDir[]> {
-  const params = new URLSearchParams({ agent_id: agentId, folder })
+// 会话的 folder。票 45 起分页取（offset/limit），回应是
+// {items,total,offset,limit}。校验/超时口径与 listResumableSessions 一致
+// （409 离线或非根目录、504 代理未响应）。
+export function listAgentDirs(agentId: string, folder: string, query: PageQuery = {}): Promise<AgentDirPage> {
+  const { offset, limit } = pageParams(query)
+  const params = new URLSearchParams({
+    agent_id: agentId,
+    folder,
+    offset: String(offset),
+    limit: String(limit),
+  })
   return request({
     method: 'GET',
     path: `/agent/dirs?${params.toString()}`,
-    schema: z.array(agentDirSchema),
+    schema: agentDirPageSchema,
   }).then((r) => r.data)
 }
 

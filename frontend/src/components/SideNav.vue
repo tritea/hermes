@@ -29,7 +29,8 @@ const items = computed<NavItem[]>(() => {
   const base: NavItem[] = [
     { to: '/', icon: 'notes-o', label: t('nav.inbox'), match: (p) => p === '/' || p.startsWith('/requests') || p.startsWith('/notices') },
     { to: '/history', icon: 'clock-o', label: t('nav.history'), match: (p) => p.startsWith('/history') },
-    { to: '/sessions', icon: 'chat-o', label: t('nav.sessions'), match: (p) => p.startsWith('/sessions') },
+    // 票 45：“会话”入口指向聊天页 /chat（/sessions 只是重定向）。
+    { to: '/chat', icon: 'chat-o', label: t('nav.sessions'), match: (p) => p.startsWith('/chat') },
     { to: '/tokens', icon: 'certificate', label: t('nav.tokens'), match: (p) => p.startsWith('/tokens') },
     { to: '/settings', icon: 'setting-o', label: t('nav.settings'), match: (p) => p.startsWith('/settings') },
   ]

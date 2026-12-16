@@ -11,6 +11,7 @@ import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import ChatWorkspaceView from '@/views/ChatWorkspaceView.vue'
+import { resetChatSidebarCache } from '@/components/chatSidebarCache'
 import { mountWithApp } from '@/test-utils/mount'
 import { dispatchEvent } from '@/realtime/wiring'
 import { ApiError } from '@/api/client'
@@ -19,6 +20,8 @@ import type { AgentProxy, SessionDetail, SessionSummary, StreamEvent } from '@/a
 import * as endpoints from '@/api/endpoints'
 
 vi.mock('@/api/endpoints', () => ({
+  // 侧栏（票 45）的端点在视图级用例里也要 mock：分页页大小常量随模块一起给。
+  AGENT_PAGE_LIMIT: 50,
   listClaudeSessions: vi.fn(),
   getClaudeSession: vi.fn(),
   listSessionMessages: vi.fn(),
@@ -29,7 +32,12 @@ vi.mock('@/api/endpoints', () => ({
   getRequestDetail: vi.fn(),
   submitDecision: vi.fn(),
   listAgentProxies: vi.fn(),
+  listAgentFolders: vi.fn(),
+  listResumableSessions: vi.fn(),
+  listAgentDirs: vi.fn(),
+  createAgentSession: vi.fn(),
   resumeAgentSession: vi.fn(),
+  stopAllAgentSessions: vi.fn(),
 }))
 
 // vant 只替身 showToast 与 showConfirmDialog（jsdom 里两者都异步挂载，节点
@@ -53,6 +61,10 @@ const getRequestDetail = vi.mocked(endpoints.getRequestDetail)
 const submitDecision = vi.mocked(endpoints.submitDecision)
 const listAgentProxies = vi.mocked(endpoints.listAgentProxies)
 const resumeAgentSession = vi.mocked(endpoints.resumeAgentSession)
+const listAgentFolders = vi.mocked(endpoints.listAgentFolders)
+const listResumableSessions = vi.mocked(endpoints.listResumableSessions)
+const listAgentDirs = vi.mocked(endpoints.listAgentDirs)
+const stopAllAgentSessions = vi.mocked(endpoints.stopAllAgentSessions)
 
 const { pushMock, replaceMock } = vi.hoisted(() => ({ pushMock: vi.fn(), replaceMock: vi.fn() }))
 
@@ -171,10 +183,6 @@ function agentSessionEndedEvent(rowID: string, seq: number): StreamEvent {
   }
 }
 
-function rowOf(wrapper: VueWrapper, sessionID: string): ReturnType<VueWrapper['find']> {
-  return wrapper.find(`[data-testid="chat-session-item"][data-session-id="${sessionID}"]`)
-}
-
 function mountWorkspace(): VueWrapper {
   return mountWithApp(ChatWorkspaceView) as VueWrapper
 }
@@ -185,6 +193,8 @@ enableAutoUnmount(afterEach)
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  // 侧栏的小缓存是模块级共享状态：每条用例从干净缓存开始。
+  resetChatSidebarCache()
   routeParams.value = { id: 'sess-a' }
   listClaudeSessions.mockReset()
   getClaudeSession.mockReset()
@@ -196,6 +206,10 @@ beforeEach(() => {
   submitDecision.mockReset()
   listAgentProxies.mockReset()
   resumeAgentSession.mockReset()
+  listAgentFolders.mockReset()
+  listResumableSessions.mockReset()
+  listAgentDirs.mockReset()
+  stopAllAgentSessions.mockReset()
   pushMock.mockReset()
   replaceMock.mockReset()
   showToastMock.mockReset()
@@ -211,6 +225,11 @@ beforeEach(() => {
   // 按需覆盖）。
   listAgentProxies.mockResolvedValue([proxyRow()])
   resumeAgentSession.mockResolvedValue({ claude_session_id: 'sess-forked' })
+  // 侧栏（票 45）：默认空索引 / 空分页；子目录空页；停止全部零条。
+  listAgentFolders.mockResolvedValue([])
+  listResumableSessions.mockResolvedValue({ items: [], total: 0, offset: 0, limit: 50 })
+  listAgentDirs.mockResolvedValue({ items: [], total: 0, offset: 0, limit: 50 })
+  stopAllAgentSessions.mockResolvedValue({ stopped: 0 })
 })
 
 afterEach(() => {
@@ -218,38 +237,30 @@ afterEach(() => {
 })
 
 describe('ChatWorkspaceView 会话工作台（票 08）', () => {
-  it('桌面双栏：列表与对话并排，行内要素齐全，当前会话高亮', async () => {
+  it('桌面双栏：聊天侧栏（标题、页签、树）与对话并排，当前会话高亮', async () => {
     stubWide(true)
-    listClaudeSessions.mockResolvedValue([
-      sessionRow(),
-      sessionRow({ id: 'sess-b', display_name: 'blog', short_key: 'e5f6', state: 'idle', source: 'agent' }),
-      sessionRow({ id: 'sess-c', display_name: '本地会话', short_key: 'a1b2', state: 'ended', source: 'hook' }),
-    ])
+    listClaudeSessions.mockResolvedValue([sessionRow({ id: 'sess-a' }), sessionRow({ id: 'sess-b', display_name: 'blog' })])
     const wrapper = mountWorkspace()
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-side"]').exists()).toBe(true)
+    // 侧栏是完整的一列：标题“对话”、两个页签、文件夹树（票 45）。
+    const side = wrapper.find('[data-testid="chat-side"]')
+    expect(side.exists()).toBe(true)
+    expect(side.find('[data-testid="chat-sidebar-title"]').text()).toBe('对话')
+    expect(side.find('[data-testid="chat-tab-chat"]').attributes('aria-selected')).toBe('true')
+    expect(side.find('[data-testid="chat-tab-local"]').exists()).toBe(true)
+    expect(side.find('[data-testid="chat-tree"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-main"]').exists()).toBe(true)
 
-    const rows = wrapper.findAll('[data-testid="chat-session-item"]')
-    expect(rows).toHaveLength(3)
-    // 桌面端有全局侧栏，列表头不再放返回箭头。
-    expect(wrapper.find('[data-testid="chat-side-back"]').exists()).toBe(false)
-    const current = rowOf(wrapper, 'sess-a')
-    expect(current.classes()).toContain('chat-session-list__row--active')
+    // 无目录的已知行落在“未知目录”兜底节点里（默认展开），当前会话高亮。
+    const current = wrapper.find('[data-testid="chat-row"][data-session-id="sess-a"]')
+    expect(current.exists()).toBe(true)
     expect(current.attributes('data-active')).toBe('true')
-    expect(rowOf(wrapper, 'sess-b').attributes('data-active')).toBe('false')
-    // 行内要素（票 34 两行结构）：短编号在 meta 行、状态点+词、相对时间；
-    // “远程”chip 已删——代理行不标来源，hook 行标“本机”小字。
-    expect(current.find('[data-testid="chat-session-key"]').text()).toBe('c3d4')
-    expect(current.find('[data-testid="chat-session-state"]').text()).toBe('正在工作')
-    expect(current.find('[data-testid="chat-session-time"]').text()).toContain('分钟前')
-    expect(current.find('[data-testid="chat-session-local"]').exists(), '代理行不标“本机”').toBe(false)
-    expect(rowOf(wrapper, 'sess-b').find('[data-testid="chat-session-state"]').text()).toBe('已完成')
-    expect(rowOf(wrapper, 'sess-c').find('[data-testid="chat-session-local"]').text(), 'hook 行标“本机”').toBe('本机')
+    expect(wrapper.find('[data-testid="chat-row"][data-session-id="sess-b"]').attributes('data-active')).toBe('false')
+    expect(current.find('[data-testid="chat-row-state"]').text()).toBe('正在工作')
   })
 
-  it('桌面点其它行：路由切到 /chat/{id}，面板按新会话重挂（不整页刷新）', async () => {
+  it('桌面点侧栏已知行：直接进入 /chat/{id}（评审：已知行不再多一次面板），面板按新会话重挂', async () => {
     stubWide(true)
     listClaudeSessions.mockResolvedValue([sessionRow(), sessionRow({ id: 'sess-b', display_name: 'blog' })])
     const wrapper = mountWorkspace()
@@ -258,7 +269,9 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
     expect(listSessionMessages).toHaveBeenCalledWith('sess-a', 0, 100)
 
-    await rowOf(wrapper, 'sess-b').trigger('click')
+    await wrapper.find('[data-testid="chat-row"][data-session-id="sess-b"]').trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="chat-action-panel"]').exists(), '已知行不弹面板').toBe(false)
     expect(pushMock).toHaveBeenCalledWith('/chat/sess-b')
 
     // 路由参数变化（mock 壳换值模拟导航完成）：详情按新会话重拉，面板以
@@ -269,6 +282,49 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(listSessionMessages).toHaveBeenCalledWith('sess-b', 0, 100)
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="chat-streaming"]')).toHaveLength(0)
+  })
+
+  // 票 45 的核心回归：后退之后页面残缺（标题、页签、树消失）的根因是
+  // 页内层级状态；现在列表只由路由决定——从对话回到 /chat，侧栏是完整
+  // 重新渲染的一列。
+  // 窄屏（手机）是用户实际踩坑的形态：返回键把 /chat/x 换回 /chat，侧栏
+  // 重新挂载——标题、页签、树必须都在（票 45 验收 ⑦）。
+  it('窄屏从对话返回 /chat：侧栏重新渲染且完整（标题、页签、树）', async () => {
+    stubWide(false)
+    const wrapper = mountWorkspace()
+    await flush()
+    expect(wrapper.find('[data-testid="chat-side"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-main"]').exists()).toBe(true)
+
+    routeParams.value = {}
+    await flush()
+
+    const side = wrapper.find('[data-testid="chat-side"]')
+    expect(side.exists()).toBe(true)
+    expect(side.find('[data-testid="chat-sidebar-title"]').text()).toBe('对话')
+    expect(side.find('[data-testid="chat-tab-chat"]').exists()).toBe(true)
+    expect(side.find('[data-testid="chat-tab-local"]').exists()).toBe(true)
+    expect(side.find('[data-testid="chat-tree"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-main"]').exists()).toBe(false)
+  })
+
+  it('从对话返回列表（/chat/x → /chat）：侧栏完整，标题、页签、树都在', async () => {
+    stubWide(true)
+    const wrapper = mountWorkspace()
+    await flush()
+    expect(wrapper.find('[data-testid="chat-main"]').exists()).toBe(true)
+
+    routeParams.value = {}
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-main"]').find('[data-testid="chat-pick-empty"]').exists()).toBe(true)
+    const side = wrapper.find('[data-testid="chat-side"]')
+    expect(side.exists()).toBe(true)
+    expect(side.find('[data-testid="chat-sidebar-title"]').text()).toBe('对话')
+    expect(side.find('[data-testid="chat-tab-chat"]').exists()).toBe(true)
+    expect(side.find('[data-testid="chat-tab-local"]').exists()).toBe(true)
+    expect(side.find('[data-testid="chat-tree"]').exists()).toBe(true)
+    expect(side.find('[data-testid="chat-folder"]').exists()).toBe(true)
   })
 
   it('切换会话时流式气泡清空，不把上一会话的流带进新会话', async () => {
@@ -310,18 +366,20 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(pushMock).toHaveBeenCalledWith('/chat')
   })
 
-  it('窄屏未选会话（/chat）：只显示列表态，返回按钮回会话页签', async () => {
+  it('窄屏未选会话（/chat）：侧栏占满整幅（标题、页签、树），主区不渲染', async () => {
     stubWide(false)
     routeParams.value = {}
     const wrapper = mountWorkspace()
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-side"]').exists()).toBe(true)
+    const side = wrapper.find('[data-testid="chat-side"]')
+    expect(side.exists()).toBe(true)
+    expect(side.find('[data-testid="chat-sidebar-title"]').text()).toBe('对话')
+    expect(side.find('[data-testid="chat-tab-chat"]').exists()).toBe(true)
+    expect(side.find('[data-testid="chat-tree"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-main"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="chat-session-item"]')).toHaveLength(1)
-    // 窄屏没有全局导航（标签栏/侧栏都不在 /chat 上）：列表态给返回入口。
-    await wrapper.find('[data-testid="chat-side-back"]').trigger('click')
-    expect(pushMock).toHaveBeenCalledWith('/sessions')
+    // 票 45：页内没有返回箭头/层级——列表就是路由根 /chat。
+    expect(wrapper.find('[data-testid="chat-side-back"]').exists()).toBe(false)
   })
 
   it('桌面未选会话（/chat）：双栏都在，主区给选择提示', async () => {
@@ -334,35 +392,19 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(wrapper.find('[data-testid="chat-main"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-pick-empty"]').text()).toContain('选一个对话')
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(false)
-    // ui 评审修复 5②：桌面有全局侧栏（/chat 唯一需要返回箭头的是无
-    // chrome 的窄屏列表态），列表头不放返回箭头。
-    expect(wrapper.find('[data-testid="chat-side-back"]').exists()).toBe(false)
   })
 
-  it('列表顶部“开始新对话”入口跳回会话页签（完整钻取入口所在；票 18 文案白话化）', async () => {
+  it('侧栏“新对话”入口打开面板（不再跳去另一张列表页）', async () => {
     stubWide(true)
     const wrapper = mountWorkspace()
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-new-session"]').text()).toBe('开始新对话')
-    await wrapper.find('[data-testid="chat-new-session"]').trigger('click')
-    expect(pushMock).toHaveBeenCalledWith('/sessions')
-  })
-
-  it('列表加载失败：可重试错误态，重试成功后渲染行', async () => {
-    stubWide(true)
-    listClaudeSessions.mockRejectedValueOnce(new Error('network down'))
-    const wrapper = mountWorkspace()
+    const entry = wrapper.find('[data-testid="chat-new-session"]')
+    expect(entry.text()).toBe('新对话')
+    await entry.trigger('click')
     await flush()
-
-    expect(wrapper.find('[data-testid="chat-list-error"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-session-item"]').exists()).toBe(false)
-
-    await wrapper.find('[data-testid="chat-list-retry"]').trigger('click')
-    await flush()
-
-    expect(wrapper.find('[data-testid="chat-list-error"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="chat-session-item"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="chat-new-panel"]').exists()).toBe(true)
+    expect(pushMock, '开面板不导航').not.toHaveBeenCalled()
   })
 
   it('会话不存在（404）：主区明确空态', async () => {
@@ -484,6 +526,31 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(wrapper.find('.van-loading').exists()).toBe(false)
     // 列表徽标同拍保真。
     expect(listClaudeSessions).toHaveBeenCalledTimes(2)
+  })
+
+  // 评审：/chat 没有打开的对话时 listVersion 从不 +1，侧栏徽标永远不更新。
+// 列表态下任何 agent.message / 一轮结束提醒都应触发侧栏重拉第一页。
+  it('列表态（/chat）下轮次信号也刷新侧栏：agent.message 与一轮结束提醒', async () => {
+    stubWide(true)
+    routeParams.value = {}
+    const wrapper = mountWorkspace()
+    await flush()
+    expect(listClaudeSessions).toHaveBeenCalledTimes(1)
+
+    dispatchEvent(agentMessageEvent('sess-a', 1))
+    await flush()
+    expect(listClaudeSessions, 'agent.message 让侧栏重拉第一页').toHaveBeenCalledTimes(2)
+
+    dispatchEvent({
+      seq: 5,
+      type: StreamEventType.NoticeCreated,
+      ref_id: 'notice-1',
+      payload: { kind: 'turn_finished', session: { id: 'sess-a', display_name: 'hermes', short_key: 'c3d4', sub_agent: false, exists: true } },
+      created_at: '2026-01-02T00:12:00Z',
+    })
+    await flush()
+    expect(listClaudeSessions, '一轮结束提醒也算').toHaveBeenCalledTimes(3)
+    expect(wrapper.find('[data-testid="chat-pick-empty"]').exists()).toBe(true)
   })
 
   it('其它会话的 agent.message 与无关事件不触发本工作台刷新', async () => {

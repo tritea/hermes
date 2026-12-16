@@ -472,6 +472,39 @@ export default {
     // Local-source note line: a hook session's stream only replays request traces; the composer is the continue-remotely card.
     localNote: 'This conversation runs on this computer and was not started by the remote assistant. To keep chatting here, use the button below.',
   },
+  // Chat-style sidebar (remote-agent ticket 45, spec decision 51): the sessions page becomes one chat tool — title bar, Chats / On this computer tabs, assistant strip, and conversations as a folder tree. Plain wording per ticket 18: assistant / folder / conversation, no jargon.
+  chatSidebar: {
+    title: 'Chats',
+    newConversation: 'New chat',
+    tabChat: 'Chats',
+    tabLocal: 'On this computer',
+    fullscreen: 'Fullscreen',
+    refresh: 'Refresh',
+    // A conversation that only exists on the computer and has not been taken up by the web yet.
+    onlyComputer: 'Only on computer',
+    folderEmpty: 'No conversations in this folder yet',
+    // Folder index unavailable (assistant offline): show a hint line; existing conversations still render.
+    foldersOffline: 'The remote assistant is offline, so the folder list is unavailable; existing conversations still show.',
+    loadingMore: 'Loading more…',
+    // Tapping a conversation opens a bottom action sheet (ticket 45) with only the applicable actions.
+    continueAction: 'Continue',
+    takeoverAction: 'Take over',
+    takeoverHint: 'Keep going in the original conversation',
+    // Plain-language replacement for "fork resume" (ticket 18 guard): copy into a new conversation, original untouched.
+    copyAction: 'Continue from a copy',
+    copyHint: 'Copies it into a new conversation; the original stays untouched',
+    actionClose: 'Cancel',
+    // New-conversation sheet: pick an assistant -> pick a folder (roots expand level by level) -> first message.
+    newTitle: 'New chat',
+    newPickFolder: 'Pick a folder',
+    newUseRoot: 'Use this folder',
+    newDirsEmpty: 'No subfolders here',
+    newDirsMore: 'More subfolders',
+    newFirstMessage: 'First message',
+    newPlaceholder: 'Tell the assistant what to do; sending starts the first turn',
+    newCreate: 'Create',
+    newNoAgents: 'No assistant online yet. New conversations wait until one is.',
+  },
   // Continue-remotely card (remote-agent ticket 15, spec decision 21 / ADR-0014;
   // plain wording per ticket 18): the main action card in the workspace composer
   // slot for hook sessions.

@@ -486,6 +486,41 @@ export default {
     // 本地来源说明行：hook 会话的消息流只呈现过程痕迹，composer 是分叉卡。
     localNote: '这个对话是在这台电脑上进行的，不是远程助手开的。想在这里接着聊，点下面的按钮。',
   },
+  // 聊天式侧栏（remote-agent 票 45，spec 决策 51）：会话页合成一个聊天
+  // 工具——标题栏、聊天/本机对话两个页签、助手条与按文件夹成树的对话。
+  // 文案沿用票 18 的白话口径：助手/文件夹/对话，不出现术语。
+  chatSidebar: {
+    title: '对话',
+    newConversation: '新对话',
+    tabChat: '聊天',
+    tabLocal: '本机对话',
+    fullscreen: '全屏',
+    refresh: '刷新',
+    // 只在电脑上有记录、还没被网页接手的对话。
+    onlyComputer: '仅电脑',
+    folderEmpty: '这个文件夹暂时没有对话',
+    // 文件夹索引取不到（助手离线）：提示一行，已有的对话照常显示。
+    foldersOffline: '远程助手不在线，文件夹列表暂时取不到；已有的对话照常显示',
+    loadingMore: '正在加载更多…',
+    // 点一条对话先弹底部动作面板（票 45）：按情况只给可做的动作。
+    continueAction: '继续对话',
+    takeoverAction: '接管',
+    takeoverHint: '在原对话上继续',
+    // 白话替代“分叉续开”（票 18 术语守卫）：复制成新对话、原对话不动。
+    copyAction: '复制一份继续',
+    copyHint: '复制成新对话，原对话不动',
+    actionClose: '取消',
+    // 新对话面板：选助手 → 选文件夹（根逐层展开）→ 第一条消息。
+    newTitle: '新对话',
+    newPickFolder: '选文件夹',
+    newUseRoot: '用这个文件夹',
+    newDirsEmpty: '这个文件夹下没有子文件夹',
+    newDirsMore: '更多子文件夹',
+    newFirstMessage: '第一条消息',
+    newPlaceholder: '告诉助手要做什么，发送即开出对话的第一轮',
+    newCreate: '创建',
+    newNoAgents: '远程助手不在线，等它上线后再新建',
+  },
   // 继续卡（remote-agent 票 15，spec 决策 21 / ADR-0014；票 18 白话化）：
   // hook 会话在工作台 composer 位置的主行动卡。原“分叉续开”对用户说人话：
   // “在远程继续这个对话”，机制说明（复制成新对话、原对话不动）只留一句后果。

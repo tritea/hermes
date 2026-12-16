@@ -346,12 +346,12 @@ describe('SessionDetailView', () => {
     expect((textarea.element as HTMLTextAreaElement).value).toBe('把测试跑一遍并修复失败')
   })
 
-  it('页头返回回 /sessions', async () => {
+  it('页头返回回聊天页 /chat（票 45：/sessions 只剩重定向）', async () => {
     const wrapper = mountDetail()
     await flush()
 
     await wrapper.find('[data-testid="header-back"]').trigger('click')
-    expect(pushMock).toHaveBeenCalledWith('/sessions')
+    expect(pushMock).toHaveBeenCalledWith('/chat')
   })
 })
 
