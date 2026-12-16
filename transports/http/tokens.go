@@ -40,7 +40,7 @@ type updateTokenPolicyReq struct {
 // registerTokenRoutes 挂 Token 接口：requireAuth 通过后处理器从上下文取属主。
 func registerTokenRoutes(api gin.IRouter, deps Deps) {
 	h := &tokenHandlers{tokens: deps.Token, auth: deps.Auth, log: deps.Log}
-	g := api.Group("", requireAuth(deps))
+	g := api.Group("", requireAuth(deps), requireStepUpGate(deps))
 	g.POST("/tokens", h.create)
 	g.GET("/tokens", h.list)
 	g.GET("/tokens/hook-config", h.hookConfig)

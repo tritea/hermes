@@ -18,7 +18,7 @@ import (
 // registerNoticeRoutes 挂通知接口：requireAuth 通过后处理器从上下文取属主。
 func registerNoticeRoutes(api gin.IRouter, deps Deps) {
 	h := &noticeHandlers{notices: deps.Notices, log: deps.Log}
-	g := api.Group("/notices", requestMeta(), requireAuth(deps))
+	g := api.Group("/notices", requestMeta(), requireAuth(deps), requireStepUpGate(deps))
 	g.GET("", h.list)
 	g.GET("/:id", h.detail)
 	g.POST("/:id/read", h.markRead)

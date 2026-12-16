@@ -14,7 +14,7 @@ import (
 // 取属主与所属登录。
 func registerSessionRoutes(api gin.IRouter, deps Deps) {
 	h := &authHandlers{account: deps.Account, auth: deps.Auth, log: deps.Log}
-	g := api.Group("", requireAuth(deps))
+	g := api.Group("", requireAuth(deps), requireStepUpGate(deps))
 	g.GET("/auth/me", h.me)
 	g.GET("/auth/sessions", h.listSessions)
 	g.DELETE("/auth/sessions/:id", h.revokeSession)

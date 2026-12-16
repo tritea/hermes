@@ -83,7 +83,7 @@ func (g *pollGate) acquire(userID string) (release func(), ok bool) {
 func registerEventRoutes(api gin.IRouter, deps Deps) {
 	h := &eventHandlers{feed: deps.Events, wake: deps.Wake, realtime: deps.Realtime,
 		clock: deps.Clock, log: deps.Log, gate: newPollGate()}
-	g := api.Group("", requireAuth(deps))
+	g := api.Group("", requireAuth(deps), requireStepUpGate(deps))
 	g.GET("/events", h.events)
 }
 

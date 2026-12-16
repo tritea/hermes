@@ -52,15 +52,29 @@ func wrongStepUpCode(code string) string {
 	return "000000"
 }
 
-// TestStepUpFlow_UnlockRelockAndGuardedEndpoints 覆盖主线：未解锁时高危
-// 端点被拦、只读与拒绝权限放行；验证通过后放行；主动上锁后立即重新拦截。
+// TestStepUpFlow_UnlockRelockAndGuardedEndpoints 覆盖主线（票 46 起默认
+// 全拦，但止损与拒绝权限仍免验证）：未解锁时高危端点与会话/登录会话列表
+// 被拦，状态接口放行；验证通过后放行；主动上锁后立即重新拦截。
 func TestStepUpFlow_UnlockRelockAndGuardedEndpoints(t *testing.T) {
 	k := stepUpKit(t)
 	k.NewUser("stepup-main@example.com", "password-123")
 
-	// 只读接口与状态接口不受影响。
+	// 票 46（spec 决策 52 修订）：默认全拦——登录会话列表（session_routes
+	// 组，不属于 auth.go 的公开路由）也要验证；只有 step-up 状态接口放行。
+	// 止损（interrupt）与权限决策的免验证见后续断言。
 	status, env := k.DoJSON(http.MethodGet, "/api/v1/auth/sessions", k.Token, nil)
-	require.Equal(t, http.StatusOK, status, "%+v", env.Error)
+	require.Equal(t, http.StatusForbidden, status, "未验证时登录会话列表也应被拦")
+	require.NotNil(t, env.Error)
+	assert.Equal(t, model.CodeStepUpRequired, env.Error.Code)
+	status, env = k.DoJSON(http.MethodGet, "/api/v1/auth/step-up/status", k.Token, nil)
+	require.Equal(t, http.StatusOK, status, "验证状态接口必须可用")
+	// 止损通道：未验证时打断也不被这道门拦（代理离线按既有错误返回，
+	// 但绝不能是 step_up_required）。
+	status, env = k.DoJSON(http.MethodPost, "/api/v1/sessions/any-session/interrupt", k.Token, nil)
+	assert.NotEqual(t, http.StatusForbidden, status, "interrupt 是止损通道，免验证")
+	if env.Error != nil {
+		assert.NotEqual(t, model.CodeStepUpRequired, env.Error.Code)
+	}
 	st := stepUpStatusOf(t, k)
 	assert.Equal(t, true, st["required"])
 	assert.Equal(t, false, st["unlocked"])
@@ -79,7 +93,7 @@ func TestStepUpFlow_UnlockRelockAndGuardedEndpoints(t *testing.T) {
 	assert.Equal(t, true, st["unlocked"])
 	hookToken := k.CreateAPIToken("stepup-main machine")
 
-	// 主动上锁后：拒绝权限永远免拦截，允许权限被拦。
+	// 主动上锁后：拒绝权限永远免拦截（止损/破窗），允许权限被拦。
 	status, _ = k.DoJSON(http.MethodPost, "/api/v1/auth/step-up/lock", k.Token, nil)
 	require.Equal(t, http.StatusNoContent, status)
 	held := startHold(k, hookToken, bashHookBodyFor("stepup-sess-1", "rm -rf /tmp/x"))
@@ -109,8 +123,8 @@ func TestStepUpFlow_UnlockRelockAndGuardedEndpoints(t *testing.T) {
 }
 
 // TestStepUpFlow_LockoutStillAllowsStopLoss 覆盖连续输错锁定：5 次错码后
-// 429 step_up_locked（带 retry_after）并发告警邮件；锁定期间高危操作被
-// 429 拦截，但退出登录与拒绝权限仍然可用。
+// 429 step_up_locked（带 retry_after）并发告警邮件；锁定期间读写默认全拦
+// （票 46），但止损照旧可用：权限拒绝与登录/登出免验证。
 func TestStepUpFlow_LockoutStillAllowsStopLoss(t *testing.T) {
 	k := stepUpKit(t)
 	k.NewUser("stepup-lock@example.com", "password-123")
@@ -155,10 +169,14 @@ func TestStepUpFlow_LockoutStillAllowsStopLoss(t *testing.T) {
 	require.True(t, ok)
 	assert.Positive(t, retry)
 
-	// 止损通道仍然可用：只读与拒绝权限放行；最后退出登录。
+	// 票 46（spec 决策 52 修订）：默认全拦——锁定期间读会话列表也 429
+	// step_up_locked；止损通道由“拒绝权限放行 + 登录不受影响”体现。
 	status, env = k.DoJSON(http.MethodGet, "/api/v1/sessions", k.Token, nil)
-	require.Equal(t, http.StatusOK, status, "%+v", env.Error)
+	require.Equal(t, http.StatusTooManyRequests, status, "锁定时只读接口同样被拦")
+	require.NotNil(t, env.Error)
+	assert.Equal(t, model.CodeStepUpLocked, env.Error.Code)
 
+	// 止损照旧：挂起真实 hook 请求，锁定时拒绝权限仍然放行（允许仍被拦）。
 	held := startHold(k, hookToken, bashHookBodyFor("stepup-lock-sess", "rm -rf /tmp/y"))
 	uid := getUserIDByEmail(t, k, "stepup-lock@example.com")
 	req := requestRowOf(t, k, uid)

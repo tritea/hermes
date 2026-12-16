@@ -31,7 +31,7 @@ func registerRequestRoutes(r gin.IRouter, deps Deps) {
 	h := &requestHandlers{requests: deps.Requests, auth: deps.Auth, clock: deps.Clock, log: deps.Log}
 	// r 已是 /api/v1 组（router.go），这里只挂 /requests 前缀。
 	// stats 与 export.csv 是 /requests 下的静态段，与 /:id 参数段共存。
-	g := r.Group("/requests", requestMeta(), requireAuth(deps))
+	g := r.Group("/requests", requestMeta(), requireAuth(deps), requireStepUpGate(deps))
 	g.GET("", h.list)
 	g.GET("/stats", h.stats)
 	g.GET("/export.csv", h.exportCSV)

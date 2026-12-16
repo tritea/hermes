@@ -17,7 +17,7 @@ import (
 // registerPushRoutes 挂推送接口。
 func registerPushRoutes(api gin.IRouter, deps Deps) {
 	h := &pushHandlers{notify: deps.Notify, vapidPublicKey: deps.VAPIDPublicKey, log: deps.Log}
-	g := api.Group("/push", requestMeta(), requireAuth(deps))
+	g := api.Group("/push", requestMeta(), requireAuth(deps), requireStepUpGate(deps))
 	g.GET("/vapid-key", h.vapidKey)
 	g.POST("/subscriptions", h.subscribe)
 	g.DELETE("/subscriptions", h.unsubscribe)

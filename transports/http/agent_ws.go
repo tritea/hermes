@@ -27,7 +27,7 @@ func registerAgentRoutes(api gin.IRouter, deps Deps) {
 	api.GET("/agent/ws", h.ws)
 
 	limit := agentRateLimit(agentRateLimitOf(deps))
-	g := api.Group("", requireAuth(deps))
+	g := api.Group("", requireAuth(deps), requireStepUpGate(deps))
 	g.GET("/agent/proxies", h.listProxies)
 	// 票 24：设备配对与只读设备清单（登录态；归属校验与其他代理端点一致）。
 	g.POST("/agent/proxies/:id/pair", h.pairProxy)

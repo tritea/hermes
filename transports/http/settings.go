@@ -15,7 +15,7 @@ import (
 // registerSettingsRoutes 挂设置接口。
 func registerSettingsRoutes(api gin.IRouter, deps Deps) {
 	h := &settingsHandlers{settings: deps.Settings, log: deps.Log}
-	g := api.Group("/settings", requestMeta(), requireAuth(deps))
+	g := api.Group("/settings", requestMeta(), requireAuth(deps), requireStepUpGate(deps))
 	g.GET("", h.get)
 	g.PATCH("", h.patch)
 }

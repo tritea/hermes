@@ -21,7 +21,7 @@ import (
 // 取属主。/sessions/{id}/instructions 与 /instructions/{id} 同组。
 func registerInstructionRoutes(api gin.IRouter, deps Deps) {
 	h := &instructionHandlers{instructions: deps.Instructions, auth: deps.Auth, log: deps.Log}
-	g := api.Group("", requireAuth(deps))
+	g := api.Group("", requireAuth(deps), requireStepUpGate(deps))
 	g.GET("/sessions/:id/instructions", h.list)
 	g.POST("/sessions/:id/instructions", h.create)
 	g.DELETE("/instructions/:id", h.revoke)

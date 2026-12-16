@@ -20,7 +20,7 @@ import (
 // 再校验角色，处理器从上下文取操作者。
 func registerAdminRoutes(api gin.IRouter, deps Deps) {
 	h := &adminHandlers{admin: deps.Admin, log: deps.Log}
-	g := api.Group("/admin", requestMeta(), requireAuth(deps), requireAdmin())
+	g := api.Group("/admin", requestMeta(), requireAuth(deps), requireStepUpGate(deps), requireAdmin())
 	g.GET("/users", h.listUsers)
 	g.PATCH("/users/:id", h.setUserStatus)
 	g.POST("/users/:id/reset-email", h.resetEmail)

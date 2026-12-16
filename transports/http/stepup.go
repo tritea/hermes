@@ -6,6 +6,7 @@ package http
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -133,6 +134,36 @@ func stepUpStatusPayload(st servicesauth.StepUpStatus) gin.H {
 		payload["locked_until"] = st.LockedUntil.UTC().Format(time.RFC3339)
 	}
 	return payload
+}
+
+// requireStepUpGate 是默认全拦的中间件（票 46，spec 决策 52 修订版）：挂
+// 在每个 requireAuth 组上，未通过邮箱验证前一律 403 step_up_required（账号
+// 锁定 429 step_up_locked）——读与写同等对待，账号被盗也拿不到存量数据。
+// 语义与 requireStepUp 完全一致（解锁绑定登录会话 + 滑动续期），前端现有
+// 全局拦截器零改动。未启用 step-up 时服务层直接放行（服务已 no-op）。
+func requireStepUpGate(deps Deps) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		// 止损通道免验证（票 23/26，spec 决策 52 澄清）：打断当前生成是
+		// “停下来”，不是读——验证卡住时用户仍必须能止损。拦的是读与写，
+		// 不包括停止。
+		if c.Request.Method == http.MethodPost && strings.HasSuffix(c.FullPath(), "/interrupt") {
+			c.Next()
+			return
+		}
+		// 权限决策的“拒绝”是破窗通道（票 26）：信箱不可达时用户仍要能
+		// 拒绝一次高危请求。这里只放行决策动作本身，处理器里的
+		// decisionRequiresStepUp 继续按决策类型把 allow 挡回去——请求
+		// 列表与详情仍在这道门内。
+		if c.Request.Method == http.MethodPost && strings.HasSuffix(c.FullPath(), "/decision") {
+			c.Next()
+			return
+		}
+		if !requireStepUp(c, deps.Auth, deps.Log) {
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
 }
 
 // requireStepUp 是受保护处理器里的统一守卫。返回 false 时已写出 429/403，

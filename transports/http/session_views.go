@@ -23,7 +23,7 @@ import (
 func registerClaudeSessionRoutes(api gin.IRouter, deps Deps) {
 	h := &sessionViewHandlers{sessions: deps.Sessions, agents: deps.Agents, auth: deps.Auth, log: deps.Log}
 	limit := agentRateLimit(agentRateLimitOf(deps))
-	g := api.Group("", requestMeta(), requireAuth(deps))
+	g := api.Group("", requestMeta(), requireAuth(deps), requireStepUpGate(deps))
 	g.GET("/sessions", h.list)
 	g.GET("/sessions/:id", h.detail)
 	g.GET("/sessions/:id/events", h.events)
@@ -90,6 +90,12 @@ func (h *sessionViewHandlers) list(c *gin.Context) {
 // @Failure     404 {object} httpx.Envelope "not_found：不存在或不属于当前用户"
 // @Router      /api/v1/sessions/{id} [get]
 func (h *sessionViewHandlers) detail(c *gin.Context) {
+	// 票 46（spec 决策 52）：读会话内容纳入高危验证——登录后第一次访问
+	// 会话（详情/消息/事件三者任一）要求邮箱验证，解锁按票 26 的登录会话
+	// 语义 + 滑动续期生效。列表与止损（interrupt）不在此门内。
+	if !requireStepUp(c, h.auth, h.log) {
+		return
+	}
 	view, queued, err := h.sessions.Get(c.Request.Context(), userIDOf(c), c.Param("id"))
 	if err != nil {
 		writeServiceError(c, h.log, err)
@@ -113,6 +119,10 @@ func (h *sessionViewHandlers) detail(c *gin.Context) {
 // @Failure     404   {object} httpx.Envelope "not_found：不存在或不属于当前用户"
 // @Router      /api/v1/sessions/{id}/events [get]
 func (h *sessionViewHandlers) events(c *gin.Context) {
+	// 票 46：事件记录同属“读会话内容”（见 detail 的 WHY）。
+	if !requireStepUp(c, h.auth, h.log) {
+		return
+	}
 	page, limit, ok := pageParams(c)
 	if !ok {
 		return
@@ -159,6 +169,10 @@ func (h *sessionViewHandlers) events(c *gin.Context) {
 // @Failure     404   {object} httpx.Envelope "not_found：会话不存在或不属于当前用户"
 // @Router      /api/v1/sessions/{id}/messages [get]
 func (h *sessionViewHandlers) messages(c *gin.Context) {
+	// 票 46：消息正文是最敏感的内容——与详情/事件同一道二次验证门。
+	if !requireStepUp(c, h.auth, h.log) {
+		return
+	}
 	after := int64(0)
 	if raw := c.Query("after"); raw != "" {
 		parsed, err := strconv.ParseInt(raw, 10, 64)
