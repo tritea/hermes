@@ -54,7 +54,7 @@ import { failPendingEcho, makeEcho, reconcileEchoes } from '@/components/chatEch
 import type { ChatEcho } from '@/components/chatEchoModel'
 import { rejectionOf, rejectionReasonKey } from '@/components/agentRejections'
 import type { AgentRejection } from '@/components/agentRejections'
-import { buildTimelineItems, turnEndOf } from '@/components/chatTimeline'
+import { buildTimelineItems, isStoppedMarker, turnEndOf } from '@/components/chatTimeline'
 import type { TimelineItem } from '@/components/chatTimeline'
 import { toolStepOfMessage } from '@/components/chatToolSteps'
 import type { ToolStep } from '@/components/chatToolSteps'
@@ -387,12 +387,16 @@ function stepResultOf(item: TimelineItem): { isError: boolean; rest: string } | 
 // 新 Set，不改原引用（不可变约定）。
 const expandedResults = ref<Set<number>>(new Set())
 
-// turnEndDuration 取“本轮结束”系统行的耗时文案（票 34，spec 决策 42）：
-// 服务端 result 行收敛成“本轮结束 · 耗时”一句话，原文进悬浮 title；非
-// 轮末系统行返回空串，模板按原文渲染（解析纯函数在 chatTimeline，单测
-// 可直连）。
-function turnEndDuration(text: string): string {
-  return turnEndOf(text)?.duration ?? ''
+// turnEndCopy 取“本轮结束”系统行的收敛文案（票 34，spec 决策 42；票 39 起
+// 用户主动停止的轮次有专门文案）：服务端 result 行收敛成一句话，原文进悬浮
+// title；非轮末系统行返回空串，模板按原文渲染（解析纯函数在 chatTimeline，
+// 单测可直连）。
+function turnEndCopy(text: string): string {
+  const view = turnEndOf(text)
+  if (view === null) return ''
+  return view.stopped
+    ? t('sessions.chatTurnEndStopped', { duration: view.duration })
+    : t('sessions.chatTurnEnded', { duration: view.duration })
 }
 
 function toggleResult(seq: number): void {
@@ -716,7 +720,7 @@ watch(
             <div
               v-else
               class="session-chat__row"
-              :class="`session-chat__row--${item.msg.role}`"
+              :class="`session-chat__row--${isStoppedMarker(item.msg) ? 'system' : item.msg.role}`"
               data-testid="chat-message"
               :data-seq="item.msg.seq"
               :data-role="item.msg.role"
@@ -732,8 +736,19 @@ watch(
               >
                 {{ t('sessions.chatLocalWindow') }}
               </span>
+              <!-- 旧数据的英文打断标记（票 39，spec 决策 47）：user 行正文
+                   恰为 CLI 标记的历史行不再渲染成英文用户气泡，收敛成安静
+                   的“已停止”系统提示。行版式按系统行走（居中，见行类绑定），
+                   data-role 保留真实身份；全文精确匹配的取舍照实说：只有
+                   用户亲手敲出与标记一字不差的原文才会撞上（重载后同样被
+                   收敛），概率近乎为零，换来旧数据不再漏英文。 -->
+              <span
+                v-if="isStoppedMarker(item.msg)"
+                class="session-chat__system"
+                data-testid="chat-system"
+              >{{ t('sessions.chatStoppedMarker') }}</span>
               <MarkdownBody
-                v-if="item.msg.role !== 'system'"
+                v-else-if="item.msg.role !== 'system'"
                 class="session-chat__bubble"
                 :class="{ 'session-chat__bubble--assistant': item.msg.role === 'assistant' }"
                 :text="item.msg.text"
@@ -741,13 +756,14 @@ watch(
               <!-- “本轮结束”系统行（票 34，spec 决策 42）：收敛成一句话
                    “本轮结束 · 耗时”，原文（success/轮数/错误附言）进悬浮
                    title；带错误附言与格式不明的行不收敛（错误要完整可读），
-                   走原 markdown 通道。 -->
+                   走原 markdown 通道。票 39：用户主动停止的轮次收敛为
+                   “本轮结束 · 已停止 · 耗时”。 -->
               <span
-                v-else-if="turnEndDuration(item.msg.text) !== ''"
+                v-else-if="turnEndCopy(item.msg.text) !== ''"
                 class="session-chat__system session-chat__system--turnend"
                 data-testid="chat-system"
                 :title="item.msg.text"
-              >{{ t('sessions.chatTurnEnded', { duration: turnEndDuration(item.msg.text) }) }}</span>
+              >{{ turnEndCopy(item.msg.text) }}</span>
               <MarkdownBody v-else class="session-chat__system" data-testid="chat-system" :text="item.msg.text" />
             </div>
           </template>

@@ -12,22 +12,39 @@ import type { ChatPermCard, ChatPermTrace } from '@/components/chatPermissions'
 // 附言的行不收敛（错误信息必须完整可读，不能藏进 title），服务端格式变化
 // 时回退原文渲染，不做猜测。
 
-// TurnEndView 是解析结果：duration 保留服务端格式（含单位，如 “2.6s”）。
+// TurnEndView 是解析结果：duration 保留服务端格式（含单位，如 “2.6s”）；
+// stopped 标记用户主动停止的一轮（票 39，spec 决策 47）——subtype 是
+// “已停止”，网页换用专门的收敛文案。
 export interface TurnEndView {
   duration: string
+  stopped: boolean
 }
 
 // TURN_END_RE 对齐代理侧 result 行的固定格式（agent/upload.go）：
 // “本轮结束（<subtype>，<N> 轮，耗时 <X.X>s）”；错误附言以“：”接在括号
-// 之后，带附言的不命中。
-const TURN_END_RE = /^本轮结束（[^（）]*，\d+ 轮，耗时 (\d+(?:\.\d+)?)s）$/
+// 之后，带附言的不命中（错误信息必须完整可读）。subtype 捕获出来供
+// stopped 判定（票 39：代理侧把用户请求的停止写成中文 subtype“已停止”）。
+const TURN_END_RE = /^本轮结束（([^（）]*)，\d+ 轮，耗时 (\d+(?:\.\d+)?)s）$/
 
 // turnEndOf 解析一条系统行文本：命中返回耗时视图，否则 null（调用方按
 // 原文渲染）。
 export function turnEndOf(text: string): TurnEndView | null {
   const match = TURN_END_RE.exec(text.trim())
   if (match === null) return null
-  return { duration: `${match[1]}s` }
+  return { duration: `${match[2]}s`, stopped: match[1] === '已停止' }
+}
+
+// STOPPED_MARKER_TEXT 是 CLI 的英文打断标记（票 39，spec 决策 47）：旧代理
+// 把它作为 user 行原样上传；新契约改由代理拦截、改写“已停止”的轮末系统行。
+export const STOPPED_MARKER_TEXT = '[Request interrupted by user]'
+
+// isStoppedMarker 报告一条消息行是不是旧数据的英文打断标记（user 行 + 正文
+// 恰为标记全文）：是则网页渲染成安静的“已停止”系统提示，不再冒充用户
+// 气泡。按全文精确匹配，取舍照实说：只有用户亲手敲下与 CLI 标记一字不差
+// 的这句话，重载后才会被收敛成“已停止”——撞上的概率近乎为零，换来的是
+// 旧数据不再漏出英文原文（票 39 验收明确要求该字样不再出现）。
+export function isStoppedMarker(msg: Pick<AgentMessage, 'role' | 'text'>): boolean {
+  return msg.role === 'user' && msg.text === STOPPED_MARKER_TEXT
 }
 
 // TimelineItem 是时间线上的一行：

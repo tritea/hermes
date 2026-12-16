@@ -276,6 +276,59 @@ describe('SessionChatPanel 消息流（票 04）', () => {
     expect(system.text()).toBe('会话已开始')
   })
 
+  // 票 39（spec 决策 47）：用户主动停止的轮次，代理写的轮末系统行 subtype
+  // 是“已停止”——收敛文案换专门的键，原文照常进悬浮 title。
+  it('停止轮次：轮末系统行收敛为“本轮结束 · 已停止 · 耗时”', async () => {
+    listSessionMessages.mockResolvedValue(
+      pageOf([messageRow(1, { role: 'system', text: '本轮结束（已停止，2 轮，耗时 12.7s）' })]),
+    )
+    const wrapper = mountPanel()
+    await flush()
+
+    const system = wrapper.find('[data-testid="chat-message"] [data-testid="chat-system"]')
+    expect(system.exists()).toBe(true)
+    expect(system.text()).toBe('本轮结束 · 已停止 · 12.7s')
+    // 原文（subtype 与轮数）在悬浮 title 里，不丢信息。
+    expect(system.attributes('title')).toContain('已停止')
+    expect(system.attributes('title')).toContain('2 轮')
+  })
+
+  // 票 39：旧代理把 CLI 的英文打断标记原样作为 user 行上传的历史数据——
+  // 不再渲染成英文用户气泡，收敛成安静的“已停止”系统提示。
+  it('旧数据的英文打断标记：渲染为“已停止”系统提示，不是用户气泡', async () => {
+    listSessionMessages.mockResolvedValue(
+      pageOf([messageRow(1, { role: 'user', text: '[Request interrupted by user]' })]),
+    )
+    const wrapper = mountPanel()
+    await flush()
+
+    const row = wrapper.find('[data-testid="chat-message"]')
+    const system = row.find('[data-testid="chat-system"]')
+    expect(system.exists()).toBe(true)
+    expect(system.text()).toBe('已停止')
+    // 行按系统行版式居中（--system）：不能沿用 user 行的右对齐（flex-end），
+    // 否则“已停止”被钉在右缘，与票 34 轮末行等系统行不一致；真实身份留在
+    // data-role（过滤/统计口径不变，testid 契约不动）。
+    expect(row.classes()).toContain('session-chat__row--system')
+    expect(row.classes()).not.toContain('session-chat__row--user')
+    expect(row.attributes('data-role')).toBe('user')
+    // 没有用户气泡，英文原文不上屏（正文与任意属性——含 title——都不漏）。
+    expect(row.find('.session-chat__bubble').exists()).toBe(false)
+    expect(row.text()).not.toContain('[Request interrupted by user]')
+    expect(row.html()).not.toContain('[Request interrupted by user]')
+  })
+
+  // 票 39：标记按全文精确匹配——真实用户输入照常渲染用户气泡。
+  it('普通用户消息不受影响：照常渲染用户气泡', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([messageRow(1)]))
+    const wrapper = mountPanel()
+    await flush()
+
+    const row = wrapper.find('[data-testid="chat-message"]')
+    expect(row.find('[data-testid="chat-system"]').exists()).toBe(false)
+    expect(row.find('.session-chat__bubble').exists()).toBe(true)
+  })
+
   it('未知 content_type（含预留的 image）渲染占位卡，不渲染原文', async () => {
     listSessionMessages.mockResolvedValue(
       pageOf([

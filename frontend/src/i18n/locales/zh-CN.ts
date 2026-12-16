@@ -459,6 +459,10 @@ export default {
     // “本轮结束（success，N 轮，耗时 X.Xs）”——success 与轮数是实现细节，
     // 网页只留一句话，原文进悬浮 title。
     chatTurnEnded: '本轮结束 · {duration}',
+    // 用户主动停止的轮次（票 39，spec 决策 47）：与成功态同一模板，subtype
+    // 换成“已停止”；旧数据的英文打断标记行收敛成安静的系统提示。
+    chatTurnEndStopped: '本轮结束 · 已停止 · {duration}',
+    chatStoppedMarker: '已停止',
     // 会话列表分组（票 13，spec 决策 19）：缺 cwd 与项目名（旧服务端）的
     // 会话归兜底组，组头用这里的中性文案。
     groupUnknown: '未知目录',

@@ -444,6 +444,9 @@ export default {
     localSource: 'Local',
     // Converged copy for the turn-end system row (ticket 34): the server stores "本轮结束（success，N 轮，耗时 X.Xs）" — success and the turn count are implementation details, so the web shows one quiet line and keeps the full text in the hover title.
     chatTurnEnded: 'Turn ended · {duration}',
+    // Turns the user stopped (ticket 39, spec decision 47): same template as the normal end with the subtype swapped for "stopped"; legacy rows carrying the CLI's English interrupt marker converge to the same quiet system line.
+    chatTurnEndStopped: 'Turn ended · stopped · {duration}',
+    chatStoppedMarker: 'Stopped',
     // Session list grouping (ticket 13, spec decision 19): sessions without
     // cwd and project name (old server) fall into a fallback group.
     groupUnknown: 'Unknown folder',
