@@ -592,7 +592,7 @@ export default {
   // 高危操作邮箱二次验证（票 26）：界面统一说“邮箱安全验证”，不用术语。
   stepUp: {
     title: '邮箱安全验证',
-    reason: '为保护你的账号，远程操作、批准权限、创建接入码或修改密码前，需要用邮箱验证码确认是你本人。',
+    reason: '为保护你的账号，登录后需要先用邮箱验证码确认是你本人，之后才能查看对话、收件箱和远程助手。验证后 30 分钟内不用重复验证。',
     reasonLocked: '连续输错次数过多，邮箱安全验证已暂时锁定。',
     lockedCountdown: '{seconds} 秒后可重试',
     lockedError: '邮箱安全验证已暂时锁定，请稍后再试。',
@@ -606,8 +606,8 @@ export default {
     relocked: '已立即锁定',
     statusTitle: '邮箱安全验证',
     statusUnlocked: '已通过安全验证 · 剩余 {minutes} 分钟',
-    statusUnlockedHint: '有效期内可以直接进行重要操作，每次操作会自动续期。',
-    statusRequired: '未通过安全验证，进行重要操作前需要邮箱验证码。',
+    statusUnlockedHint: '有效期内可以直接查看数据和进行重要操作，每次操作会自动续期。',
+    statusRequired: '未通过安全验证，查看数据前需要邮箱验证码。',
     statusLocked: '已锁定，{minutes} 分钟后可重试',
     relock: '立即锁定',
   },

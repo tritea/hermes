@@ -584,7 +584,7 @@ export default {
   // High-risk action email check (ticket 26): plain language, no jargon.
   stepUp: {
     title: 'Email security check',
-    reason: 'To protect your account, confirm it is really you with a code sent to your email before remote actions, approvals, creating an access code, or changing your password.',
+    reason: 'To protect your account, confirm it is really you with a code sent to your email after signing in — conversations, the inbox and remote assistants stay hidden until then. Verification lasts 30 minutes.',
     reasonLocked: 'Too many incorrect codes. The email security check is temporarily locked.',
     lockedCountdown: 'Try again in {seconds}s',
     lockedError: 'The email security check is temporarily locked. Try again later.',
@@ -598,8 +598,8 @@ export default {
     relocked: 'Locked now',
     statusTitle: 'Email security check',
     statusUnlocked: 'Verified · {minutes} min left',
-    statusUnlockedHint: 'Important actions can run during this window; each action renews it automatically.',
-    statusRequired: 'Not verified yet. A code from your email is needed before important actions.',
+    statusUnlockedHint: 'Data and important actions can be used during this window; each action renews it automatically.',
+    statusRequired: 'Not verified yet. A code from your email is needed before viewing your data.',
     statusLocked: 'Locked. Try again in {minutes} min',
     relock: 'Lock now',
   },
