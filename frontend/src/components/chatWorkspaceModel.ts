@@ -140,21 +140,23 @@ export function pathInSubtree(child: string, root: string): boolean {
   return leaf === base || leaf.startsWith(`${base}/`)
 }
 
-// ForkTargetState 是分叉卡的可点判定：ready=有唯一目标代理可发；offline=
-// 没有在线代理；ambiguous=在线代理不止一个且会话目录无法唯一命中白名单
-// 子树（服务端会按白名单拒绝目录不符的续开，选错机器只会白报一次错，
-// 不如如实禁用）。agentId 只在 ready 时非空。
-export type ForkTargetState = 'ready' | 'offline' | 'ambiguous'
+// ForkTargetState 是接管目标的可点判定：ready=有唯一目标代理且目录可发；
+// offline=没有在线代理；ambiguous=在线代理不止一个且会话目录无法唯一命中
+// （选错机器只会白报一次错，不如如实禁用）；notAllowed=唯一在线代理的
+// 允许文件夹不覆盖会话目录（票 50：点击前就说清楚，不等 409）。
+// agentId 只在 ready 时非空。
+export type ForkTargetState = 'ready' | 'offline' | 'ambiguous' | 'notAllowed'
 
 export interface ForkTarget {
   state: ForkTargetState
   agentId: string
 }
 
-// pickForkAgent 从代理面板数据里选分叉目标：无在线代理返回 offline；唯一
-// 在线代理直接可用（目录是否在白名单交给服务端校验，它有权威清单与明确
-// 的 409 语义）；多个在线代理时按会话目录的子树命中收窄，唯一命中入选，
-// 命中不了或命中多个都返回 ambiguous。输入数组不被改动。
+// pickForkAgent 从代理面板数据里选接管目标：无在线代理返回 offline；
+// 多个在线代理时按会话目录的子树命中收窄，唯一命中入选，命中不了或命中
+// 多个都返回 ambiguous；唯一在线代理且会话目录不在它的允许文件夹里返回
+// notAllowed（票 50）；没有目录信息（cwd 空）无法在客户端判断，交给服务端
+// 校验（维持 ready）。输入数组不被改动。
 export function pickForkAgent(proxies: readonly AgentProxy[], cwd: string): ForkTarget {
   const online = proxies.filter((proxy) => proxy.online === true)
   if (online.length === 0) return { state: 'offline', agentId: '' }
@@ -168,6 +170,9 @@ export function pickForkAgent(proxies: readonly AgentProxy[], cwd: string): Fork
   }
   if (matched.length === 0 && online.length === 1) {
     const only = online[0]!
+    // 唯一在线代理：有目录信息却不在它的允许范围 → 提前禁用；没有目录
+    // 信息 → 交给服务端（它有权威清单）。
+    if (cwd !== '') return { state: 'notAllowed', agentId: '' }
     return { state: 'ready', agentId: only.agent_id }
   }
   return { state: 'ambiguous', agentId: '' }

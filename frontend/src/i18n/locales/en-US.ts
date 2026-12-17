@@ -446,6 +446,8 @@ export default {
     chatTurnEnded: 'Turn ended · {duration}',
     // Hook-origin conversations are read-only in the web (ticket 48 A): a local record is view-only; the composer becomes a note plus one "continue" action (takeover). Never say "hook" in user-facing copy.
     hookReadOnlyNote: 'This is a local record from the computer, viewable here only. To keep chatting, use the button below.',
+    // Ticket 51: approvals stay available — the hook-path Claude Code is waiting on the web's answer.
+    hookApprovalNote: 'When the assistant on your computer is waiting for your approval, you can accept or decline right here.',
     hookContinueOnComputer: 'Continue this conversation',
     // Turns the user stopped (ticket 39, spec decision 47): same template as the normal end with the subtype swapped for "stopped"; legacy rows carrying the CLI's English interrupt marker converge to the same quiet system line.
     chatTurnEndStopped: 'Turn ended · stopped · {duration}',
@@ -513,6 +515,8 @@ export default {
     // Hints when the read-only detail's takeover action cannot pick a target assistant (ticket 48 A; the old fork card's copy retired with the component).
     offline: 'The remote assistant is offline — continuing waits until it is back online',
     ambiguous: 'More than one assistant is online and the target is unclear. Confirm on the computer first',
+    // Ticket 50: the conversation folder is not among the only online assistant's allowed folders (say so before the click, not after a 409).
+    notAllowed: "This folder is not inside the assistant's allowed folders. Add it on that computer, then continue.",
   },
   // Remote assistants (remote-agent ticket 05, spec 3.11; plain-language copy
   // per ticket 18: "agent" reads as "assistant", folders as "allowed folders",

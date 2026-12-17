@@ -26,8 +26,10 @@
 // composer 槽（remote-agent 票 15，spec 决策 21）：痕迹拉取/消息拉取按
 // 会话行 ID 工作，hook 会话同样成立；输入端以具名插槽交给调用方替换。
 // 票 48 A 起 hook 来源的对话是只读的（readOnly）：消息区照常渲染历史、
-// 工具步骤行与轮次结束行，但输入框/发送/停止与审批动作一律不出现——本机
-// 记录不受网页控制；调用方在 composer 槽放说明与“在电脑上继续”（接管）。
+// 工具步骤行与轮次结束行，输入框/发送/停止不出现；调用方在 composer 槽
+// 放说明与“在电脑上继续”（接管）。票 51：审批保留——hook 路径的 Claude
+// Code 阻塞在 PreToolUse 等 Hermes 的答复，网页不批那台电脑就一直停着；
+// 只读只去掉远程操控，不摘审批（这些请求没有代理挑战，决策无签名提交）。
 //
 // 停止键（remote-agent 票 21，spec 决策 33）：会话 running 时停止键出现
 // （方块停止图标，claude code 同款）；点击 POST /sessions/{id}/interrupt
@@ -776,17 +778,16 @@ watch(
 
         <!-- 权限审批卡（票 09）：pending 实时出现在消息流底部，位置固定
              （回显之后、流式气泡之前）；决策后转入时间线随流上滚。
-             票 48 A：只读（本机记录）不出现审批动作——本机会话不受网页
-             控制。已决策痕迹仍在时间线里作为历史展示。 -->
-        <template v-if="!props.readOnly">
-          <ChatPermissionCard
-            v-for="card in pendingPermCards"
-            :key="card.id"
-            :card="card"
-            :deny-on-timeout="denyOnTimeout"
-            @decide="(body) => decidePerm(card, body)"
-          />
-        </template>
+             票 51：只读模式也照常渲染——hook 路径的权限请求由 Hermes 审批，
+             Claude Code 的 PreToolUse 阻塞等这个答复；允许/拒绝/附言都保留。
+             已决策痕迹仍在时间线里作为历史展示。 -->
+        <ChatPermissionCard
+          v-for="card in pendingPermCards"
+          :key="card.id"
+          :card="card"
+          :deny-on-timeout="denyOnTimeout"
+          @decide="(body) => decidePerm(card, body)"
+        />
 
         <!-- 流式气泡（票 08）：agent.delta 累积的临时 assistant 气泡，半透明
              + 打字光标；agent.message 回拉完成后整体清空，终稿以持久化消息

@@ -496,6 +496,8 @@ watch(
             <template v-if="!isAgentSession" #composer>
               <div class="chat-workspace__readonly" data-testid="hook-readonly">
                 <p class="chat-workspace__readonly-note">{{ t('sessions.hookReadOnlyNote') }}</p>
+                <!-- 票 51：审批在只读模式里保留——告诉用户这里能同意/拒绝。 -->
+                <p class="chat-workspace__readonly-note">{{ t('sessions.hookApprovalNote') }}</p>
                 <van-button
                   size="small"
                   type="primary"
@@ -514,6 +516,13 @@ watch(
                   class="chat-workspace__readonly-hint"
                   data-testid="hook-continue-hint"
                 >{{ t('chatFork.ambiguous') }}</p>
+                <!-- 票 50：唯一在线助手但目录不在它的允许文件夹里——点击前
+                     就说清楚，不等 409。 -->
+                <p
+                  v-else-if="forkTarget.state === 'notAllowed'"
+                  class="chat-workspace__readonly-hint"
+                  data-testid="hook-continue-hint"
+                >{{ t('chatFork.notAllowed') }}</p>
               </div>
             </template>
           </SessionChatPanel>

@@ -1108,10 +1108,9 @@ describe('发送回显对账（票 10）', () => {
   })
 
   // 票 48 A：hook 来源的对话在网页里只读——消息区照常，输入、发送、停止
-  // 与审批动作一律不出现（本机会话不受网页控制）。
-  it('只读模式：不渲染输入/发送/停止与审批卡，历史照常渲染', async () => {
+  // 不出现。
+  it('只读模式：不渲染输入/发送/停止，历史照常渲染', async () => {
     listSessionMessages.mockResolvedValue(pageOf([messageRow(1, { role: 'assistant', text: '历史正文' })]))
-    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
     const wrapper = mountWithApp(SessionChatPanel, {
       props: { sessionID: 'sess-1', running: true, readOnly: true },
     }) as VueWrapper
@@ -1120,8 +1119,48 @@ describe('发送回显对账（票 10）', () => {
     expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-permission-card"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-message"]').text()).toContain('历史正文')
+  })
+
+  // 票 51：只读只去掉“输入/发送/停止”这类远程操控；审批必须保留——
+  // hook 路径的 Claude Code 阻塞在 PreToolUse 等 Hermes 的答复。
+  it('只读模式仍可审批：pending 卡渲染，允许按无签名提交', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
+    submitDecision.mockResolvedValue({ status: 'approved', response_status: 'sent' })
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'sess-1', running: true, readOnly: true },
+    }) as VueWrapper
+    await flush()
+
+    const card = wrapper.find('[data-testid="chat-permission-card"]')
+    expect(card.exists(), 'hook 的 PreToolUse 在等网页的答复，卡必须渲染').toBe(true)
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="chat-perm-allow"]').trigger('click')
+    await flush()
+
+    // 票 51 ④：本机记录的请求没有代理挑战——决策体不带 approval（无签名）。
+    const body = submitDecision.mock.calls[0]![1]
+    expect(body).toEqual({ type: 'allow' })
+    expect(body).not.toHaveProperty('approval')
+    expect(wrapper.find('[data-testid="chat-permission-card"]').attributes('data-status')).toBe('approved')
+  })
+
+  // 票 51 ③：远程会话的审批与输入不受影响（回归：只读闸门不能扩大）。
+  it('非只读（远程会话）：审批卡与输入都在', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'sess-1', running: true, remote: true },
+    }) as VueWrapper
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-permission-card"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(true)
   })
 })
 

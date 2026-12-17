@@ -151,9 +151,11 @@ function proxy(overrides: Partial<AgentProxy> = {}): AgentProxy {
   return { agent_id: 'agent-a', name: '工作机', online: true, folders: ['C:/work'], running_sessions: 0, ...overrides }
 }
 
-describe('pickForkAgent（票 15，spec 决策 21）', () => {
-  it('唯一在线代理：直接可用，目录不在白名单也交给服务端校验', () => {
-    expect(pickForkAgent([proxy()], 'D:/elsewhere')).toEqual({ state: 'ready', agentId: 'agent-a' })
+describe('pickForkAgent（票 15，spec 决策 21；票 50 增 notAllowed）', () => {
+  it('唯一在线代理：目录覆盖才可用；不在允许范围 → notAllowed（票 50）', () => {
+    expect(pickForkAgent([proxy()], 'C:/work/demo')).toEqual({ state: 'ready', agentId: 'agent-a' })
+    expect(pickForkAgent([proxy()], 'D:/elsewhere')).toEqual({ state: 'notAllowed', agentId: '' })
+    // 没有目录信息：无法在客户端判断，维持 ready 交给服务端校验。
     expect(pickForkAgent([proxy()], '')).toEqual({ state: 'ready', agentId: 'agent-a' })
   })
 

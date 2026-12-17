@@ -767,6 +767,8 @@ describe('hook 会话只读（票 48 A）', () => {
     expect(readonly.exists()).toBe(true)
     expect(readonly.text()).toContain('本机记录')
     expect(readonly.text()).not.toContain('hook')
+    // 票 51：说明里要告诉用户这里能审批（hook 的 PreToolUse 在等答复）。
+    expect(readonly.text()).toContain('批准')
     expect(wrapper.find('[data-testid="hook-continue"]').text()).toBe('在电脑上继续')
     // 历史照常拉取。
     expect(listSessionMessages).toHaveBeenCalledWith('sess-a', 0, 100)
@@ -879,6 +881,35 @@ describe('hook 会话只读（票 48 A）', () => {
     await button.trigger('click')
     await flush()
     expect(resumeAgentSession).not.toHaveBeenCalled()
+  })
+
+  // 票 50：唯一在线助手但会话目录不在它的允许范围——点击前就说清楚，
+  // 不再点下去才收 409。
+  it('目录不在在线助手的允许范围：动作禁用并说明（票 50）', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail()) // cwd = C:/work
+    listAgentProxies.mockResolvedValue([proxyRow({ folders: ['D:/other'] })])
+    const wrapper = mountWorkspace()
+    await flush()
+
+    const button = wrapper.find('[data-testid="hook-continue"]')
+    expect(button.attributes('disabled')).toBeDefined()
+    const hint = wrapper.find('[data-testid="hook-continue-hint"]')
+    expect(hint.text()).toContain('允许的文件夹')
+    expect(hint.text()).not.toContain('白名单')
+
+    await button.trigger('click')
+    await flush()
+    expect(resumeAgentSession).not.toHaveBeenCalled()
+  })
+
+  it('目录在在线助手的允许范围：动作可用（票 50 ②）', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail()) // cwd = C:/work
+    const wrapper = mountWorkspace() // 默认在线助手 folders=['C:/work']
+    await flush()
+
+    expect(wrapper.find('[data-testid="hook-continue"]').attributes('disabled')).toBeUndefined()
   })
 
   it('多个在线助手：会话目录子树命中者入选；都不命中给目标不明禁用态', async () => {
