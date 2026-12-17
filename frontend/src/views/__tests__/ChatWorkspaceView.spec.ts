@@ -762,7 +762,6 @@ describe('hook 会话只读（票 48 A）', () => {
     expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-fork-card"]').exists()).toBe(false)
 
     const readonly = wrapper.find('[data-testid="hook-readonly"]')
     expect(readonly.exists()).toBe(true)

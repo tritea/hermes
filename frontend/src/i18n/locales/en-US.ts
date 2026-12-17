@@ -472,8 +472,6 @@ export default {
   // The "new remote session" entry reuses agentPanel.newSession.
   chatWorkspace: {
     pickHint: 'Pick a conversation on the left, or start a new one',
-    // Local-source note line: a hook session's stream only replays request traces; the composer is the continue-remotely card.
-    localNote: 'This conversation runs on this computer and was not started by the remote assistant. To keep chatting here, use the button below.',
   },
   // Chat-style sidebar (remote-agent ticket 45, spec decision 51): the sessions page becomes one chat tool — title bar, Chats / On this computer tabs, assistant strip, and conversations as a folder tree. Plain wording per ticket 18: assistant / folder / conversation, no jargon.
   chatSidebar: {
@@ -508,15 +506,11 @@ export default {
     newCreate: 'Create',
     newNoAgents: 'No assistant online yet. New conversations wait until one is.',
   },
-  // Continue-remotely card (remote-agent ticket 15, spec decision 21 / ADR-0014;
-  // plain wording per ticket 18): the main action card in the workspace composer
-  // slot for hook sessions.
+  // Hints for the read-only detail's takeover action when no target assistant
+  // can be picked (remote-agent ticket 48 A; the old continue-remotely card and
+  // its copy retired with the read-only view).
   chatFork: {
-    title: 'Continue this conversation remotely',
-    desc: 'This conversation was started on this computer. The button below has the remote assistant copy it into a new conversation, and you chat here from then on; the original stays untouched.',
-    action: 'Continue this conversation remotely',
-    // Secondary action (ticket 19 plan C): take over the original conversation in place.
-    takeover: 'Take over original conversation',
+    // Hints when the read-only detail's takeover action cannot pick a target assistant (ticket 48 A; the old fork card's copy retired with the component).
     offline: 'The remote assistant is offline — continuing waits until it is back online',
     ambiguous: 'More than one assistant is online and the target is unclear. Confirm on the computer first',
   },
