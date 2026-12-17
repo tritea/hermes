@@ -499,6 +499,8 @@ export default {
     tabChat: '聊天',
     tabLocal: '本机对话',
     fullscreen: '全屏',
+    // 窄屏对话页左侧的“列表”按钮（票 53）：把侧栏作为抽屉拉出来。
+    openList: '对话列表',
     refresh: '刷新',
     // 只在电脑上有记录、还没被网页接手的对话。
     onlyComputer: '仅电脑',

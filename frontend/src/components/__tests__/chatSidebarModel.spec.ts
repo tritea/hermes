@@ -5,6 +5,8 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentFolder, ResumableSession, SessionSummary } from '@/api/schema'
 import {
+  assistantSessions,
+  folderCoveredBy,
   folderEntries,
   folderRows,
   folderTree,
@@ -150,6 +152,32 @@ describe('页签过滤（票 45 ④ / ⑨）', () => {
     ]
     expect(sessionsForTab(sessions, 'chat').map((s) => s.id)).toEqual(['remote'])
     expect(sessionsForTab(sessions, 'local').map((s) => s.id)).toEqual(['local', 'legacy'])
+  })
+
+  // 票 52：助手是列表的划分单位——聊天页签的已知行按选中助手过滤
+// （token_name 与助手名同一把尺子）；没有助手名（旧服务端/没有助手）就
+// 不过滤，保持旧行为。
+  it('assistantSessions 只留选中助手的行；助手名为空不过滤', () => {
+    const rows = [
+      session({ id: 'a', token_name: '工作机' }),
+      session({ id: 'b', token_name: '备用机' }),
+      session({ id: 'x', token_name: '' }),
+    ]
+    expect(assistantSessions(rows, '工作机').map((s) => s.id)).toEqual(['a'])
+    expect(assistantSessions(rows, '备用机').map((s) => s.id)).toEqual(['b'])
+    expect(assistantSessions(rows, '').map((s) => s.id)).toEqual(['a', 'b', 'x'])
+    // 输入不被改动。
+    expect(rows.map((s) => s.id)).toEqual(['a', 'b', 'x'])
+  })
+
+  // 票 52：取数前先判目录是否落在助手的允许文件夹子树内（与 pathInSubtree
+  // 同一判定），不在范围内就不发请求。
+  it('folderCoveredBy：允许根覆盖子树（Windows 大小写/分隔符同语义）', () => {
+    expect(folderCoveredBy(['C:/work'], 'C:/work/demo')).toBe(true)
+    expect(folderCoveredBy(['C:/work'], 'C:\\Work')).toBe(true)
+    expect(folderCoveredBy(['C:/work'], 'C:/worker')).toBe(false)
+    expect(folderCoveredBy(['C:/work', 'D:/blog'], 'D:/blog/2024')).toBe(true)
+    expect(folderCoveredBy([], 'C:/work')).toBe(false)
   })
 
   it('同一会话键只显示一条：已知行吸收电脑上的同键记录（可继续也可复制）', () => {

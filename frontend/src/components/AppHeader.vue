@@ -17,6 +17,9 @@ const { t } = useI18n({ useScope: 'global' })
       <button v-if="back" type="button" class="app-header__back" :aria-label="t('common.back')" data-testid="header-back" @click="emit('back')">
         <van-icon name="arrow-left" />
       </button>
+      <!-- 左侧前导动作（票 53：对话页的“列表”按钮，跟在返回键之后）。
+           缺省不渲染。 -->
+      <slot name="leading" />
       <h1 class="app-header__title">{{ title }}</h1>
       <div class="app-header__actions">
         <slot name="actions" />

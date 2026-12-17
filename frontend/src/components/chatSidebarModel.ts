@@ -7,6 +7,7 @@ import { resumableTitle, resumableShortKey } from '@/components/agentPanelModel'
 import {
   groupLabel,
   isRemoteSession,
+  pathInSubtree,
   relativeLabel,
   sessionActivityISO,
   sessionDisplayName,
@@ -36,6 +37,25 @@ export function sessionFolder(session: SessionSummary): string {
 // （hook 与旧服务端缺键）。全部新数组，输入不改动。
 export function sessionsForTab(sessions: readonly SessionSummary[], tab: SidebarTab): SessionSummary[] {
   return sessions.filter((session) => (tab === 'chat' ? isRemoteSession(session) : !isRemoteSession(session)))
+}
+
+// assistantSessions 聊天页签的已知行按选中助手过滤（票 52）：token_name 是
+// 会话的助手归属，与工作台按 token 名对照同一把尺子。tokenName 为空（旧
+// 服务端缺键/没有助手上下文）不过滤——无法区分就不做猜测。全部新数组，
+// 输入不被改动。
+export function assistantSessions(
+  sessions: readonly SessionSummary[],
+  tokenName: string,
+): SessionSummary[] {
+  if (tokenName === '') return [...sessions]
+  return sessions.filter((session) => (session.token_name ?? '') === tokenName)
+}
+
+// folderCoveredBy 目录是否落在任一允许根的子村里（票 52）：与 pathInSubtree
+// 同一判定（Windows 大小写不敏感、分隔符归一、前缀按目录段收口）。允许
+// 列表为空返回 false——没有能够执行的助手就不取数。
+export function folderCoveredBy(folders: readonly string[], path: string): boolean {
+  return folders.some((root) => pathInSubtree(path, root))
 }
 
 // folderEntries 合并文件夹索引与已知会话的目录（票 45）：目录 = 索引里的

@@ -48,6 +48,72 @@ const realtime = useRealtimeStore()
 
 const sessionID = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
 
+// agentID 侧栏选中的助手（票 52 修订）：层级放在路由的 agent 查询参数里
+// ——刷新、深链、系统返回键都对得上；组件内不存“第几层”的状态。
+const agentID = computed(() => (typeof route.query.agent === 'string' ? route.query.agent : ''))
+
+// openAgent 进入某助手的会话树（第二层）：在当前位置加 agent 参数（push，
+// 系统返回键因此回到第一层）。
+function openAgent(id: string): void {
+  if (id === '') return
+  void router.push({ query: { ...route.query, agent: id } })
+}
+
+// backAgents 回到助手列表：去掉 agent 参数（replace——应用内返回不与浏览器
+// 历史叠加）。
+function backAgents(): void {
+  const rest = { ...route.query }
+  delete rest.agent
+  void router.replace({ query: rest })
+}
+
+// —— 窄屏抽屉（票 53）：同一个 ChatSidebar 从左侧滑出 ----------------
+// 首次打开才挂载，之后关闭只隐藏（v-show）：侧栏自己的已加载状态与模块级
+// 缓存原样复用，第二次打开不重复请求。
+const sidebarMounted = ref(false)
+const sidebarOpen = ref(false)
+// drawerPushed 抽屉打开时压入的历史条目：系统返回键先关抽屉（popstate），
+// 不直接离开对话；手动关闭时把这层历史消费掉，URL 不变。
+let drawerPushed = false
+
+function openDrawer(): void {
+  sidebarMounted.value = true
+  sidebarOpen.value = true
+  if (drawerPushed) return
+  window.history.pushState({ ...(window.history.state ?? {}), chatDrawer: true }, '')
+  drawerPushed = true
+}
+
+function closeDrawer(mode: 'manual' | 'select' = 'manual'): void {
+  sidebarOpen.value = false
+  if (mode === 'manual' && drawerPushed) {
+    drawerPushed = false
+    window.history.back()
+    return
+  }
+  // 选会话离开时保留那份历史条目（马上要 push 新会话），不做 back——
+  // 避免异步 popstate 与新导航打架。
+  drawerPushed = false
+}
+
+function toggleDrawer(): void {
+  if (sidebarOpen.value) closeDrawer('manual')
+  else openDrawer()
+}
+
+// onDrawerOpen 抽屉里选中一条对话：先关抽屉再切会话。
+function onDrawerOpen(id: string): void {
+  closeDrawer('select')
+  openConversation(id)
+}
+
+// onPopState 系统返回键：抽屉开着就先关抽屉，留在当前对话。
+function onPopState(): void {
+  if (!sidebarOpen.value) return
+  drawerPushed = false
+  sidebarOpen.value = false
+}
+
 // listVersion 侧栏列表的刷新计数：本会话的轮次信号到达时 +1，侧栏据此
 // 静默重拉第一页（票 45；面板详情走 refreshSessionQuiet）。
 const listVersion = ref(0)
@@ -360,7 +426,9 @@ async function refreshSessionQuiet(): Promise<void> {
   }
 }
 
-// goList 窄屏对话态返回列表（票 45：列表就是 /chat，路由决定一切）。
+
+// goList 窄屏对话态的返回键：回列表页 /chat（票 45 语义；票 53 起它旁边
+// 另有“列表”抽屉按钮，二者分工：返回离开对话，列表就地切换）。
 function goList(): void {
   void router.push('/chat')
 }
@@ -379,6 +447,7 @@ onMounted(() => {
   watchMedia()
   seenEventSeq = realtime.lastSeq
   void loadSession()
+  window.addEventListener('popstate', onPopState)
   proxyPoll = setInterval(() => {
     if (sessionID.value !== '') void loadProxies().then(refreshSigningState)
   }, 15000)
@@ -386,8 +455,17 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unwatchMedia()
+  window.removeEventListener('popstate', onPopState)
   if (proxyPoll !== null) clearInterval(proxyPoll)
   proxyPoll = null
+})
+
+// 宽度跨过断点时收起抽屉：宽屏侧栏常驻，抽屉不该留着。
+watch(isWide, (wide) => {
+  if (wide) {
+    sidebarOpen.value = false
+    drawerPushed = false
+  }
 })
 
 // 路由参数变化（点行切换/返回列表）：重拉选中会话的详情；列表不重拉，
@@ -438,7 +516,10 @@ watch(
       v-if="showSide"
       :current-id="sessionID"
       :refresh-token="listVersion"
+      :agentID="agentID"
       @open="openConversation"
+      @select-agent="openAgent"
+      @back-agents="backAgents"
     />
 
     <!-- 主区：对话。桌面常驻（未选会话给选择提示）；窄屏只在选中（对话
@@ -446,6 +527,19 @@ watch(
          meta 小字（票 34），状态词随状态着色（ui 评审修复 4）。 -->
     <section v-if="showMain" class="chat-workspace__main" data-testid="chat-main">
       <AppHeader v-if="sessionID !== ''" :title="mainTitle" :back="!isWide" @back="goList">
+        <!-- 票 53：窄屏对话页左侧的“列表”按钮——把同一个侧栏作为抽屉
+             拉出来；宽屏侧栏常驻，不渲染按钮。返回键保留（回 /chat）。 -->
+        <template #leading>
+          <button
+            v-if="!isWide"
+            type="button"
+            class="chat-workspace__list-button"
+            :aria-label="t('chatSidebar.openList')"
+            :title="t('chatSidebar.openList')"
+            data-testid="chat-open-sidebar"
+            @click="toggleDrawer"
+          ><van-icon name="bars" /></button>
+        </template>
         <template #actions>
           <!-- 短编号 meta 小字（票 34）：次要标识不与标题同级，安静等宽
                小字收在动作区左侧；缺省（旧服务端）不渲染。 -->
@@ -529,6 +623,28 @@ watch(
         </template>
       </div>
     </section>
+
+    <!-- 窄屏对话页的侧栏抽屉（票 53）：同一个 ChatSidebar，首次打开才挂载，
+         关闭只隐藏（状态与缓存复用，不重复请求）。遮罩或列表按钮关闭，
+         留在当前对话；系统返回键由 popstate 先关抽屉。 -->
+    <div
+      v-if="!isWide && sessionID !== '' && sidebarMounted"
+      v-show="sidebarOpen"
+      class="chat-workspace__drawer"
+      data-testid="chat-drawer"
+    >
+      <div class="chat-workspace__drawer-overlay" data-testid="chat-drawer-overlay" @click="closeDrawer()"></div>
+      <div class="chat-workspace__drawer-body">
+        <ChatSidebar
+          :current-id="sessionID"
+          :refresh-token="listVersion"
+          :agentID="agentID"
+          @open="onDrawerOpen"
+          @select-agent="openAgent"
+          @back-agents="backAgents"
+        />
+      </div>
+    </div>
   </div>
 </template>
 
@@ -561,6 +677,52 @@ watch(
   &__loading {
     flex: 1;
     padding: var(--sp-6);
+  }
+
+  // 窄屏对话页的“列表”按钮（票 53）：与 AppHeader 返回键同款圆形图标。
+  &__list-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 34px;
+    height: 34px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 18px;
+    cursor: pointer;
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+
+    &:hover {
+      background: var(--surface-2);
+      color: var(--ink-1);
+    }
+  }
+
+  // 侧栏抽屉（票 53）：左侧滑出，宽度小于整幅（露出遮罩可点）。
+  &__drawer {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+  }
+
+  &__drawer-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.4);
+  }
+
+  &__drawer-body {
+    position: relative;
+    display: flex;
+    width: 86%;
+    max-width: 360px;
+    height: 100%;
+    background: var(--surface);
+    box-shadow: var(--shadow-md);
+    animation: chat-drawer-in 160ms var(--ease);
   }
 
   // 只读说明与接管入口（票 48 A）：一行淡字 + 一个动作，居中收拢，
@@ -635,6 +797,16 @@ watch(
     &--list {
       height: calc(100dvh - 50px);
     }
+  }
+}
+
+// 抽屉滑入（票 53）：只做一次短位移，减弱动效偏好下由全局规则退化。
+@keyframes chat-drawer-in {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: none;
   }
 }
 </style>

@@ -482,6 +482,8 @@ export default {
     tabChat: 'Chats',
     tabLocal: 'On this computer',
     fullscreen: 'Fullscreen',
+    // The list button on the narrow conversation header (ticket 53): opens the sidebar as a drawer.
+    openList: 'Conversations',
     refresh: 'Refresh',
     // A conversation that only exists on the computer and has not been taken up by the web yet.
     onlyComputer: 'Only on computer',

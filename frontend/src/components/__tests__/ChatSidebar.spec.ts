@@ -76,6 +76,9 @@ function sessionRow(overrides: Partial<SessionSummary> = {}): SessionSummary {
     created_at: '2026-01-01T00:00:00Z',
     source: 'agent',
     session_key: 'key-a',
+    // 票 52：聊天页签按助手归属（token_name 对助手名）过滤；缺省对齐
+    // 默认助手“工作机”。
+    token_name: '工作机',
     ...overrides,
   }
 }
@@ -96,8 +99,10 @@ function pageOf(items: ResumableSession[], total = items.length, offset = 0): Re
   return { items, total, offset, limit: 50 }
 }
 
-function mountSidebar(currentId = ''): VueWrapper {
-  return mountWithApp(ChatSidebar, { props: { currentId } }) as VueWrapper
+// mountSidebar 缺省落在第二层（agentID=ag-1）：树/动作的用例都钉在
+// “进入某个助手之后”；第一层用例显式传 agentID=''（票 52 修订）。
+function mountSidebar(currentId = '', agentID = 'ag-1'): VueWrapper {
+  return mountWithApp(ChatSidebar, { props: { currentId, agentID } }) as VueWrapper
 }
 
 function folderOf(wrapper: VueWrapper, path: string): ReturnType<VueWrapper['find']> {
@@ -234,7 +239,6 @@ describe('懒加载与分页（票 45 ②③）', () => {
 
     await expandFolder(wrapper, '/x/hermes')
     expect(folderOf(wrapper, '/x/hermes').attributes('data-expanded')).toBe('true')
-    expect(wrapper.find('[data-testid="chat-agent-option"]').exists()).toBe(true)
     expect(listResumableSessions).toHaveBeenCalledWith('ag-1', '/x/hermes', { offset: 0, limit: 50, subtree: false })
     expect(folderOf(wrapper, '/x/hermes').find('[data-testid="chat-folder-rows"]').exists()).toBe(true)
     expect(rowOf(wrapper, '电脑上的旧对话').attributes('data-kind')).toBe('computer')
@@ -472,7 +476,7 @@ describe('行级停止（票 45 ⑥）', () => {
   })
 })
 
-describe('全屏与助手条（票 45 ⑧）', () => {
+describe('全屏与两层助手列表（票 45 ⑧；票 52 修订）', () => {
   it('不支持全屏的环境隐藏按钮；支持时渲染并可切换', async () => {
     let wrapper = mountSidebar()
     await flush()
@@ -490,34 +494,137 @@ describe('全屏与助手条（票 45 ⑧）', () => {
     expect(request).toHaveBeenCalledTimes(1)
   })
 
-  it('多个助手可切换：切换后按新助手取文件夹索引，行内标助手名', async () => {
+  // 票 52 修订 ①：第一层列出全部助手（含离线）——名称、在线点、允许
+  // 文件夹数、运行中数；点进去才进树（这里只验证节点与上抛）。
+  it('第一层：助手列表含离线助手，行内要素齐全，点行进第二层', async () => {
+    listAgentProxies.mockResolvedValue([
+      proxyRow({ agent_id: 'ag-1', name: '工作机', folders: ['/x/hermes', '/y/blog'], running_sessions: 2 }),
+      proxyRow({ agent_id: 'ag-2', name: '备用机', online: false, folders: ['/q/one'], running_sessions: 0 }),
+    ])
+    const wrapper = mountSidebar('', '')
+    await flush()
+
+    const rows = wrapper.findAll('[data-testid="chat-agent-row"]')
+    expect(rows).toHaveLength(2)
+    const first = rows[0]!
+    expect(first.find('[data-testid="chat-agent-name"]').text()).toBe('工作机')
+    expect(first.find('[data-testid="chat-agent-dot"]').attributes('data-online')).toBe('true')
+    expect(first.find('[data-testid="chat-agent-folders"]').text()).toContain('2')
+    expect(first.find('[data-testid="chat-agent-running"]').text()).toContain('2')
+    expect(rows[1]!.find('[data-testid="chat-agent-dot"]').attributes('data-online'), '离线也列出').toBe('false')
+    // 第一层没有会话树，也不取文件夹索引。
+    expect(wrapper.find('[data-testid="chat-tree"]').exists()).toBe(false)
+    expect(listAgentFolders).not.toHaveBeenCalled()
+
+    await first.trigger('click')
+    expect(wrapper.emitted('selectAgent')?.[0]).toEqual(['ag-1'])
+  })
+
+  // 票 52 修订 ⑧：单助手时第一层照常显示（不自动跳过）。
+  it('单助手时第一层仍显示，不自动进入', async () => {
+    const wrapper = mountSidebar('', '')
+    await flush()
+    expect(wrapper.findAll('[data-testid="chat-agent-row"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="chat-tree"]').exists()).toBe(false)
+  })
+
+  // 票 52 修订 ⑦：深链 agentID 直接落在第二层；返回行上抛 backAgents
+  // （工作台据此去掉路由参数）。
+  it('深链 agentID：直接进入该助手的树，返回行发出 backAgents', async () => {
+    const wrapper = mountSidebar('', 'ag-1')
+    await flush()
+    expect(wrapper.find('[data-testid="chat-agent-list"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-agent-title"]').text()).toBe('工作机')
+    expect(wrapper.find('[data-testid="chat-tree"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="chat-agent-back"]').trigger('click')
+    expect(wrapper.emitted('backAgents')).toHaveLength(1)
+  })
+
+  // 票 52 修订 ③：两个助手各有同名文件夹——分别进入后行集合与节点数
+  // 各是各的，分页也各取各的（缓存键带助手）。
+  it('两个助手同名文件夹：进入不同助手看到不同的行与计数', async () => {
+    listAgentProxies.mockResolvedValue([
+      proxyRow({ agent_id: 'ag-1', name: '工作机', folders: ['/x/hermes'] }),
+      proxyRow({ agent_id: 'ag-2', name: '备用机', folders: ['/x/hermes'] }),
+    ])
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'sess-a', token_name: '工作机', display_name: 'A 的对话', cwd: '/x/hermes' }),
+      sessionRow({ id: 'sess-b', token_name: '备用机', display_name: 'B 的对话', cwd: '/x/hermes' }),
+    ])
+    listAgentFolders.mockImplementation(async (agentId: string) => [
+      { folder: '/x/hermes', count: agentId === 'ag-1' ? 3 : 5 },
+    ])
+    listResumableSessions.mockImplementation(async (agentId: string) =>
+      pageOf([], agentId === 'ag-1' ? 3 : 5),
+    )
+
+    const first = mountSidebar('', 'ag-1')
+    await flush()
+    await expandFolder(first, '/x/hermes')
+    expect(first.findAll('[data-testid="chat-row"]').map((row) => row.attributes('data-session-id'))).toEqual(['sess-a'])
+    expect(folderOf(first, '/x/hermes').find('[data-testid="chat-folder-count"]').text()).toBe('3')
+    first.unmount()
+
+    const second = mountSidebar('', 'ag-2')
+    await flush()
+    await expandFolder(second, '/x/hermes')
+    expect(second.findAll('[data-testid="chat-row"]').map((row) => row.attributes('data-session-id'))).toEqual(['sess-b'])
+    expect(folderOf(second, '/x/hermes').find('[data-testid="chat-folder-count"]').text()).toBe('5')
+    expect(listResumableSessions).toHaveBeenCalledWith('ag-1', '/x/hermes', { offset: 0, limit: 50, subtree: false })
+    expect(listResumableSessions).toHaveBeenCalledWith('ag-2', '/x/hermes', { offset: 0, limit: 50, subtree: false })
+  })
+
+  // 票 52 ④：会话的 cwd 可能不在当前助手的允许文件夹里——展开它不得发
+  // 请求（服务端会 409）、不得 toast，也不给展开箭头；只展示已知行。
+  it('文件夹不在助手的允许范围：不发请求、不提示、不可展开，只渲染已知行', async () => {
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'sess-out', cwd: '/outside/dir', display_name: '范围外的对话' }),
+    ])
+    listAgentFolders.mockResolvedValue([{ folder: '/x/hermes', count: 1 }])
+    const wrapper = mountSidebar()
+    await flush()
+
+    const folder = folderOf(wrapper, '/outside/dir')
+    expect(folder.exists(), '范围外目录来自会话 cwd，仍在树里').toBe(true)
+    expect(folder.attributes('data-expandable')).toBe('false')
+    expect(folder.find('[data-testid="chat-folder-arrow"]').exists(), '不给展开箭头').toBe(false)
+    expect(rowOf(wrapper, '范围外的对话').exists(), '已知行照常显示').toBe(true)
+
+    await folder.find('[data-testid="chat-folder-head"]').trigger('click')
+    await flush()
+    expect(listResumableSessions).not.toHaveBeenCalled()
+    expect(showToastMock).not.toHaveBeenCalled()
+  })
+
+  // 票 52 ⑥：本机对话页签与所选助手无关（hook 会话没有助手归属）。
+  it('本机对话页签的内容不随所选助手变化', async () => {
     listAgentProxies.mockResolvedValue([
       proxyRow({ agent_id: 'ag-1', name: '工作机' }),
       proxyRow({ agent_id: 'ag-2', name: '备用机' }),
     ])
-    const wrapper = mountSidebar()
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'hook-1', cwd: '/home/me', source: 'hook', session_key: 'hook-key', token_name: '', display_name: '本地任务' }),
+    ])
+    const wrapper = mountSidebar('', 'ag-2')
     await flush()
-    const options = wrapper.findAll('[data-testid="chat-agent-option"]')
-    expect(options.map((node) => node.text())).toContain('备用机')
-    await options.find((node) => node.text().includes('备用机'))!.trigger('click')
-    await flush()
-    expect(listAgentFolders).toHaveBeenLastCalledWith('ag-2')
-    // 展开目录后看到已知行：多助手时行内带当前助手名。
-    await expandFolder(wrapper, '/x/hermes')
-    expect(wrapper.find('[data-testid="chat-row-agent"]').text()).toBe('备用机')
+    await switchTab(wrapper, 'local')
+    await expandFolder(wrapper, '/home/me')
+    expect(rowOf(wrapper, '本地任务').exists()).toBe(true)
   })
 
-  it('没有助手：给引导与接入码入口；助手不在线：提示行', async () => {
+  it('没有助手：第一层给引导与接入码入口', async () => {
     listAgentProxies.mockResolvedValue([])
-    let wrapper = mountSidebar()
+    const wrapper = mountSidebar('', '')
     await flush()
     expect(wrapper.find('[data-testid="chat-agent-guide"]').exists()).toBe(true)
     await wrapper.find('[data-testid="chat-agent-guide-access"]').trigger('click')
     expect(pushMock).toHaveBeenCalledWith('/tokens')
-    wrapper.unmount()
+  })
 
+  it('助手离线：第二层给提示行，不提供停止全部', async () => {
     listAgentProxies.mockResolvedValue([proxyRow({ online: false })])
-    wrapper = mountSidebar()
+    const wrapper = mountSidebar('', 'ag-1')
     await flush()
     expect(wrapper.find('[data-testid="chat-agent-offline"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-stop-all"]').exists(), '离线不提供停止全部').toBe(false)
@@ -577,9 +684,14 @@ describe('新对话与停止全部（票 45 能力保留）', () => {
 //   chat-refresh           刷新（代理、会话、文件夹索引）
 //   chat-new-session       新对话
 //   chat-tab-chat / chat-tab-local   页签
-//   chat-agent-strip       助手条
-//   chat-agent-option      助手选项（data-agent-id）
-//   chat-stop-all          停止全部远程对话
+//   chat-agent-list        第一层：助手列表容器
+//   chat-agent-row         第一层：助手行（data-agent-id）
+//   chat-agent-name / chat-agent-folders / chat-agent-running   行内要素
+//   chat-agent-dot         在线状态点（data-online）
+//   chat-agent-header      第二层头部（返回 + 助手名）
+//   chat-agent-back        第二层返回（上抛 backAgents）
+//   chat-agent-title       第二层助手名
+//   chat-stop-all          停止全部远程对话（第二层，在线助手）
 //   chat-agent-guide / chat-agent-guide-access   无助手引导与接入码入口
 //   chat-agent-offline     助手离线提示
 //   chat-tree              树容器
@@ -593,7 +705,6 @@ describe('新对话与停止全部（票 45 能力保留）', () => {
 //   chat-folder-loading    正在加载更多
 //   chat-row               会话行（data-kind=known|computer，data-session-id）
 //   chat-row-name / chat-row-time / chat-row-state / chat-row-pending
-//   chat-row-agent         多助手时的助手归属名
 //   chat-row-computer      “仅电脑”标记
 //   chat-row-stop          行级停止
 //   chat-action-panel      底部动作面板

@@ -1,8 +1,10 @@
 <script setup lang="ts">
-// 聊天式侧栏（remote-agent 票 45，spec 决策 51）：会话页的唯一列表形态。
+// 聊天式侧栏（remote-agent 票 45，spec 决策 51；票 52 修订：两层钻取）。
 // 自上而下——标题栏（对话 / 全屏 / 刷新 / 新对话）、聊天 | 本机对话两个
-// 页签、助手条（多个可切换）、按文件夹成树的对话。层内没有钻取状态：树
-// 折叠与页签是展示状态，导航只有“点一条对话”（交给路由）。
+// 页签。聊天页签分两层：第一层是助手列表（每台电脑/助手一行，含离线），
+// 点进去是第二层——该助手的会话树（返回行 + 助手名 + 按文件夹成组）。
+// **选中的助手在路由里**（`agent` 查询参数，由工作台传入/上抛）：返回就是
+// 去掉参数，系统返回键、刷新、深链都对得上，组件内不存层级状态。
 //
 // 懒加载三层（票 45）：打开只取 /sessions 第一页与轻量文件夹索引；文件夹
 // 展开才按目录取电脑上的对话（分页，subtree=0，滚动到底再取）；对话内容
@@ -35,6 +37,8 @@ import ChatNewConversationPanel from '@/components/ChatNewConversationPanel.vue'
 import ChatSidebarRow from '@/components/ChatSidebarRow.vue'
 import { folderIndexCache, resumablePageCache, resetChatSidebarCache } from '@/components/chatSidebarCache'
 import {
+  assistantSessions,
+  folderCoveredBy,
   folderEntries,
   folderRows,
   folderTree,
@@ -47,7 +51,7 @@ import {
   visibleFolders,
 } from '@/components/chatSidebarModel'
 import type { SidebarRowView, SidebarTab } from '@/components/chatSidebarModel'
-import { onlineAgents, proxyDisplayName, resumeTargetId } from '@/components/agentPanelModel'
+import { folderOptions, onlineAgents, proxyDisplayName, resumeTargetId } from '@/components/agentPanelModel'
 import { commandAuth, proxySigningStateOf } from '@/security/sessionSigning'
 import type { ProxySigningState } from '@/security/sessionSigning'
 import { SIGN_ACTION_RESUME } from '@/security/signing'
@@ -58,9 +62,12 @@ const props = defineProps<{
   currentId: string
   // refreshToken 父层的轮次信号计数：变化时静默重拉第一页（状态徽标保真）。
   refreshToken?: number
+  // agentID 路由里选中的助手（`/chat?agent=<agent_id>`）；空串 = 助手
+  // 列表层。层级只由这个值决定（票 52 修订：选进路由，页面内不存 level）。
+  agentID?: string
 }>()
 
-const emit = defineEmits<{ open: [id: string] }>()
+const emit = defineEmits<{ open: [id: string]; selectAgent: [id: string]; backAgents: [] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 const router = useRouter()
@@ -82,7 +89,9 @@ interface FolderPageState {
 
 const tab = ref<SidebarTab>('chat')
 const proxies = ref<AgentProxy[] | null>(null)
-const selectedAgentId = ref('')
+// proxiesLoaded 区分“还在拉”与“旧服务端没有该端点”（null）：加载完成前
+// 不渲染任何一层，避免先闪一下旧形态的树再切成助手列表。
+const proxiesLoaded = ref(false)
 const sessions = ref<SessionSummary[]>([])
 const sessionsState = ref<LoadState>('loading')
 const folderIndex = ref<AgentFolder[]>([])
@@ -104,24 +113,58 @@ const fullscreenSupported = ref(isFullscreenSupported())
 
 const agentList = computed(() => proxies.value ?? [])
 const onlineList = computed(() => onlineAgents(agentList.value))
-const selectedProxy = computed(() => agentList.value.find((proxy) => proxy.agent_id === selectedAgentId.value))
-// rowAgentName 行内助手归属名（票 45）：只有配置了多个助手才标——单助手
-// 时助手条已经表达了归属，逐行重复同名是噪音。
-const rowAgentName = computed(() =>
-  agentList.value.length > 1 && selectedProxy.value !== undefined ? proxyDisplayName(selectedProxy.value) : '',
+// selectedProxy 路由选中的助手：找不到（参数失效/旧服务端）就回到第一层。
+const selectedProxy = computed(() => agentList.value.find((proxy) => proxy.agent_id === (props.agentID ?? '')))
+// level 聊天页签的层级：assistant = 该助手的会话树；list = 助手列表。
+// 本机页签没有层级（内容与助手无关）。
+const level = computed<'list' | 'assistant'>(() =>
+  tab.value === 'chat' && selectedProxy.value !== undefined ? 'assistant' : 'list',
+)
+// showAssistantList 第一层只在聊天页签、有助手、且没有选中助手时渲染。
+const showAssistantList = computed(
+  () => tab.value === 'chat' && proxiesLoaded.value && proxies.value !== null && level.value === 'list',
+)
+// showTree 会话树：本机页签照常；聊天页签在第二层；旧服务端没有助手通道
+// （加载完成后 proxies=null）时回落成“全部远程会话”的旧形态。
+const showTree = computed(
+  () =>
+    tab.value === 'local' ||
+    level.value === 'assistant' ||
+    (tab.value === 'chat' && proxiesLoaded.value && proxies.value === null),
 )
 const noAgents = computed(() => proxies.value !== null && proxies.value.length === 0)
-// 助手离线或文件夹索引取不到：给一行提示，已有行照常显示（票 45）。
-// 没有助手（引导态）或旧服务端没有助手通道（proxies=null）时不提示——
-// 那不是“离线”，摆一行取不到文件夹的说明只会添乱。
+// 助手离线或文件夹索引取不到：第二层给一行提示，已有行照常显示。
 const offlineHint = computed(() => {
-  if (tab.value !== 'chat') return false
+  if (tab.value !== 'chat' || level.value !== 'assistant') return false
   if (folderState.value === 'error') return true
-  return agentList.value.length > 0 && selectedProxy.value?.online !== true
+  return selectedProxy.value?.online !== true
 })
 
 // tabSessions 当前页签的会话（聊天=远程来源；本机=hook 来源，互不混入）。
-const tabSessions = computed(() => sessionsForTab(sessions.value, tab.value))
+// 票 52：聊天页签再按选中助手收窄（token_name 对助手名）——助手就是列表
+// 的划分单位；本机页签不受影响（hook 会话没有助手归属）。
+const tabSessions = computed(() => {
+  const scoped = sessionsForTab(sessions.value, tab.value)
+  if (tab.value !== 'chat') return scoped
+  return assistantSessions(scoped, selectedProxy.value?.name ?? '')
+})
+
+// folderRequestable 该目录能否向电脑取数（票 52 修订）：必须在选中助手的
+// 允许文件夹子树内（与 pathInSubtree 同一判定），且助手在线。会话的 cwd
+// 可能来自别的助手/范围之外，离线时代理也不该被叫醒——不满足就只展示
+// 本地已有的已知行，不发请求也就没有误导的 409 toast。
+function folderRequestable(path: string): boolean {
+  const proxy = selectedProxy.value
+  if (proxy === undefined || proxy.online !== true || path === '') return false
+  return folderCoveredBy(folderOptions(proxy), path)
+}
+
+// folderExpandable 文件夹能否展开：聊天页签只允许可请求的目录；兜底目录
+// （空路径）没有可取的电脑记录，视作已展开。其余目录没有展开箭头，只展示
+// 已知行。
+function folderExpandable(path: string): boolean {
+  return tab.value !== 'chat' || path === '' || folderRequestable(path)
+}
 
 // hiddenHookKeys 已加载 hook 会话的键（票 47 兜底）：服务端升级前，可续开
 // 扫描会把 hook 会话的 transcript 也列出来——命中的电脑条目在聊天页签不
@@ -167,30 +210,23 @@ async function reloadSessionsQuiet(): Promise<void> {
   }
 }
 
-// loadProxies 拉助手面板：404/失败按不可用收（不摆空助手条，列表照常）；
-// 当前助手消失/离线时退回第一个在线助手并清空树的展开状态。
+// loadProxies 拉助手面板：404/失败按不可用收（聊天页签回落旧形态）。
+// 第二层时顺带取该助手的文件夹索引；助手列表层不需要索引。
 async function loadProxies(): Promise<void> {
   try {
     proxies.value = await listAgentProxies()
   } catch {
     proxies.value = null
+  } finally {
+    proxiesLoaded.value = true
   }
-  const list = agentList.value
-  const previous = selectedAgentId.value
-  if (!list.some((proxy) => proxy.agent_id === selectedAgentId.value)) {
-    selectedAgentId.value = (list.find((proxy) => proxy.online === true) ?? list[0])?.agent_id ?? ''
-    if (previous !== '' && previous !== selectedAgentId.value) {
-      expanded.value = new Set()
-      pages.value = {}
-    }
-  }
-  if (tab.value === 'chat') void loadFolderIndex()
+  if (tab.value === 'chat' && (props.agentID ?? '') !== '') void loadFolderIndex()
 }
 
-// loadFolderIndex 取轻量文件夹索引（缓存命中直接用）：离线/失败按空索引
-// 收并置 error——提示行说明“文件夹列表暂时取不到”，不阻塞已知行。
+// loadFolderIndex 取选中助手的轻量文件夹索引（缓存命中直接用）：离线/失败
+// 按空索引收并置 error——提示行说明“文件夹列表暂时取不到”，不阻塞已知行。
 async function loadFolderIndex(): Promise<void> {
-  const agentId = selectedAgentId.value
+  const agentId = props.agentID ?? ''
   if (agentId === '') {
     folderIndex.value = []
     folderState.value = 'idle'
@@ -205,16 +241,31 @@ async function loadFolderIndex(): Promise<void> {
   folderState.value = 'loading'
   try {
     const rows = await listAgentFolders(agentId)
-    if (selectedAgentId.value !== agentId) return
+    if ((props.agentID ?? '') !== agentId) return
     folderIndex.value = rows
     folderIndexCache.set(agentId, rows)
     folderState.value = 'ready'
   } catch {
-    if (selectedAgentId.value !== agentId) return
+    if ((props.agentID ?? '') !== agentId) return
     folderIndex.value = []
     folderState.value = 'error'
   }
 }
+
+// watch agentID（票 52 修订）：路由切换助手时清空展开与分页（缓存不清），
+// 并取新助手的文件夹索引。返回列表层时索引清空。
+watch(
+  () => props.agentID ?? '',
+  (next) => {
+    expanded.value = new Set()
+    pages.value = {}
+    if (next !== '' && tab.value === 'chat') void loadFolderIndex()
+    else {
+      folderIndex.value = []
+      folderState.value = 'idle'
+    }
+  },
+)
 
 // —— 文件夹展开与分页（票 45 ②③）——
 
@@ -227,16 +278,18 @@ function setPage(path: string, state: FolderPageState): void {
   pages.value = { ...pages.value, [normalizePath(path)]: state }
 }
 
-// isExpanded 目录是否展开（空路径的兜底节点永远展开——它没有电脑记录可
-// 懒加载，直接显示已知行）。
+// isExpanded 目录是否展开（票 52）：空路径的兜底节点与范围外的目录始终
+// 展开——它们没有可取的电脑记录，直接显示已知行；其余按用户点击的折叠
+// 状态（默认全折叠）。
 function isExpanded(path: string): boolean {
-  return path === '' || expanded.value.has(normalizePath(path))
+  return path === '' || !folderExpandable(path) || expanded.value.has(normalizePath(path))
 }
 
 // toggleFolder 折叠/展开：展开且是聊天页签的真实目录时取第一页（缓存命中
-// 直接填，不重拉）。折叠保留已取数据，再展开不闪空。
+// 直接填，不重拉）。票 52：范围外的目录不可展开（没有箭头、点击无动作），
+// 也就不会发出会 409 的请求。折叠保留已取数据，再展开不闪空。
 function toggleFolder(path: string): void {
-  if (path === '') return
+  if (path === '' || !folderExpandable(path)) return
   const key = normalizePath(path)
   const next = new Set(expanded.value)
   if (next.has(key)) next.delete(key)
@@ -249,10 +302,13 @@ function toggleFolder(path: string): void {
 // 小缓存，命中直接填。失败 toast 服务端消息（离线/白名单不符都可读），
 // 保留已知行。
 async function ensureFirstPage(path: string): Promise<void> {
+  // 票 52：只在助手允许的文件夹子树内取数。会话的 cwd 可能来自范围之外
+  // （树里仍有它的已知行），取数只会换来 409 与一条误导的 toast。
+  if (!folderRequestable(path)) return
   const key = normalizePath(path)
   const current = pages.value[key]
   if (current !== undefined && (current.loaded || current.loading)) return
-  const agentId = selectedAgentId.value
+  const agentId = props.agentID ?? ''
   if (agentId === '') return
   const cacheKey = `${agentId}|${key}`
   const cached = resumablePageCache.get(cacheKey)
@@ -265,11 +321,11 @@ async function ensureFirstPage(path: string): Promise<void> {
     const page = await listResumableSessions(agentId, path, { offset: 0, limit: AGENT_PAGE_LIMIT, subtree: false })
     // 只拦助手切换：页签切换期间回来的数据照样落库——否则状态停在
     // loading，切回聊天页签时再展开会被“加载中”挡住，永远取不到。
-    if (selectedAgentId.value !== agentId) return
+    if ((props.agentID ?? '') !== agentId) return
     resumablePageCache.set(cacheKey, page)
     setPage(path, { items: page.items, total: page.total, offset: page.offset, loading: false, loaded: true })
   } catch (err) {
-    if (selectedAgentId.value !== agentId) return
+    if ((props.agentID ?? '') !== agentId) return
     // 失败不算“已加载”：折叠再展开可重试。
     setPage(path, { items: [], total: 0, offset: 0, loading: false, loaded: false })
     showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
@@ -291,22 +347,23 @@ function mergeItems(previous: readonly ResumableSession[], next: readonly Resuma
 // loadMore 取下一页：只对已加载且还有余量的目录发；成功的合并快照回写
 // 缓存，重展开时直接是全量。
 async function loadMore(path: string): Promise<void> {
+  if (!folderRequestable(path)) return
   const key = normalizePath(path)
   const current = pages.value[key]
   if (current === undefined || !current.loaded || current.loading) return
   if (!pageHasMore({ offset: current.offset, items: current.items, total: current.total })) return
-  const agentId = selectedAgentId.value
+  const agentId = props.agentID ?? ''
   if (agentId === '') return
   const offset = nextOffset({ offset: current.offset, items: current.items })
   setPage(path, { ...current, loading: true })
   try {
     const page = await listResumableSessions(agentId, path, { offset, limit: AGENT_PAGE_LIMIT, subtree: false })
-    if (selectedAgentId.value !== agentId) return
+    if ((props.agentID ?? '') !== agentId) return
     const merged = mergeItems(current.items, page.items)
     resumablePageCache.set(`${agentId}|${key}`, { ...page, items: merged })
     setPage(path, { items: merged, total: page.total, offset: page.offset, loading: false, loaded: true })
   } catch (err) {
-    if (selectedAgentId.value !== agentId) return
+    if ((props.agentID ?? '') !== agentId) return
     setPage(path, { ...current, loading: false })
     showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
   }
@@ -361,18 +418,9 @@ function rowsFor(path: string): SidebarRowView[] {
   return folderRows(known, page, new Date(), t, hiddenHookKeys.value)
 }
 
-// —— 助手切换与刷新 ——
+// —— 刷新 ——
 
-// switchAgent 切助手：树回到默认折叠，分页清空（缓存不清——切回来命中）。
-function switchAgent(agentId: string): void {
-  if (agentId === selectedAgentId.value) return
-  selectedAgentId.value = agentId
-  expanded.value = new Set()
-  pages.value = {}
-  if (tab.value === 'chat') void loadFolderIndex()
-}
-
-// refreshAll 手动刷新（票 45 能力保留）：代理、会话第一页与文件夹索引都
+// refreshAll 手动刷新（票 45 能力保留）：助手、会话第一页与文件夹索引都
 // 重拉，清空两处缓存与分页；展开中的目录重取第一页。
 async function refreshAll(): Promise<void> {
   resetChatSidebarCache()
@@ -607,40 +655,56 @@ onMounted(() => {
       >{{ t('chatSidebar.tabLocal') }}</button>
     </div>
 
-    <!-- 助手条（聊天页签、有助手才显示）：在线点 + 名称；多个可切换；在线
-         时给“停止全部”的安全出口。 -->
-    <div v-if="tab === 'chat' && agentList.length > 0" class="chat-sidebar__agents" data-testid="chat-agent-strip">
-      <template v-if="agentList.length > 1">
-        <button
-          v-for="proxy in agentList"
-          :key="proxy.agent_id"
-          type="button"
-          class="chat-agent"
-          :class="{ 'chat-agent--active': proxy.agent_id === selectedAgentId }"
-          :data-agent-id="proxy.agent_id"
-          data-testid="chat-agent-option"
-          @click="switchAgent(proxy.agent_id)"
-        >
-          <span
-            class="chat-agent__dot"
-            :class="{ 'chat-agent__dot--on': proxy.online === true }"
-            :data-online="proxy.online === true ? 'true' : 'false'"
-            data-testid="chat-agent-dot"
-          ></span>
-          <span class="chat-agent__name">{{ proxyDisplayName(proxy) }}</span>
-        </button>
-      </template>
-      <span v-else-if="selectedProxy !== undefined" class="chat-agent chat-agent--single" :data-agent-id="selectedProxy.agent_id" data-testid="chat-agent-option">
+    <!-- 第一层（票 52 修订）：助手列表——每台电脑/助手一行（名称、在线点、
+         允许文件夹数、运行中数），离线也列出；点进去是该助手的会话树。 -->
+    <div v-if="showAssistantList" class="chat-sidebar__agent-list" data-testid="chat-agent-list">
+      <!-- 无助手：空态即引导（票 18 语义随迁）——去电脑上启动，或去接入码页。 -->
+      <div v-if="noAgents" class="chat-sidebar__guide" data-testid="chat-agent-guide">
+        <p class="chat-sidebar__guide-text">{{ t('agentPanel.noAgentGuide') }}</p>
+        <van-button size="small" plain type="primary" data-testid="chat-agent-guide-access" @click="goAccess">
+          {{ t('agentPanel.goAccess') }}
+        </van-button>
+      </div>
+      <button
+        v-for="proxy in (noAgents ? [] : agentList)"
+        :key="proxy.agent_id"
+        type="button"
+        class="chat-agent-row"
+        :data-agent-id="proxy.agent_id"
+        data-testid="chat-agent-row"
+        @click="emit('selectAgent', proxy.agent_id)"
+      >
         <span
-          class="chat-agent__dot"
-          :class="{ 'chat-agent__dot--on': selectedProxy.online === true }"
-          :data-online="selectedProxy.online === true ? 'true' : 'false'"
+          class="chat-agent-row__dot"
+          :class="{ 'chat-agent-row__dot--on': proxy.online === true }"
+          :data-online="proxy.online === true ? 'true' : 'false'"
           data-testid="chat-agent-dot"
         ></span>
-        <span class="chat-agent__name">{{ proxyDisplayName(selectedProxy) }}</span>
-      </span>
+        <span class="chat-agent-row__main">
+          <span class="chat-agent-row__name" data-testid="chat-agent-name">{{ proxyDisplayName(proxy) }}</span>
+          <span class="chat-agent-row__meta">
+            <span data-testid="chat-agent-folders">{{ t('agentPanel.folderCount', { n: folderOptions(proxy).length }) }}</span>
+            <span class="chat-agent-row__sep" aria-hidden="true">·</span>
+            <span data-testid="chat-agent-running">{{ t('agentPanel.runningSessions', { n: proxy.running_sessions ?? 0 }) }}</span>
+          </span>
+        </span>
+        <van-icon name="arrow" class="chat-agent-row__arrow" />
+      </button>
+    </div>
+
+    <!-- 第二层（票 52 修订）：返回行 + 助手名；在线助手给“停止全部”的
+         安全出口。层级由路由的 agent 参数决定，返回只是去掉参数。 -->
+    <div
+      v-if="tab === 'chat' && level === 'assistant' && selectedProxy !== undefined"
+      class="chat-sidebar__level"
+      data-testid="chat-agent-header"
+    >
+      <button type="button" class="chat-sidebar__back" :aria-label="t('common.back')" data-testid="chat-agent-back" @click="emit('backAgents')">
+        <van-icon name="arrow-left" />
+      </button>
+      <span class="chat-sidebar__agent-title" data-testid="chat-agent-title">{{ proxyDisplayName(selectedProxy) }}</span>
       <button
-        v-if="selectedProxy?.online === true"
+        v-if="selectedProxy.online === true"
         type="button"
         class="chat-sidebar__stopall"
         :disabled="stoppingAll"
@@ -649,19 +713,12 @@ onMounted(() => {
       >{{ t('agentPanel.stopAll') }}</button>
     </div>
 
-    <!-- 无助手：空态即引导（票 18 语义随迁）——去电脑上启动，或去接入码页。 -->
-    <div v-if="tab === 'chat' && noAgents" class="chat-sidebar__guide" data-testid="chat-agent-guide">
-      <p class="chat-sidebar__guide-text">{{ t('agentPanel.noAgentGuide') }}</p>
-      <van-button size="small" plain type="primary" data-testid="chat-agent-guide-access" @click="goAccess">
-        {{ t('agentPanel.goAccess') }}
-      </van-button>
-    </div>
-
-    <!-- 离线/索引失败：一行提示，不阻塞已有行（票 45）。 -->
+    <!-- 离线/索引失败：第二层一行提示，不阻塞已有行（票 45）。 -->
     <p v-if="offlineHint" class="chat-sidebar__hint" data-testid="chat-agent-offline">{{ t('chatSidebar.foldersOffline') }}</p>
 
-    <!-- 树：文件夹节点（默认折叠）；展开后是该目录的行，滚动到底取下一页。 -->
-    <div class="chat-sidebar__tree" data-testid="chat-tree" @scroll="onTreeScroll">
+    <!-- 树：文件夹节点（默认折叠）；展开后是该目录的行，滚动到底取下一页。
+         本机页签照常；聊天页签只在第二层出现。 -->
+    <div v-if="showTree" class="chat-sidebar__tree" data-testid="chat-tree" @scroll="onTreeScroll">
       <van-loading v-if="sessionsState === 'loading'" class="chat-sidebar__loading" data-testid="chat-tree-loading" />
       <div v-else-if="sessionsState === 'error'" class="chat-sidebar__error" data-testid="chat-list-error">
         <p class="chat-sidebar__error-text">{{ t('common.loadFailed') }}</p>
@@ -679,17 +736,26 @@ onMounted(() => {
           class="chat-folder"
           :data-folder="item.node.path"
           :data-expanded="isExpanded(item.node.path) ? 'true' : 'false'"
+          :data-expandable="folderExpandable(item.node.path) ? 'true' : 'false'"
           data-testid="chat-folder"
         >
+          <!-- 票 52：范围外的目录没有展开箭头（点它也不会发请求），行直接
+               展示——那是本地已有的已知会话。 -->
           <button
             type="button"
             class="chat-folder__head"
+            :data-expandable="folderExpandable(item.node.path) ? 'true' : 'false'"
             :style="{ paddingLeft: `${8 + item.depth * 16}px` }"
             :aria-expanded="isExpanded(item.node.path) ? 'true' : 'false'"
             data-testid="chat-folder-head"
             @click="toggleFolder(item.node.path)"
           >
-            <van-icon :name="isExpanded(item.node.path) ? 'arrow-down' : 'arrow'" class="chat-folder__arrow" />
+            <van-icon
+              v-if="folderExpandable(item.node.path)"
+              :name="isExpanded(item.node.path) ? 'arrow-down' : 'arrow'"
+              class="chat-folder__arrow"
+              data-testid="chat-folder-arrow"
+            />
             <span class="chat-folder__label" :title="item.node.path" data-testid="chat-folder-label">
               {{ item.node.label !== '' ? item.node.label : t('sessions.groupUnknown') }}
             </span>
@@ -708,7 +774,6 @@ onMounted(() => {
               :row="row"
               :current="row.kind === 'known' && row.id === props.currentId"
               :stopping="stoppingIds.has(row.id) || stoppedIds.has(row.id)"
-              :agent-name="rowAgentName"
               @open="openRow(row, item.node.path)"
               @stop="stopRow(row)"
             />
@@ -829,13 +894,57 @@ onMounted(() => {
     }
   }
 
-  &__agents {
+  // 第一层：助手列表（票 52 修订）——整列可滚，行与行留缝。
+  &__agent-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-2) calc(60px + var(--sp-3));
+  }
+
+  // 第二层头部：返回 + 助手名 + 停止全部。
+  &__level {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: var(--sp-1);
     padding: var(--sp-2) var(--sp-3);
     border-bottom: 1px solid var(--border);
-    overflow-x: auto;
+  }
+
+  &__back {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 16px;
+    cursor: pointer;
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+
+    &:hover {
+      background: var(--surface-2);
+      color: var(--ink-1);
+    }
+  }
+
+  &__agent-title {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-13);
+    font-weight: 600;
+    color: var(--ink-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   &__stopall {
@@ -912,33 +1021,29 @@ onMounted(() => {
   }
 }
 
-// 助手选项：在线点 + 名称；选中项浅底强调。
-.chat-agent {
-  display: inline-flex;
+// 助手列表行（票 52 修订，第一层）：在线点 + 名称 + 两个计数，整行可点。
+.chat-agent-row {
+  display: flex;
   align-items: center;
-  gap: var(--sp-1);
-  flex-shrink: 0;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: transparent;
-  padding: 2px var(--sp-2);
-  font-size: var(--fs-12);
-  color: var(--ink-2);
+  gap: var(--sp-2);
+  width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+  text-align: left;
   cursor: pointer;
+  transition: border-color var(--dur) var(--ease);
 
-  &--single {
-    cursor: default;
-  }
-
-  &--active {
+  &:hover {
     border-color: var(--accent);
-    background: var(--accent-tint);
-    color: var(--accent-strong);
   }
 
   &__dot {
-    width: 7px;
-    height: 7px;
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
     background: var(--ink-4);
 
@@ -947,11 +1052,40 @@ onMounted(() => {
     }
   }
 
+  &__main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
   &__name {
-    max-width: 160px;
+    font-size: var(--fs-14);
+    font-weight: 600;
+    color: var(--ink-1);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  &__meta {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-1);
+    font-size: var(--fs-11);
+    color: var(--ink-4);
+    min-width: 0;
+  }
+
+  &__sep {
+    color: var(--ink-4);
+  }
+
+  &__arrow {
+    flex-shrink: 0;
+    font-size: 12px;
+    color: var(--ink-4);
   }
 }
 
@@ -976,6 +1110,11 @@ onMounted(() => {
 
     &:hover {
       color: var(--ink-1);
+    }
+
+    // 票 52：范围外的目录不是可展开节点（没有箭头、点击无动作）。
+    &[data-expandable='false'] {
+      cursor: default;
     }
   }
 
