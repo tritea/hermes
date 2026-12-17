@@ -101,7 +101,7 @@ func TestSessionPermission_DenyRuleLocalDeny(t *testing.T) {
 
 	texts := uploadedTexts(awaitIdleSnapshot(t, up))
 	assert.Contains(t, texts, "PERM_DENIED")
-	assert.Contains(t, texts, "工具出错：被本机安全策略拒绝", "本机 deny 附言进了 tool_result")
+	assert.Contains(t, texts, "工具出错：", "本机 deny 的工具结果只留固定文案（票 48）")
 	// 票 27：本机就地拒绝在对话里留一行系统说明（文本契约只增不改）。
 	assert.Contains(t, texts, "本机安全策略已拒绝：Bash（deny_rule）")
 	assertNoPermissionRequest(t, up.snapshot())
@@ -121,7 +121,7 @@ func TestSessionPermission_ObserveBlocksWrites(t *testing.T) {
 
 	texts := uploadedTexts(up.snapshot())
 	assert.Contains(t, texts, "PERM_DENIED")
-	assert.Contains(t, texts, "工具出错：当前为只读模式")
+	assert.Contains(t, texts, "工具出错：")
 	assert.Contains(t, texts, "本机安全策略已拒绝：Write（observe_readonly）")
 	assertNoPermissionRequest(t, up.snapshot())
 	assert.Contains(t, readAuditActions(t, auditFile), "policy.denied")
@@ -141,7 +141,7 @@ func TestSessionPermission_StrictDeniesRed(t *testing.T) {
 
 	texts := uploadedTexts(up.snapshot())
 	assert.Contains(t, texts, "PERM_DENIED")
-	assert.Contains(t, texts, "工具出错：本机策略禁止高风险操作")
+	assert.Contains(t, texts, "工具出错：")
 	assertNoPermissionRequest(t, up.snapshot())
 }
 

@@ -206,6 +206,23 @@ describe('聊天侧栏：树与页签（票 45 ①④）', () => {
     // 本机对话页签不取远程助手的电脑记录。
     expect(listResumableSessions).not.toHaveBeenCalled()
   })
+
+  // 票 48 A：本机对话的行点开进入只读详情（侧栏只负责导航；只读形态由
+  // 详情页按 source 决定）。
+  it('本机对话页签：点 hook 行直接进入详情，不弹动作面板', async () => {
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'hook-1', cwd: '/x/hermes', source: 'hook', session_key: 'hook-key', display_name: '本地任务' }),
+    ])
+    const wrapper = mountSidebar()
+    await flush()
+    await switchTab(wrapper, 'local')
+    await expandFolder(wrapper, '/x/hermes')
+    await rowOf(wrapper, '本地任务').trigger('click')
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-action-panel"]').exists()).toBe(false)
+    expect(wrapper.emitted('open')?.[0]).toEqual(['hook-1'])
+  })
 })
 
 describe('懒加载与分页（票 45 ②③）', () => {

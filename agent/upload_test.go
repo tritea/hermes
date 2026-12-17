@@ -91,13 +91,56 @@ func TestToolResultSummary_ErrorPrefixKept(t *testing.T) {
 	assert.Contains(t, errArr, "1 条结果")
 }
 
-// 端到端：assistant 事件里 MCP 工具调用折成一行紧凑步骤（前端按“调用工具 ”
-// 前缀识别的文本契约不变）。
-func TestAssistantMessages_MCPCompactStepLine(t *testing.T) {
+// 票 48（spec 决策 54 B）：工具调用只留工具名，不带任何参数——参数可能是
+// 整段代码、整条命令或大文件内容，对读对话的人没有价值且最容易变大。前端
+// 按“调用工具 ”前缀识别（冒号可有可无；无冒号时整段是工具名）。
+func TestAssistantMessages_ToolUseNameOnly(t *testing.T) {
+	ev := parseClaudeLine(`{"type":"assistant","session_id":"s-1","message":{"content":[
+		{"type":"tool_use","name":"Bash","input":{"command":"echo hi"}}]}}`)
+	msgs := assistantMessages(ev)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "调用工具 Bash", msgs[0].Text, "纯工具名，无冒号与参数")
+	assert.Equal(t, "assistant", msgs[0].Role)
+}
+
+// MCP 工具同样只留剥过前缀的短名（名字本身仍展示）。
+func TestAssistantMessages_MCPNameOnly(t *testing.T) {
 	ev := parseClaudeLine(`{"type":"assistant","session_id":"s-1","message":{"content":[
 		{"type":"tool_use","name":"mcp__web-search-prime__web_search_prime","input":{"search_query":"今日新闻","location":"cn"}}]}}`)
 	msgs := assistantMessages(ev)
 	require.Len(t, msgs, 1)
-	assert.Equal(t, "调用工具 web_search_prime：search_query=今日新闻", msgs[0].Text)
-	assert.Equal(t, "assistant", msgs[0].Role)
+	assert.Equal(t, "调用工具 web_search_prime", msgs[0].Text, "MCP 前缀剥掉、参数不上传")
+	assert.NotContains(t, msgs[0].Text, "：", "不带参数摘要")
+}
+
+// 成功的工具结果不上传任何内容（连摘要都不要）。
+func TestUserMessages_SuccessfulToolResultDropped(t *testing.T) {
+	ev := claudeEvent{Type: "user", Blocks: []claudeBlock{
+		{Kind: "tool_result", Text: "ok"},
+		{Kind: "tool_result", Text: `[{"title":"结果"}]`},
+	}}
+	assert.Empty(t, userMessages(ev), "成功结果不产生消息")
+}
+
+// 失败的工具结果只留“工具出错”（前端按“工具出错：”前缀识别为失败步骤，
+// 冒号保留在文本契约里，内容不上传）。
+func TestUserMessages_FailedToolResultWordOnly(t *testing.T) {
+	ev := claudeEvent{Type: "user", Blocks: []claudeBlock{
+		{Kind: "tool_result", IsError: true, Text: "exit code 1: 很长的诊断"},
+	}}
+	msgs := userMessages(ev)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "工具出错：", msgs[0].Text, "失败只留固定文案，不带内容")
+	assert.Equal(t, "user", msgs[0].Role)
+}
+
+// 打断变体（票 39 证据）不受降噪影响：改写后的 tool_result 仍折成
+// “工具结果：已停止”。
+func TestUserMessages_InterruptedToolResultKeepsStoppedText(t *testing.T) {
+	ev := claudeEvent{Type: "user", Blocks: []claudeBlock{
+		{Kind: "tool_result", Text: "已停止"}, // stopmarker 的改写形态
+	}}
+	msgs := userMessages(ev)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "工具结果：已停止", msgs[0].Text)
 }

@@ -186,7 +186,9 @@ func TestSessionPermissionRelay_AllowReachesClaude(t *testing.T) {
 
 	texts := uploadedTexts(frames)
 	assert.Contains(t, texts, "PERM_ALLOWED", "假 claude 收到 allow 回执后打印放行标记")
-	assert.Contains(t, texts, "工具结果：ok", "allow 后工具真的执行")
+	for _, text := range texts {
+		assert.False(t, strings.HasPrefix(text, "工具结果："), "成功的工具结果不上传（票 48）")
+	}
 }
 
 // deny：决策 deny（附言）→ control_response deny message → 假 claude 拒绝
@@ -211,7 +213,7 @@ func TestSessionPermissionRelay_DenyWithMessage(t *testing.T) {
 	require.NotNil(t, permissionAskOf(frames), "权限请求帧必须上传")
 	texts := uploadedTexts(frames)
 	assert.Contains(t, texts, "PERM_DENIED", "假 claude 收到 deny 回执后打印拒绝标记")
-	assert.Contains(t, texts, "工具出错：审批超时", "拒绝附言进了 tool_result（is_error）")
+	assert.Contains(t, texts, "工具出错：", "拒绝的工具结果只留固定文案（内容不上传，票 48）")
 }
 
 // deny_interrupt：决策 deny 另带 Interrupt → 先写 deny 回执、再补发
@@ -245,7 +247,7 @@ func TestSessionPermissionRelay_DenyInterruptAlsoInterrupts(t *testing.T) {
 	frames := awaitState(t, up, agentserver.SessionStateIdle)
 	texts := uploadedTexts(frames)
 	assert.Contains(t, texts, "INTERRUPT_RECEIVED", "deny_interrupt 额外补发 interrupt 控制帧")
-	assert.Contains(t, texts, "工具出错：拒绝并停止", "deny 附言进了 tool_result（is_error，只挡这一次调用）")
+	assert.Contains(t, texts, "工具出错：", "拒绝的工具结果只留固定文案（票 48）")
 	assert.NotContains(t, texts, "[Request interrupted by user]", "打断标记不上传（票 39）")
 	turnEnds := turnEndLines(up.snapshot(), "row-int")
 	require.Len(t, turnEnds, 1, "被打断的轮应恰好一条轮次结束行，实际：%v", turnEnds)

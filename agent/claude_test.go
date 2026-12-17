@@ -80,20 +80,19 @@ func TestParseClaudeLine(t *testing.T) {
 	})
 }
 
-// 归一化：tool_use 只上传工具名加一行摘要——长值截断、嵌套结构只留占位，
-// 完整 input（多行正文等）不出代理（spec 安全边界）。
-func TestNormalizeEvent_ToolUseSummaryOnly(t *testing.T) {
+// 归一化：tool_use 只上传工具名，任何参数都不出代理（票 48，spec 决策
+// 54 B）——参数可能是整段代码/命令/大文件内容，完整 input 永远留在本机。
+func TestNormalizeEvent_ToolUseNameOnly(t *testing.T) {
 	long := strings.Repeat("长", 300)
 	ev := parseClaudeLine(`{"type":"assistant","session_id":"s-1","message":{"content":[
 		{"type":"tool_use","name":"Write","input":{"file_path":"C:/secret/x.md","content":"` + long + `","opts":{"a":1}}}]}}`)
 	msgs, _ := normalizeEvent(ev)
 	require.Len(t, msgs, 1)
 	assert.Equal(t, "assistant", msgs[0].Role)
-	assert.Contains(t, msgs[0].Text, "Write")
-	assert.Contains(t, msgs[0].Text, "file_path=", "摘要含参数名")
-	assert.NotContains(t, msgs[0].Text, long, "长值必须截断：完整 input 不出代理")
-	assert.Contains(t, msgs[0].Text, "{…1 键}", "嵌套结构只留占位")
-	assert.LessOrEqual(t, len([]rune(msgs[0].Text)), 220, "摘要保持一行")
+	assert.Equal(t, "调用工具 Write", msgs[0].Text, "只有工具名，不带参数")
+	assert.NotContains(t, msgs[0].Text, "file_path", "参数名也不上传")
+	assert.NotContains(t, msgs[0].Text, "C:/secret/x.md", "完整 input 不出代理")
+	assert.NotContains(t, msgs[0].Text, long)
 }
 
 // 归一化：thinking 块不上传（内部推理不出代理）。

@@ -333,7 +333,8 @@ func TestInterruptMarker_SuppressedOnlyWhenStopRequested(t *testing.T) {
 	m.handleEvent(sess, marker("普通消息"))
 	assert.Contains(t, uploadedUserTexts(up.snapshot(), "row-m2"), "普通消息", "标记只压制恰好的正文")
 
-	// 标记在场 + 同一事件里还带 tool_result 摘要：摘要照旧上传。
+	// 标记在场 + 同一事件里还带失败的工具结果：只有标记文本被摘掉，失败
+	// 结果仍按票 48 的固定文案上传（成功的工具结果已不再上传）。
 	sess = &managedSession{rowID: "row-m3", known: map[string]bool{}}
 	m.mu.Lock()
 	sess.stopRequested = true
@@ -342,12 +343,12 @@ func TestInterruptMarker_SuppressedOnlyWhenStopRequested(t *testing.T) {
 		Type: "user", UUID: "tr-uuid", SessionID: "sid-m", IsReplay: true,
 		Blocks: []claudeBlock{
 			{Kind: "text", Text: "[Request interrupted by user]"},
-			{Kind: "tool_result", Text: "ok"},
+			{Kind: "tool_result", IsError: true, Text: "boom"},
 		},
 	})
 	got := uploadedUserTexts(up.snapshot(), "row-m3")
 	require.Len(t, got, 1, "只有标记文本被摘掉")
-	assert.Contains(t, got[0], "工具结果", "tool_result 摘要照旧上传")
+	assert.Equal(t, "工具出错：", got[0], "失败的工具结果只留固定文案（票 48）")
 
 	// 工具打断变体（CLI 打断工具执行的形态，藏在 tool_result 摘要里，票 39
 	// 实测：Exit code 137\n[Request interrupted by user for tool use]）：英文

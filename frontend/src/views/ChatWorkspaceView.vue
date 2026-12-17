@@ -10,9 +10,10 @@
 // 永远是“重新渲染的完整侧栏”，不会出现只剩半截的列表页。
 //
 // 会话详情只在选中时拉一次 getClaudeSession——面板需要 running/ended。
-// 会话界面统一（票 15）：所有会话渲染同一面板；hook 会话的 composer 经
-// 插槽换成 ChatForkCard（分叉续开卡，ADR-0014）。目标助手从助手面板的
-// 在线项里选（pickForkAgent）；分叉成功 replace 到分叉出的新会话行。
+// 会话界面统一（票 15）：所有会话渲染同一面板。票 48 A 起 hook 来源的
+// 对话（source≠agent）是只读的：消息区照常，composer 换成一句说明 +
+// “在电脑上继续”（走接管：确认 → 签名/配对检查 → 原地续开）；没有输入、
+// 发送、停止与审批动作。目标助手从助手面板的在线项里选（pickForkAgent）。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -23,15 +24,15 @@ import { requestSummarySchema } from '@/api/schema'
 import type { AgentProxy, SessionDetail, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import AppHeader from '@/components/AppHeader.vue'
-import ChatForkCard from '@/components/ChatForkCard.vue'
 import ChatSidebar from '@/components/ChatSidebar.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import SessionChatPanel from '@/components/SessionChatPanel.vue'
 import { pickForkAgent, sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
 import { rejectionOf, rejectionReasonKey } from '@/components/agentRejections'
 import { resumeTargetId } from '@/components/agentPanelModel'
-import { findProxyByTokenName, proxySigningStateOf, UNSIGNED_STATE } from '@/security/sessionSigning'
+import { commandAuth, findProxyByTokenName, proxySigningStateOf, UNSIGNED_STATE } from '@/security/sessionSigning'
 import type { ProxySigningState } from '@/security/sessionSigning'
+import { SIGN_ACTION_RESUME } from '@/security/signing'
 import { useRealtimeStore } from '@/stores/realtime'
 
 // WIDE_QUERY 桌面双栏断点：≥900px 双栏，窄屏单栏两态（票 45）。
@@ -158,37 +159,20 @@ const agentOffline = computed(() => {
   return proxy?.online !== true
 })
 
-// forking 分叉请求在途：分叉卡转加载态并禁用，防重复提交（与发送的
+// takingOver 接管请求在途：按钮转加载态并禁用，防重复提交（与发送的
 // sending 门同一风格）。
-const forking = ref(false)
+const takingOver = ref(false)
 
-// forkSession 执行分叉续开：成功后 replace 到分叉出的新会话行（不留在返
-// 回链里——旧会话没有“返回”价值，新行即代理托管会话）；失败 toast 服务
-// 端消息（离线/白名单外都是它的权威语义），停在原会话可重试。hook 会话有
-// 行，服务端从行上取 cwd，无需 folder。
-async function forkSession(): Promise<void> {
+// continueOnComputer 在电脑上继续（票 48 A）：hook 来源的只读详情唯一的
+// 动作，走既有接管流程——确认弹窗（并发写风险）→ 签名/配对检查 →
+// mode=takeover 原地续开（单线历史）→ replace 到接管目标行（服务端建的
+// 新行，键=源会话键）。目标助手按会话目录从在线项里选（pickForkAgent）。
+// 失败 toast 服务端消息（离线/白名单外都是它的权威语义），停在原会话可
+// 重试；取消不发请求。
+async function continueOnComputer(): Promise<void> {
   const target = forkTarget.value
   const detail = session.value
-  if (target.state !== 'ready' || target.agentId === '' || detail === null || forking.value) return
-  forking.value = true
-  try {
-    const created = await resumeAgentSession({ agent_id: target.agentId, session_id: detail.session_key ?? '', fork: true })
-    await router.replace(`/chat/${resumeTargetId(created.claude_session_id, sessionID.value)}`)
-  } catch (err) {
-    showToast(err instanceof ApiError ? err.message : t('agentPanel.resumeFailed'))
-  } finally {
-    forking.value = false
-  }
-}
-
-// takeoverSession 接管原会话（票 19 方案 C，spec 决策 31）：分叉卡的次级
-// 动作——确认弹窗醒目写明并发写风险，确认后才以 mode=takeover 调用（原地
-// --resume，单线历史）；成功后 replace 到接管目标行（服务端建的新行，键
-// =源会话键）。取消即返回，不发请求。
-async function takeoverSession(): Promise<void> {
-  const target = forkTarget.value
-  const detail = session.value
-  if (target.state !== 'ready' || target.agentId === '' || detail === null || forking.value) return
+  if (target.state !== 'ready' || target.agentId === '' || detail === null || takingOver.value) return
   try {
     await showConfirmDialog({
       title: t('agentPanel.takeoverTitle'),
@@ -199,24 +183,39 @@ async function takeoverSession(): Promise<void> {
   } catch {
     return // 用户取消：弹窗 reject，什么都不做
   }
-  forking.value = true
+  const proxy = (proxies.value ?? []).find((item) => item.agent_id === target.agentId)
+  const signing = await proxySigningStateOf(proxy)
+  if (signing.blocked) {
+    showToast(t(signing.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing'))
+    return
+  }
+  takingOver.value = true
   try {
-    const created = await resumeAgentSession({ agent_id: target.agentId, session_id: detail.session_key ?? '', mode: 'takeover' })
+    const folder = detail.cwd ?? ''
+    const sessionKey = detail.session_key ?? ''
+    const auth = await commandAuth(signing, SIGN_ACTION_RESUME, { cwd: folder, fork: false, session_id: sessionKey })
+    const created = await resumeAgentSession({
+      agent_id: target.agentId,
+      session_id: sessionKey,
+      folder,
+      mode: 'takeover',
+      auth,
+    })
     await router.replace(`/chat/${resumeTargetId(created.claude_session_id, sessionID.value)}`)
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('agentPanel.resumeFailed'))
   } finally {
-    forking.value = false
+    takingOver.value = false
   }
 }
 
-// 选中非代理会话时拉代理面板快照（分叉目标的数据源）；代理会话与未选中
-// 时不拉。详情静默刷新（轮次信号）到达时同样重拉——在线状态跟着收敛。
+// 选中会话时拉代理面板快照（接管目标与签名判定的数据源）；未选中时不拉。
+// 详情静默刷新（轮次信号）到达时同样重拉——在线状态跟着收敛。
 watch(
   () => [sessionID.value, session.value?.source, session.value?.state] as const,
   () => {
     if (sessionID.value === '' || session.value === null) return
-    // 分叉卡与签名判定都需要代理面板快照（票 15 / 票 24）。
+    // 接管目标与签名判定都需要代理面板快照（票 15 / 票 24 / 票 48）。
     void loadProxies().then(refreshSigningState)
   },
 )
@@ -474,15 +473,11 @@ watch(
         </EmptyState>
         <van-loading v-else-if="session === null" class="chat-workspace__loading" vertical />
         <template v-else-if="chatReady">
-          <!-- 顶部说明行（票 15）：hook 会话给一行来源说明，代理会话不给
-               （说明行只服务“这个会话为什么不能直接输入”的疑问）。 -->
-          <p v-if="!isAgentSession" class="chat-workspace__local-note" data-testid="chat-local-note">
-            {{ t('chatWorkspace.localNote') }}
-          </p>
           <!-- 注意：prop 名带大写 I，绑定必须写 :sessionID（与详情页同一约定）。
-               hook 会话把 composer 换成分叉续开卡（票 15）：布局与消息流同一
-               面板，只有输入端形态不同。票 32：remote/agentOffline 让远程会
-               话的“已结束”不再焊死输入——服务端经 message.send 自动续开。 -->
+               票 48 A：hook 来源的对话只读——面板只渲染历史（消息、工具步骤
+               行、轮次结束行），composer 换成一句说明 + “在电脑上继续”
+               （接管）；没有输入、发送、停止与审批动作。代理会话照旧（票 32：
+               remote/agentOffline 让“已结束”不再焊死输入，服务端自动续开）。 -->
           <SessionChatPanel
             :key="sessionID"
             class="chat-workspace__chat"
@@ -491,6 +486,7 @@ watch(
             :running="session?.state === 'running'"
             :ended="session?.state === 'ended'"
             :remote="isAgentSession"
+            :read-only="!isAgentSession"
             :agent-offline="agentOffline"
             :paused="sessionPaused"
             :signing="signingState"
@@ -498,7 +494,27 @@ watch(
             @pending-change="onPendingChange"
           >
             <template v-if="!isAgentSession" #composer>
-              <ChatForkCard :state="forkTarget.state" :busy="forking" @fork="forkSession" @takeover="takeoverSession" />
+              <div class="chat-workspace__readonly" data-testid="hook-readonly">
+                <p class="chat-workspace__readonly-note">{{ t('sessions.hookReadOnlyNote') }}</p>
+                <van-button
+                  size="small"
+                  type="primary"
+                  :loading="takingOver"
+                  :disabled="takingOver || forkTarget.state !== 'ready'"
+                  data-testid="hook-continue"
+                  @click="continueOnComputer"
+                >{{ t('sessions.hookContinueOnComputer') }}</van-button>
+                <p
+                  v-if="forkTarget.state === 'offline'"
+                  class="chat-workspace__readonly-hint"
+                  data-testid="hook-continue-hint"
+                >{{ t('chatFork.offline') }}</p>
+                <p
+                  v-else-if="forkTarget.state === 'ambiguous'"
+                  class="chat-workspace__readonly-hint"
+                  data-testid="hook-continue-hint"
+                >{{ t('chatFork.ambiguous') }}</p>
+              </div>
             </template>
           </SessionChatPanel>
         </template>
@@ -538,16 +554,27 @@ watch(
     padding: var(--sp-6);
   }
 
-  // 顶部说明行（票 15）：hook 会话的来源说明——一行淡字，不与消息流抢
-  // 空间（面板仍是 flex:1 的主体）。
-  &__local-note {
-    flex-shrink: 0;
-    margin: 0 0 var(--sp-2);
-    padding: var(--sp-1) var(--sp-2);
-    border-radius: var(--radius-md, 8px);
-    background: var(--surface-2);
+  // 只读说明与接管入口（票 48 A）：一行淡字 + 一个动作，居中收拢，
+  // 不与消息流抢空间（面板仍是 flex:1 的主体）。
+  &__readonly {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2);
+  }
+
+  &__readonly-note {
+    margin: 0;
     font-size: var(--fs-12);
     color: var(--ink-3);
+    text-align: center;
+  }
+
+  &__readonly-hint {
+    margin: 0;
+    font-size: var(--fs-11);
+    color: var(--ink-4);
     text-align: center;
   }
 

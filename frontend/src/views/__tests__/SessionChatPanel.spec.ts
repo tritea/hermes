@@ -1106,6 +1106,23 @@ describe('发送回显对账（票 10）', () => {
     expect(wrapper.findAll('[data-testid="chat-streaming"]')).toHaveLength(0)
     expect(wrapper.find('[data-testid="chat-generating"]').exists()).toBe(true)
   })
+
+  // 票 48 A：hook 来源的对话在网页里只读——消息区照常，输入、发送、停止
+  // 与审批动作一律不出现（本机会话不受网页控制）。
+  it('只读模式：不渲染输入/发送/停止与审批卡，历史照常渲染', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([messageRow(1, { role: 'assistant', text: '历史正文' })]))
+    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'sess-1', running: true, readOnly: true },
+    }) as VueWrapper
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-permission-card"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-message"]').text()).toContain('历史正文')
+  })
 })
 
 // —— remote-agent 票 09：对话内权限审批卡与决策痕迹 ——

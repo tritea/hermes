@@ -23,10 +23,11 @@
 // 决策态，request.updated 到达后再对账。pending 数量经 pendingChange 上
 // 报父层：会话头部“等待审批”徽标优先于 running（spec 决策 13）。
 //
-// composer 槽（remote-agent 票 15，spec 决策 21）：面板对会话来源无感知
-// ——痕迹拉取/消息拉取按会话行 ID 工作，hook 会话同样成立；唯一的来源
-// 差异是输入端（消息端点只认代理会话），以具名插槽把 composer 区域交给
-// 调用方替换（分叉续开卡），缺省内容不变。
+// composer 槽（remote-agent 票 15，spec 决策 21）：痕迹拉取/消息拉取按
+// 会话行 ID 工作，hook 会话同样成立；输入端以具名插槽交给调用方替换。
+// 票 48 A 起 hook 来源的对话是只读的（readOnly）：消息区照常渲染历史、
+// 工具步骤行与轮次结束行，但输入框/发送/停止与审批动作一律不出现——本机
+// 记录不受网页控制；调用方在 composer 槽放说明与“在电脑上继续”（接管）。
 //
 // 停止键（remote-agent 票 21，spec 决策 33）：会话 running 时停止键出现
 // （方块停止图标，claude code 同款）；点击 POST /sessions/{id}/interrupt
@@ -92,6 +93,9 @@ const props = withDefaults(
     // ended+remote 组合生效——给“上线后自动继续”提示，不在线状态本身
     // 不拦发送（服务端会按 409/拒收回话，票 27 的失败链路兜底）。
     agentOffline?: boolean
+    // 票 48 A：只读（hook 来源的本机记录）。消息区照常，输入、发送、停止
+    // 与审批动作不渲染；工作台在 composer 槽放说明与接管入口。
+    readOnly?: boolean
   }>(),
   {
     ended: false,
@@ -100,6 +104,7 @@ const props = withDefaults(
     paused: false,
     remote: false,
     agentOffline: false,
+    readOnly: false,
     signing: () => ({ proxyFP: '', requireSigned: '', paired: false, blocked: false, needsHTTPS: false }),
   },
 )
@@ -770,14 +775,18 @@ watch(
         </template>
 
         <!-- 权限审批卡（票 09）：pending 实时出现在消息流底部，位置固定
-             （回显之后、流式气泡之前）；决策后转入时间线随流上滚。 -->
-        <ChatPermissionCard
-          v-for="card in pendingPermCards"
-          :key="card.id"
-          :card="card"
-          :deny-on-timeout="denyOnTimeout"
-          @decide="(body) => decidePerm(card, body)"
-        />
+             （回显之后、流式气泡之前）；决策后转入时间线随流上滚。
+             票 48 A：只读（本机记录）不出现审批动作——本机会话不受网页
+             控制。已决策痕迹仍在时间线里作为历史展示。 -->
+        <template v-if="!props.readOnly">
+          <ChatPermissionCard
+            v-for="card in pendingPermCards"
+            :key="card.id"
+            :card="card"
+            :deny-on-timeout="denyOnTimeout"
+            @decide="(body) => decidePerm(card, body)"
+          />
+        </template>
 
         <!-- 流式气泡（票 08）：agent.delta 累积的临时 assistant 气泡，半透明
              + 打字光标；agent.message 回拉完成后整体清空，终稿以持久化消息
@@ -796,12 +805,12 @@ watch(
 
     <!-- 输入框随时可发：会话 running 时给“正在生成…”指示（不等第一个
          delta，票 10）与 steering（并入当前轮）标注；会话已结束则禁用并
-         提示。composer 槽（票 15，spec 决策 21）：非代理会话没有可写的
-         输入端（消息端点只认 source=agent），工作台用同名插槽把这一区域
-         换成分叉续开卡——布局与消息流完全一致，只有 composer 形态不同；
-         缺省槽内容保持代理会话的现状。 -->
+         提示。composer 槽（票 15，spec 决策 21）：调用方可用同名插槽替换
+         整个输入区。票 48 A：只读（本机记录）时缺省内容整体不渲染——没有
+         插槽也不会有输入框/发送/停止；工作台用插槽放说明与接管入口。 -->
     <div class="session-chat__composer">
       <slot name="composer">
+        <template v-if="!props.readOnly">
         <!-- 票 27：所在远程助手在本机暂停（急停）——说明原因并禁用发送；
              查看历史、拒绝、停止不受限（停止键仍在运行态显示）。 -->
         <span v-if="paused" class="session-chat__paused" data-testid="chat-paused">
@@ -874,6 +883,7 @@ watch(
             <span class="session-chat__stop-icon" aria-hidden="true"></span>
           </van-button>
         </div>
+        </template>
       </slot>
     </div>
   </div>

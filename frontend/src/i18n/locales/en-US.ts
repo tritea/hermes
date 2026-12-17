@@ -444,6 +444,9 @@ export default {
     localSource: 'Local',
     // Converged copy for the turn-end system row (ticket 34): the server stores "本轮结束（success，N 轮，耗时 X.Xs）" — success and the turn count are implementation details, so the web shows one quiet line and keeps the full text in the hover title.
     chatTurnEnded: 'Turn ended · {duration}',
+    // Hook-origin conversations are read-only in the web (ticket 48 A): a local record is view-only; the composer becomes a note plus one "continue" action (takeover). Never say "hook" in user-facing copy.
+    hookReadOnlyNote: 'This is a local record from the computer, viewable here only. To keep chatting, use the button below.',
+    hookContinueOnComputer: 'Continue this conversation',
     // Turns the user stopped (ticket 39, spec decision 47): same template as the normal end with the subtype swapped for "stopped"; legacy rows carrying the CLI's English interrupt marker converge to the same quiet system line.
     chatTurnEndStopped: 'Turn ended · stopped · {duration}',
     chatStoppedMarker: 'Stopped',

@@ -18,6 +18,17 @@ type uploadMessage struct {
 	Text        string
 }
 
+// 工具步骤行的文本契约（前端 chatToolSteps.ts 按这些前缀识别，只增不改）：
+// 调用行是“调用工具 <短名>”（票 48 起不带参数）；失败结果行是固定的
+// “工具出错：”（带冒号——前端的前缀就是这个，内容不上传）。
+const (
+	toolCallPrefix = "调用工具 "
+	toolErrorLine  = "工具出错："
+	// stoppedToolResultBody 是 stopmarker 对工具打断变体的改写正文（票 39）：
+	// 折成摘要后是“工具结果：已停止”，降噪不能把它吞掉。
+	stoppedToolResultBody = "已停止"
+)
+
 // summaryLimit 是工具摘要的长度上限（runes）：一行足够对照，完整内容留在
 // 本机不出代理。
 const summaryLimit = 200
@@ -57,13 +68,14 @@ func assistantMessages(ev claudeEvent) []uploadMessage {
 				texts = append(texts, b.Text)
 			}
 		case "tool_use":
-			// 票 11（spec 决策 16）：MCP 工具剥 `mcp__server__` 前缀只留工具
-			// 名，前端按“调用工具 ”前缀识别步骤行——文本契约只收紧参数部分，
-			// 前缀不变。
+			// 票 48（spec 决策 54 B）：只留工具名，不上传任何参数——参数可能
+			// 是整段代码、整条命令或大文件内容，对读对话的人没有价值，而且是
+			// 最容易变大的来源。前端按“调用工具 ”前缀识别步骤行（无冒号时整段
+			// 就是工具名），MCP 剥前缀的短名照旧展示。
 			msgs = append(msgs, uploadMessage{
 				Role:        "assistant",
 				ContentType: "text",
-				Text:        fmt.Sprintf("调用工具 %s：%s", mcpToolShortName(b.ToolName), summarizeToolInput(b.ToolName, b.ToolInput)),
+				Text:        toolCallPrefix + mcpToolShortName(b.ToolName),
 			})
 		}
 	}
@@ -88,7 +100,16 @@ func userMessages(ev claudeEvent) []uploadMessage {
 				msgs = append(msgs, uploadMessage{Role: "user", ContentType: "text", Text: b.Text})
 			}
 		case "tool_result":
-			msgs = append(msgs, uploadMessage{Role: "user", ContentType: "text", Text: toolResultSummary(b)})
+			// 票 48：成功的工具结果不上传（连摘要都不要）；失败只留固定文案
+			// “工具出错：”（内容对读对话的人没有价值）。打断变体是例外：
+			// stopmarker 把它改写成“已停止”，仍要折成“工具结果：已停止”
+			// （票 39 证据，前端认这个前缀）。
+			switch {
+			case !b.IsError && b.Text == stoppedToolResultBody:
+				msgs = append(msgs, uploadMessage{Role: "user", ContentType: "text", Text: toolResultSummary(b)})
+			case b.IsError:
+				msgs = append(msgs, uploadMessage{Role: "user", ContentType: "text", Text: toolErrorLine})
+			}
 		}
 	}
 	return msgs

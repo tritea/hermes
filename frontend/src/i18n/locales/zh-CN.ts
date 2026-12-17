@@ -459,6 +459,10 @@ export default {
     // “本轮结束（success，N 轮，耗时 X.Xs）”——success 与轮数是实现细节，
     // 网页只留一句话，原文进悬浮 title。
     chatTurnEnded: '本轮结束 · {duration}',
+    // hook 来源的对话在网页里只读（票 48 A）：本机记录只做查看，输入区
+    // 换成一句说明 + 一个“在电脑上继续”（走接管）。文案不出现 hook 字样。
+    hookReadOnlyNote: '这是电脑上的本机记录，网页里只能查看。想在这里接着聊，点下面的按钮。',
+    hookContinueOnComputer: '在电脑上继续',
     // 用户主动停止的轮次（票 39，spec 决策 47）：与成功态同一模板，subtype
     // 换成“已停止”；旧数据的英文打断标记行收敛成安静的系统提示。
     chatTurnEndStopped: '本轮结束 · 已停止 · {duration}',
