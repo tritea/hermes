@@ -56,6 +56,9 @@ type SessionConfig struct {
 	// 默认 15s）；测试收窄到毫秒级。两处都为零 = 不设观察期（未知行当场判
 	// 外部，票 33/38 的既有行为）。
 	WatchForeignProbation time.Duration
+	// BackfillLimit 是历史回填的条数上限（票 49 的测试缝，spec 决策 55）：
+	// 零值用 defaultBackfillLimit；取 transcript 尾部（最近的对话）。
+	BackfillLimit int
 	// ExitDrain 是进程退出后尾部事件排空的等待上限（票 49 的测试缝）：零值
 	// 用 DefaultExitDrain（2s）；负数 = 不等待（只取已缓冲事件）。上限防的
 	// 是 claude 派生的后台进程占着 stdout 管道写端导致 EOF 迟迟不来。
@@ -101,6 +104,14 @@ const flushThreshold = 20
 // 上传帧量太大，整轮等 result 又失去“逐字到达”。事件边界（assistant/
 // user/result 等非增量事件）同样触发冲刷。
 const DefaultDeltaFlush = 200 * time.Millisecond
+
+// 历史回填的上限（票 49，spec 决策 55 A）：只传 transcript 的尾部——默认
+// 最近 200 条、序列化后 256 KiB（与 messages.append 的分帧预算一致），按
+// 先条数后字节的顺序裁剪，顺序不变、最新一条永不丢。
+const (
+	defaultBackfillLimit = 200
+	maxBackfillBytes     = 256 << 10
+)
 
 // DefaultExitDrain 是进程退出后尾部事件排空的等待上限（票 49）：默认 2s，
 // 防 claude 派生的后台进程占着 stdout 管道写端导致 EOF 迟迟不来。
@@ -964,23 +975,67 @@ func (m *SessionManager) backfillHistory(sess *managedSession) {
 	if len(msgs) == 0 {
 		return
 	}
-	// 组批上传：时间戳用 transcript 原值（messages.append 已支持代理归一化
-	// 时间，票 20）；同时记录回填里的 user 文本集合，作为回填窗口内 replay
-	// 重复的判定键（见 replaySuppressed）。
-	m.mu.Lock()
+	// 票 49（spec 决策 55 A）：回填只传 transcript 的尾部——条数上限（默认
+	// 200）与序列化字节上限（256 KiB，与 messages.append 的分帧预算一致）。
+	// 网页续开长会话时本来就从当前上下文继续，更早的历史留在本机即可；没
+	// 有上限会把整份 transcript 一次性灌进服务器。
+	limit := m.cfg.BackfillLimit
+	if limit <= 0 {
+		limit = defaultBackfillLimit
+	}
+	droppedCount, droppedBytes := 0, 0
+	if len(msgs) > limit {
+		cut := len(msgs) - limit
+		for _, msg := range msgs[:cut] {
+			droppedCount++
+			droppedBytes += len(msg.Text)
+		}
+		msgs = msgs[cut:]
+	}
+	// 组批（seq 稍后锁内分配）：时间戳用 transcript 原值（messages.append
+	// 已支持代理归一化时间，票 20）。
 	batch := make([]agentserver.IncomingMessage, 0, len(msgs))
-	texts := make(map[string]bool, len(msgs))
 	for _, msg := range msgs {
-		m.msgSeqCounter++
 		batch = append(batch, agentserver.IncomingMessage{
 			Role:        msg.Role,
 			ContentType: "text",
 			Text:        msg.Text,
-			Seq:         m.msgSeqCounter,
 			CreatedAt:   uploadTime(msg.CreatedAt),
 		})
-		if msg.Role == "user" {
-			texts[msg.Text] = true
+	}
+	// 字节上限：从最旧的一端继续裁剪（与 sendAppend 的计量口径一致）；
+	// 最新一条永不丢弃——单条自身超预算时保留它，由 sendAppend 独占一帧。
+	sizes := make([]int, len(batch))
+	total := appendFrameOverhead
+	for i := range batch {
+		if raw, err := json.Marshal(batch[i]); err == nil {
+			sizes[i] = len(raw)
+		} else {
+			sizes[i] = len(batch[i].Text) + 256
+		}
+		total += sizes[i]
+	}
+	start := 0
+	for len(batch)-start > 1 && total > maxBackfillBytes {
+		total -= sizes[start]
+		droppedCount++
+		droppedBytes += len(batch[start].Text)
+		start++
+	}
+	batch = batch[start:]
+	if droppedCount > 0 {
+		m.cfg.Log.Info("history backfill trimmed to tail",
+			"row_id", sess.rowID, "dropped_messages", droppedCount, "dropped_bytes", droppedBytes)
+	}
+	// 记录回填里的 user 文本集合，作为回填窗口内 replay 重复的判定键
+	// （见 replaySuppressed）；只登记实际上传的那一截。
+	m.mu.Lock()
+	texts := make(map[string]bool, len(batch))
+	for i := range batch {
+		m.msgSeqCounter++
+		batch[i].Seq = m.msgSeqCounter
+		if batch[i].Role == "user" {
+			texts[batch[i].Text] = true
 		}
 	}
 	sess.suppressedUserTexts = texts

@@ -6,8 +6,11 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,4 +184,90 @@ func TestSessionResume_WithoutImportFlagNoBackfill(t *testing.T) {
 			}
 		}
 	}
+}
+
+// —— 票 49（spec 决策 55 A）：回填只传尾部且受条数/字节双上限 ——
+
+// seedLongHistory 种一份含 n 条 user 消息的 transcript（每条带序号前缀）。
+func seedLongHistory(t *testing.T, m *SessionManager, folder, sid string, n int, bodyLen int) {
+	t.Helper()
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		text := fmt.Sprintf("历史-%03d-%s", i, strings.Repeat("长", bodyLen))
+		b.WriteString(fmt.Sprintf(`{"type":"user","timestamp":"2026-12-13T01:%02d:%02dZ","message":{"role":"user","content":%q}}`,
+			i/60, i%60, text))
+		b.WriteString("\n")
+	}
+	seedTranscript(t, m, folder, sid, b.String())
+}
+
+// backfillBatch 等回填帧并返回其消息（resume 带 import_history 时第一帧
+// append 就是回填批量）。
+func backfillBatch(t *testing.T, up *fakeUpstream) []agentserver.IncomingMessage {
+	t.Helper()
+	frames := up.awaitFrames(t, 2)
+	require.Equal(t, agentserver.FrameMessagesAppend, frames[1].Type, "回填先于一切事件上传")
+	return frames[1].Messages
+}
+
+// TestBackfill_KeepsOnlyTailByCount ①：超过条数上限只上传尾部 N 条、顺序
+// 不变、最新一条在场。
+func TestBackfill_KeepsOnlyTailByCount(t *testing.T) {
+	m, up := newTestManager(t, func(c *SessionConfig) { c.BackfillLimit = 5 })
+	folder := startOf(m)
+	seedLongHistory(t, m, folder, "hist-cap", 12, 1)
+
+	m.HandleCommand(agentserver.Frame{
+		Type: agentserver.FrameSessionResume, SessionRowID: "row-cap",
+		ClaudeSessionID: "hist-cap", Cwd: folder, ImportHistory: true, Text: "新消息",
+	})
+	batch := backfillBatch(t, up)
+	require.Len(t, batch, 5, "只回填最近 5 条")
+	for i, msg := range batch {
+		assert.True(t, strings.HasPrefix(msg.Text, fmt.Sprintf("历史-%03d-", 7+i)),
+			"顺序不变且从第 8 条（尾部起点）开始，实际第 %d 条：%q", i, msg.Text[:12])
+	}
+	assert.True(t, strings.HasPrefix(batch[len(batch)-1].Text, "历史-011-"), "最新一条必须在场")
+}
+
+// TestBackfill_TrimsToByteBudget ②：条数没超但字节超预算时继续从前面裁剪，
+// 最新一条保留，最终批量序列化不超过 maxBackfillBytes。
+func TestBackfill_TrimsToByteBudget(t *testing.T) {
+	m, up := newTestManager(t, nil) // 默认条数上限 200，不触发条数裁剪
+	folder := startOf(m)
+	// 10 条 × ~60KB ≈ 600KB，远超 256KiB。
+	seedLongHistory(t, m, folder, "hist-bytes", 10, 20_000)
+
+	m.HandleCommand(agentserver.Frame{
+		Type: agentserver.FrameSessionResume, SessionRowID: "row-bytes",
+		ClaudeSessionID: "hist-bytes", Cwd: folder, ImportHistory: true, Text: "新消息",
+	})
+	batch := backfillBatch(t, up)
+	require.NotEmpty(t, batch)
+	assert.Less(t, len(batch), 10, "超预算应裁掉前面的历史")
+	assert.True(t, strings.HasPrefix(batch[len(batch)-1].Text, "历史-009-"), "最新一条必须保留")
+
+	size := appendFrameOverhead
+	for _, msg := range batch {
+		raw, err := json.Marshal(msg)
+		require.NoError(t, err)
+		size += len(raw)
+	}
+	assert.LessOrEqual(t, size, maxBackfillBytes, "裁剪后序列化体积应在预算内")
+}
+
+// TestBackfill_SmallHistoryUntouched ③：小历史整份上传（不裁剪）。
+func TestBackfill_SmallHistoryUntouched(t *testing.T) {
+	m, up := newTestManager(t, nil)
+	folder := startOf(m)
+	seedLongHistory(t, m, folder, "hist-small", 3, 1)
+
+	m.HandleCommand(agentserver.Frame{
+		Type: agentserver.FrameSessionResume, SessionRowID: "row-small",
+		ClaudeSessionID: "hist-small", Cwd: folder, ImportHistory: true, Text: "新消息",
+	})
+	batch := backfillBatch(t, up)
+	require.Len(t, batch, 3, "小历史不裁剪")
+	assert.True(t, strings.HasPrefix(batch[0].Text, "历史-000-"), "顺序从最旧开始")
+	assert.True(t, strings.HasPrefix(batch[2].Text, "历史-002-"))
 }
