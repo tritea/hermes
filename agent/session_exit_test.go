@@ -23,7 +23,22 @@ import (
 func tailStubProc(events chan claudeEvent) *claudeProcess {
 	done := make(chan struct{})
 	close(done)
-	return &claudeProcess{events: events, done: done}
+	return &claudeProcess{events: events, done: done, readerDone: make(chan struct{})}
+}
+
+// uploadedTextsOfRow 取某会话行上传的全部消息文本（票 42：逐轮断言必须按
+// 行过滤，累计快照里的旧轮次文本会让“包含”断言检测不到丢失）。
+func uploadedTextsOfRow(frames []agentserver.Frame, rowID string) []string {
+	var out []string
+	for _, f := range frames {
+		if f.Type != agentserver.FrameMessagesAppend || f.ClaudeSessionID != rowID {
+			continue
+		}
+		for _, msg := range f.Messages {
+			out = append(out, msg.Text)
+		}
+	}
+	return out
 }
 
 // bufferedTailEvents 灌入一轮的尾部事件：回显（即时合帧上传）、助手文本、
@@ -68,7 +83,9 @@ func TestSessionExit_DrainsBufferedTailEvents(t *testing.T) {
 
 		// 全部缓冲事件必须已处理：回显与 result 摘要落库、助手文本入批量
 		// 随轮边界放行、三个 uuid 全部注册（监视器的自行判定靠它）。
-		texts := uploadedTexts(up.snapshot())
+		// 按本行过滤（票 42）：累计快照里的旧轮次文本会让“包含”断言从第
+		// 2 轮起检测不到丢失；uuid 断言仍是独立的检测器。
+		texts := uploadedTextsOfRow(up.snapshot(), rowID)
 		assert.Contains(t, texts, "尾部回显", "第 %d 轮：尾部回显不得丢失", i)
 		assert.Contains(t, texts, "尾部回答", "第 %d 轮：尾部助手文本不得丢失", i)
 		assert.Contains(t, texts, "本轮结束（success，1 轮，耗时 0.1s）", "第 %d 轮：result 摘要不得丢失", i)

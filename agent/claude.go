@@ -293,6 +293,9 @@ type claudeProcess struct {
 	// cleanup 是进程退出后的清理回调（票 23）：临时安全文件目录随进程
 	// 消亡——Windows argv 转义优先用文件传 JSON，退出即删，不留盘上残留。
 	cleanup func()
+	// readerDone 在读协程退出（EOF/读错误/放弃投递）时关闭（票 42）：退出
+	// 路径先等它再 cmd.Wait，避免 Wait 关闭管道读端时还有未读数据。
+	readerDone chan struct{}
 }
 
 // eventPermissionRequest 是 can_use_tool 控制帧折算后的代理内部事件类型
@@ -368,11 +371,12 @@ func spawnClaude(ctx context.Context, claudePath, dir string, extraArgs []string
 		return nil, fmt.Errorf("failed to start claude: %w", err)
 	}
 	p := &claudeProcess{
-		cmd:     cmd,
-		stdin:   stdin,
-		events:  make(chan claudeEvent, 64),
-		done:    make(chan struct{}),
-		cleanup: oc.cleanup,
+		cmd:        cmd,
+		stdin:      stdin,
+		events:     make(chan claudeEvent, 64),
+		done:       make(chan struct{}),
+		readerDone: make(chan struct{}),
+		cleanup:    oc.cleanup,
 	}
 	go p.readEvents(stdout)
 	go p.awaitExit()
@@ -398,6 +402,11 @@ func claudeArgs(kind string, sessionID string) []string {
 // 长结果行截断成两半，解析失败等于丢事件。
 func (p *claudeProcess) readEvents(stdout io.Reader) {
 	defer close(p.events)
+	defer func() {
+		if p.readerDone != nil {
+			close(p.readerDone)
+		}
+	}()
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	// “当前流 id”是 readEvents 的行间状态（票 07）：放在这里而不是解析
@@ -416,6 +425,15 @@ func (p *claudeProcess) readEvents(stdout io.Reader) {
 		if !emit || folded.Type == "" {
 			continue // 折算后不上传的流事件
 		}
+		// 票 42 Fix A：先做一次非阻塞投递——done 关闭后缓冲仍可能有空位，
+		// 旧实现里 select 两分支同就绪、每轮 50% 概率放弃这条行（它的
+		// uuid 就永远不注册）。缓冲满时才退到带 done 的阻塞等待；票 41 的
+		// 排空保证退出后仍有消费者至少 2 秒。
+		select {
+		case p.events <- folded:
+			continue
+		default:
+		}
 		select {
 		case p.events <- folded:
 		case <-p.done:
@@ -432,7 +450,21 @@ func (p *claudeProcess) readEvents(stdout io.Reader) {
 
 // awaitExit 等进程退出并记录退出错误；之后关闭 Events 的生产端，并执行
 // 注册的清理回调（票 23：临时安全文件目录随进程消亡）。
+// exitReadGrace 是退出路径等待读协程读完的上限（票 42 Fix B）：子进程派生
+// 的后台进程可能占着 stdout 写端让 EOF 迟迟不来，不能被它拖死关闭流程。
+const exitReadGrace = 2 * time.Second
+
 func (p *claudeProcess) awaitExit() {
+	// 票 42 Fix B：os/exec 文档明确“读没读完就 Wait 是不正确的”——Wait 会
+	// 关闭 stdout 管道的读端，未读走的尾部行随之丢失。先等读协程读到 EOF
+	// （子进程退出即关闭写端，与是否 Wait 无关）再 Wait 回收进程；读协程
+	// 超时未结束时照旧 Wait（它会因读端关闭而结束）。
+	if p.readerDone != nil {
+		select {
+		case <-p.readerDone:
+		case <-time.After(exitReadGrace):
+		}
+	}
 	err := p.cmd.Wait()
 	p.waitMu.Lock()
 	p.exitErr = err

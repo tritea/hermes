@@ -176,6 +176,9 @@ type managedSession struct {
 	// 规则）：收尾 result 只有带着证据才改写成白话“已停止”行——只请求未
 	// 生效的 result 原样保留。m.mu 内访问。
 	stopMarkerSeen bool
+	// exiting 标记进程已退出、会话正在排空/收尾（票 42）：此时到达的权限
+	// 请求就地拒绝，不再转发成注定超时的审批卡。m.mu 内访问。
+	exiting bool
 	// batch 是待上传的消息（按轮合帧）。
 	batch []agentserver.IncomingMessage
 	// perms 是等待服务器决策的权限转发（票 03）：按 tool_use_id 关联，
@@ -741,6 +744,11 @@ func (m *SessionManager) runSession(sess *managedSession, firstMessage string) {
 // 后才由调用方 finishSession 收尾。排空期间消费者仍在取事件，读协程不会因
 // 缓冲满而丢行。
 func (m *SessionManager) drainTailEvents(sess *managedSession) {
+	// 票 42：标记“进程已退出”——排空期间到达的权限请求就地拒绝（见
+	// handleEvent 的分支）。
+	m.mu.Lock()
+	sess.exiting = true
+	m.mu.Unlock()
 	bound := m.cfg.ExitDrain
 	if bound == 0 {
 		bound = DefaultExitDrain
@@ -748,6 +756,9 @@ func (m *SessionManager) drainTailEvents(sess *managedSession) {
 	if bound < 0 {
 		bound = 0
 	}
+	// 票 42 Fix 3：截止是硬上限——每处理完一个事件就检查一次（旧实现里
+	// deadline 分支持续就绪，概率性多处理约一个事件）。
+	boundAt := m.cfg.Now().Add(bound)
 	deadline := time.After(bound)
 	for {
 		select {
@@ -756,6 +767,9 @@ func (m *SessionManager) drainTailEvents(sess *managedSession) {
 				return // 通道已关闭（EOF）：排空完成
 			}
 			m.handleEvent(sess, ev)
+			if !m.cfg.Now().Before(boundAt) {
+				return // 已过界：不再多处理事件
+			}
 		case <-deadline:
 			// 上限到：不再等 EOF，但已缓冲的事件继续非阻塞取完再收尾。
 			for {
@@ -771,6 +785,27 @@ func (m *SessionManager) drainTailEvents(sess *managedSession) {
 			}
 		}
 	}
+}
+
+// denyExitedPermission 就地拒绝一条进程退出后才到达的权限请求（票 42）：
+// 复用本机 deny 的写回执路径（RespondPermission deny + 审计），并留一行系统
+// 说明——网页看到已决痕迹，而不是一张永远等不到决策的审批卡。
+func (m *SessionManager) denyExitedPermission(sess *managedSession, ask permissionAsk) {
+	if err := sess.proc.RespondPermission(ask.RequestID, permissionReply{
+		Allow:   false,
+		Message: "进程已退出",
+	}); err != nil {
+		m.cfg.Log.Warn("failed to write deny for permission after process exit",
+			"row_id", sess.rowID, "err", err)
+	}
+	m.cfg.Audit.Record(AuditEntry{
+		Action:       "permission.denied",
+		SessionRowID: sess.rowID,
+		Tool:         ask.ToolName,
+		Decision:     agentserver.PermissionDecisionDeny,
+		Reason:       "process_exited",
+	})
+	m.appendSystemNote(sess, fmt.Sprintf("进程已退出，已自动拒绝：%s", ask.ToolName))
 }
 
 // flushDeltas 取走会话累积的全部增量并逐键发出 messages.delta（只在会话
@@ -824,6 +859,15 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 		return
 	}
 	if ev.Type == eventPermissionRequest && ev.Permission != nil {
+		// 票 42：进程已退出（收尾/排空阶段）时的权限请求不再转发——网页
+		// 会得到一张注定超时的审批卡；就地 deny 并留一行说明。
+		m.mu.Lock()
+		exiting := sess.exiting
+		m.mu.Unlock()
+		if exiting {
+			m.denyExitedPermission(sess, *ev.Permission)
+			return
+		}
 		// 权限请求（票 03）：转发服务器并在自己的协程里等决策——不堵住
 		// 会话循环（session.stop 等指令照常处理；claude 在等回执期间本就
 		// 不会再产生事件）。
