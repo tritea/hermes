@@ -8,6 +8,7 @@ import {
   folderEntries,
   folderRows,
   folderTree,
+  hookSessionKeys,
   knownSessionKeys,
   pageHasMore,
   sessionFolder,
@@ -56,6 +57,17 @@ function resumableInteractive(): ResumableSession {
     session_id: 'uuid-interactive',
     summary: '摘要 interactive',
     interactive: true,
+  }
+}
+
+// resumableManaged 造一条 interactive=false 的电脑条目（代理托管，但不在
+// 已加载的 /sessions 第一页里）。
+function resumableManaged(): ResumableSession {
+  return {
+    ...entry('/x/hermes'),
+    session_id: 'uuid-managed',
+    summary: '摘要 managed',
+    interactive: false,
   }
 }
 
@@ -162,15 +174,44 @@ describe('页签过滤（票 45 ④ / ⑨）', () => {
     expect(rows[0]!.cancellable).toBe(false)
   })
 
-  // 评审：interactive=true 是服务端“这个会话键属于当前用户”的标记——它
-  // 说明 Hermes 认得这条对话，只是可能落在已知第一页之外；不应再标“仅
-  // 电脑”、也不该让用户以为要接管别人家的会话。
-  it('interactive 条目（Hermes 认得、落在已知第一页之外）不标仅电脑，按继续处理', () => {
-    const rows = folderRows([], [entry('/x/hermes'), resumableInteractive()], new Date('2026-01-02T01:00:00Z'), t)
-    const known = rowOf(rows, '摘要 interactive')
-    expect(known.kind, '仍然要靠续开拿到 Hermes 行，不是已知行本身').toBe('computer')
-    expect(known.onlyComputer, 'interactive 不算仅电脑').toBe(false)
-    expect(known.resumable?.interactive).toBe(true)
+  // 票 47：interactive 的语义是“终端交互会话”（true=不是代理托管、续开
+  // 要分叉），不是“Hermes 认得它”。电脑条目没有 Hermes 会话行 ID，无论
+  // interactive 取什么值，都只能接管/复制——一律标“仅电脑”。
+  it('电脑条目一律标仅电脑（interactive 的两种取值都一样）', () => {
+    const rows = folderRows(
+      [],
+      [entry('/x/hermes'), resumableInteractive(), resumableManaged()],
+      new Date('2026-01-02T01:00:00Z'),
+      t,
+    )
+    expect(rows).toHaveLength(3)
+    expect(rows.every((row) => row.onlyComputer), '全部是仅电脑行').toBe(true)
+    expect(rows.every((row) => row.kind === 'computer')).toBe(true)
+  })
+
+  // 票 47 兜底（服务端未升级时）：命中已加载 hook 会话键的电脑条目一律不
+  // 渲染——那些 transcript 归“本机对话”，不该在聊天页签冒充可接管的历史。
+  it('命中 hook 会话键的电脑条目被兜底滤掉，其余照常渲染', () => {
+    const hookOwned: ResumableSession = { ...entry('/x/hermes'), session_id: 'hook-key', summary: 'hook 的记录' }
+    const rows = folderRows(
+      [],
+      [hookOwned, entry('/x/hermes')],
+      new Date('2026-01-02T01:00:00Z'),
+      t,
+      new Set(['hook-key']),
+    )
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.summary).toBe('摘要 /x/hermes')
+  })
+
+  it('hookSessionKeys 只收非远程来源且有会话键的行', () => {
+    const keys = hookSessionKeys([
+      session({ id: 'a', source: 'agent', session_key: 'agent-key' }),
+      session({ id: 'h', source: 'hook', session_key: 'hook-key' }),
+      session({ id: 'e', source: 'hook', session_key: '' }),
+      session({ id: 'legacy', source: undefined, session_key: 'legacy-key' }),
+    ])
+    expect([...keys].sort()).toEqual(['hook-key', 'legacy-key'])
   })
 })
 

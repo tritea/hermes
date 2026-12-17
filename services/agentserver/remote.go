@@ -32,6 +32,9 @@ type AgentTokenReader interface {
 type AgentSessionAdmin interface {
 	// CreateClaudeSession 插入一条会话行（新建远程会话/分叉续开的目标行）。
 	CreateClaudeSession(ctx context.Context, sess *model.ClaudeSession) error
+	// HookSessionKeysOwned 返回 keys 里属于本属主 hook 用途（终端 Claude
+	// Code）会话行的那部分（票 47）：可续开列表据此剔除 hook 会话。
+	HookSessionKeysOwned(ctx context.Context, userID string, keys []string) (map[string]bool, error)
 	// GetOwnedSessionByAgentKey 按 (属主, 代理 Token, claude 会话键) 取行。
 	GetOwnedSessionByAgentKey(ctx context.Context, userID, tokenID, sessionKey string) (*model.ClaudeSession, error)
 	// GetOwnedSessionBySessionKey 按 (属主, claude 会话键) 取最近的会话行

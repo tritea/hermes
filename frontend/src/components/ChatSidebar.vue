@@ -38,6 +38,7 @@ import {
   folderEntries,
   folderRows,
   folderTree,
+  hookSessionKeys,
   nextOffset,
   normalizePath,
   pageHasMore,
@@ -121,6 +122,11 @@ const offlineHint = computed(() => {
 
 // tabSessions 当前页签的会话（聊天=远程来源；本机=hook 来源，互不混入）。
 const tabSessions = computed(() => sessionsForTab(sessions.value, tab.value))
+
+// hiddenHookKeys 已加载 hook 会话的键（票 47 兜底）：服务端升级前，可续开
+// 扫描会把 hook 会话的 transcript 也列出来——命中的电脑条目在聊天页签不
+// 渲染（它们归“本机对话”，点进去也没有可进入的会话行）。
+const hiddenHookKeys = computed(() => hookSessionKeys(sessions.value))
 
 // tree 文件夹树：聊天页签合并文件夹索引与已知目录，本机页签只看已知目录；
 // 无目录的会话进“未知目录”兜底节点（空路径节点，不取电脑记录）。
@@ -352,7 +358,7 @@ function rowsFor(path: string): SidebarRowView[] {
   const key = path === '' ? '' : normalizePath(path)
   const known = tabSessions.value.filter((session) => normalizePath(sessionFolder(session)) === key)
   const page = tab.value === 'chat' ? (pageAt(path)?.items ?? []) : []
-  return folderRows(known, page, new Date(), t)
+  return folderRows(known, page, new Date(), t, hiddenHookKeys.value)
 }
 
 // —— 助手切换与刷新 ——
@@ -509,18 +515,14 @@ async function resumeRow(row: SidebarRowView, mode: 'fork' | 'takeover'): Promis
   }
 }
 
-// continueRow 继续对话：已知行直接进入（Hermes 行就是这条对话本身）；
-// interactive 电脑条目（Hermes 认得、不在已知第一页）按原地续开拿到
-// Hermes 行再进入——确认弹窗与既有接管同一道（并发写风险与标签无关）。
+// continueRow 继续对话：只对已知行成立（Hermes 行就是这条对话本身，按行
+// ID 进入）。电脑条目没有行 ID（票 47：interactive 不是“认得”的标记），
+// 面板不会出现这个按钮，这里再守一道。
 function continueRow(): void {
   const row = actionRow.value
-  if (row === null) return
-  if (row.kind === 'known') {
-    closeAction()
-    emit('open', row.id)
-    return
-  }
-  void resumeRow(row, 'takeover')
+  if (row === null || row.known === null) return
+  closeAction()
+  emit('open', row.id)
 }
 
 function takeoverRow(): void {

@@ -338,32 +338,57 @@ describe('动作面板（票 45 ⑤⑨）', () => {
     expect(wrapper.emitted('open')?.[0]).toEqual(['cs-res'])
   })
 
-  // 评审：interactive 条目是“Hermes 认得、只是不在已知第一页”——不标
-  // 仅电脑，面板按“继续对话”走（续开拿到 Hermes 行后进入）。
-  it('interactive 条目：不标仅电脑，面板给“继续对话”，按接管续开进入', async () => {
-    listResumableSessions.mockResolvedValue(pageOf([resumableRow({ session_id: 'uuid-owned', summary: '认得的老对话', interactive: true })]))
+  // 票 47：interactive 是“终端交互会话”（true=不是代理托管），不是“Hermes
+  // 认得它”。电脑条目没有会话行 ID，两种取值都只能接管/复制，面板不给
+  // “继续对话”。
+  it('电脑行（interactive 两种取值）都标仅电脑，面板只给接管/复制', async () => {
+    listResumableSessions.mockResolvedValue(
+      pageOf([
+        resumableRow({ session_id: 'uuid-interactive', summary: '交互会话记录', interactive: true }),
+        resumableRow({ session_id: 'uuid-managed', summary: '托管会话记录', interactive: false }),
+      ]),
+    )
     const wrapper = mountSidebar()
     await flush()
     await expandFolder(wrapper, '/x/hermes')
-    const row = rowOf(wrapper, '认得的老对话')
-    expect(row.find('[data-testid="chat-row-computer"]').exists()).toBe(false)
 
-    await row.trigger('click')
+    for (const marker of ['交互会话记录', '托管会话记录']) {
+      const row = rowOf(wrapper, marker)
+      expect(row.find('[data-testid="chat-row-computer"]').exists(), `${marker} 标仅电脑`).toBe(true)
+      await row.trigger('click')
+      await flush()
+      const panel = wrapper.find('[data-testid="chat-action-panel"]')
+      expect(panel.find('[data-testid="chat-action-continue"]').exists(), `${marker} 不提供继续`).toBe(false)
+      expect(panel.find('[data-testid="chat-action-takeover"]').exists(), `${marker} 提供接管`).toBe(true)
+    }
+  })
+
+  // 票 47 兜底：服务端升级前扫描会把 hook 会话的 transcript 列进可续开；
+  // 命中已加载 hook 会话键的电脑条目不得出现在聊天页签（本机页签照常）。
+  it('聊天页签滤掉命中 hook 会话键的电脑条目；本机页签照常列出 hook 会话', async () => {
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'sess-a', cwd: '/x/hermes' }),
+      sessionRow({ id: 'hook-1', cwd: '/x/hermes', source: 'hook', session_key: 'hook-key', display_name: '本地任务' }),
+    ])
+    listResumableSessions.mockResolvedValue(
+      pageOf([
+        resumableRow({ session_id: 'hook-key', summary: 'hook 的旧记录' }),
+        resumableRow({ session_id: 'uuid-ok', summary: '真正的旧对话' }),
+      ]),
+    )
+    const wrapper = mountSidebar()
     await flush()
-    const panel = wrapper.find('[data-testid="chat-action-panel"]')
-    expect(panel.find('[data-testid="chat-action-continue"]').exists()).toBe(true)
-    expect(panel.find('[data-testid="chat-action-takeover"]').exists(), '认得的对话不摆“接管”').toBe(false)
+    await expandFolder(wrapper, '/x/hermes')
 
-    await panel.find('[data-testid="chat-action-continue"]').trigger('click')
-    await flush(8)
-    expect(resumeAgentSession).toHaveBeenLastCalledWith({
-      agent_id: 'ag-1',
-      session_id: 'uuid-owned',
-      folder: '/x/hermes',
-      mode: 'takeover',
-      auth: undefined,
-    })
-    expect(wrapper.emitted('open')?.[0]).toEqual(['cs-res'])
+    const chatText = wrapper.findAll('[data-testid="chat-row"]').map((row) => row.text())
+    expect(chatText.some((text) => text.includes('真正的旧对话'))).toBe(true)
+    expect(chatText.some((text) => text.includes('hook 的旧记录')), 'hook 的 transcript 不进聊天页签').toBe(false)
+    expect(chatText.some((text) => text.includes('本地任务')), 'hook 会话行也不进聊天页签').toBe(false)
+
+    // 页签切换保留展开状态：/x/hermes 在聊天页签已展开，切过来直接看到行。
+    await switchTab(wrapper, 'local')
+    const localText = wrapper.findAll('[data-testid="chat-row"]').map((row) => row.text())
+    expect(localText.some((text) => text.includes('本地任务')), '本机页签照常列出 hook 会话').toBe(true)
   })
 
   it('接管：确认弹窗后才以 mode=takeover 调用；取消不发请求', async () => {

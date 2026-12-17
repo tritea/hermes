@@ -144,6 +144,19 @@ export function visibleFolders(
   return out
 }
 
+// hookSessionKeys 已加载的 hooks 会话键（source ≠ agent，去空）：聊天页签
+// 的兜底过滤用（票 47）——可续开扫描会把 hook 会话的 transcript 也列出来
+// （服务端升级前），这些条目归“本机对话”，不该在聊天页签冒充可接管的历史
+// （点进去也没有可进入的会话行）。输入数组不被改动。
+export function hookSessionKeys(sessions: readonly SessionSummary[]): Set<string> {
+  const keys = new Set<string>()
+  for (const session of sessions) {
+    if (isRemoteSession(session)) continue
+    if (session.session_key !== undefined && session.session_key !== '') keys.add(session.session_key)
+  }
+  return keys
+}
+
 // knownSessionKeys 已知远程会话的会话键集合（去空）：用于把“电脑上还有
 // 记录”的已知行识别出来（可“继续对话”也可“复制一份”），以及同键去重。
 export function knownSessionKeys(sessions: readonly SessionSummary[]): Set<string> {
@@ -233,9 +246,10 @@ function knownRow(session: SessionSummary, matched: ResumableSession | undefined
   }
 }
 
-// computerRow 只在电脑上有记录的行。interactive=true 说明这个会话键属于
-// 当前用户（评审）：Hermes 认得它，只是可能落在已知第一页之外——不再标
-// “仅电脑”（那是“还没进入网页的陌生对话”的意思），动作面板按“继续”走。
+// computerRow 只在电脑上有记录的行（票 45）。票 47 纠正语义：interactive
+// 是“终端交互会话”（true=不是代理托管、续开要分叉），不是“Hermes 认得
+// 它”。电脑条目没有 Hermes 会话行 ID（进入对话只能按行 ID 找），所以动作
+// 只有接管/复制——无论 interactive 取什么值都标“仅电脑”，不存在“继续”。
 function computerRow(item: ResumableSession, now: Date, t: Translate): SidebarRowView {
   const { time, timeTitle } = timeParts(item.created_at ?? '', now, t)
   return {
@@ -249,7 +263,7 @@ function computerRow(item: ResumableSession, now: Date, t: Translate): SidebarRo
     stateKey: null,
     pending: 0,
     remote: true,
-    onlyComputer: item.interactive !== true,
+    onlyComputer: true,
     onComputer: false,
     cancellable: false,
     time,
@@ -261,16 +275,21 @@ function computerRow(item: ResumableSession, now: Date, t: Translate): SidebarRo
 
 // folderRows 合成一个文件夹的行（票 45）：已知行按活动倒序在前；只在电脑
 // 上有记录的条目按时间倒序在后。同一会话键同时出现在两处时只显示一条
-// （去重到已知行，并挂上电脑上的那条以便“复制一份”）；interactive 标记
-// 随条目保留在挂上的 resumable 上，调用方据此决定复制还是原地继续。
+// （去重到已知行，并挂上电脑上的那条以便“复制一份”）。
+//
+// hiddenKeys 是已加载 hooks 会话的会话键（票 47 兜底）：命中的电脑条目
+// 直接不参与（服务端升级前扫描会把 hook transcript 混进来）。只影响电脑
+// 条目，已知行照常。
 export function folderRows(
   known: readonly SessionSummary[],
   page: readonly ResumableSession[],
   now: Date,
   t: Translate,
+  hiddenKeys: ReadonlySet<string> = new Set(),
 ): SidebarRowView[] {
+  const visible = page.filter((item) => !hiddenKeys.has(item.session_id))
   const byKey = new Map<string, ResumableSession>()
-  for (const item of page) byKey.set(item.session_id, item)
+  for (const item of visible) byKey.set(item.session_id, item)
   const matched = new Set<string>()
   const knownRows = [...known].sort(byActivityDesc).map((session) => {
     const key = session.session_key ?? ''
@@ -278,7 +297,7 @@ export function folderRows(
     if (item !== undefined) matched.add(item.session_id)
     return knownRow(session, item, now, t)
   })
-  const computerRows = [...page]
+  const computerRows = visible
     .filter((item) => !matched.has(item.session_id))
     .sort(byCreatedDesc)
     .map((item) => computerRow(item, now, t))

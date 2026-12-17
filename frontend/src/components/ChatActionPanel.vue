@@ -18,15 +18,11 @@ const emit = defineEmits<{ continue: []; takeover: []; fork: []; close: [] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
-// showContinue“继续对话”：已知行，或 interactive 电脑条目（Hermes 认得、
-// 只是不在已知第一页——评审：不该让用户以为要“接管”陌生对话）。
-const showContinue = computed(
-  () => props.row !== null && (props.row.kind === 'known' || props.row.resumable?.interactive === true),
-)
-// showTakeover“接管”：只在电脑上、且 Hermes 不认识的对话。
-const showTakeover = computed(
-  () => props.row !== null && props.row.kind === 'computer' && props.row.resumable?.interactive !== true,
-)
+// showContinue“继续对话”：只对真的有 Hermes 会话行的行成立（票 47：按行
+// ID 进入；电脑条目没有行 ID，interactive 也不是“认得”的标记）。
+const showContinue = computed(() => props.row !== null && props.row.known !== null)
+// showTakeover“接管”：电脑条目（只在电脑上有记录、没有可进入的会话行）。
+const showTakeover = computed(() => props.row !== null && props.row.onlyComputer)
 </script>
 
 <template>

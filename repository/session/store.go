@@ -365,6 +365,19 @@ func (s *Store) CountRunningSessionsByTokens(ctx context.Context, userID string,
 // 名下的会话键（票 05b 的 interactive 判定）：一条 IN + JOIN，属主条件与
 // Token 用途都内建在查询里（ADR-0006）。返回集合；空 keys 不发查询。
 func (s *Store) AgentSessionKeysOwned(ctx context.Context, userID string, keys []string) (map[string]bool, error) {
+	return s.sessionKeysOwnedByPurpose(ctx, userID, keys, model.APITokenPurposeAgent)
+}
+
+// HookSessionKeysOwned 与 AgentSessionKeysOwned 同形，只认 purpose=hooks 的
+// 会话行（票 47，spec 决策 53）：可续开列表用它把终端里跑的 Claude Code
+// （hook 上报的 transcript）从“远程对话”候选里剔除——它们归本机对话页签。
+func (s *Store) HookSessionKeysOwned(ctx context.Context, userID string, keys []string) (map[string]bool, error) {
+	return s.sessionKeysOwnedByPurpose(ctx, userID, keys, model.APITokenPurposeHooks)
+}
+
+// sessionKeysOwnedByPurpose 是两种归属查询的共用实现：属主 + Token 用途 +
+// 会话键三者同时匹配才算认领。
+func (s *Store) sessionKeysOwnedByPurpose(ctx context.Context, userID string, keys []string, purpose string) (map[string]bool, error) {
 	owned := make(map[string]bool, len(keys))
 	if len(keys) == 0 {
 		return owned, nil
@@ -373,10 +386,10 @@ func (s *Store) AgentSessionKeysOwned(ctx context.Context, userID string, keys [
 	err := dbtx.From(ctx, s.db).Table("claude_sessions AS cs").
 		Joins("JOIN api_tokens AS t ON t.id = cs.api_token_id").
 		Where("cs.user_id = ? AND t.user_id = ? AND t.purpose = ? AND cs.session_key IN ?",
-			userID, userID, model.APITokenPurposeAgent, keys).
+			userID, userID, purpose, keys).
 		Pluck("cs.session_key", &found).Error
 	if err != nil {
-		return nil, fmt.Errorf("failed to query owned agent session keys: %w", err)
+		return nil, fmt.Errorf("failed to query owned %s session keys: %w", purpose, err)
 	}
 	for _, key := range found {
 		owned[key] = true

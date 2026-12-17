@@ -132,8 +132,33 @@ func (f *fakeSessionRepo) ListActiveAgentSessions(_ context.Context, userID stri
 	return nil, nil
 }
 
-func (f *fakeSessionRepo) AgentSessionKeysOwned(_ context.Context, _ string, _ []string) (map[string]bool, error) {
-	return map[string]bool{}, nil
+func (f *fakeSessionRepo) AgentSessionKeysOwned(_ context.Context, userID string, keys []string) (map[string]bool, error) {
+	return f.sessionKeysOwnedByPurpose(userID, keys, model.APITokenPurposeAgent), nil
+}
+
+// HookSessionKeysOwned 同形，只认 hook 用途（票 47）。
+func (f *fakeSessionRepo) HookSessionKeysOwned(_ context.Context, userID string, keys []string) (map[string]bool, error) {
+	return f.sessionKeysOwnedByPurpose(userID, keys, model.APITokenPurposeHooks), nil
+}
+
+// sessionKeysOwnedByPurpose 按播种的行与用途复刻仓储的归属查询。
+func (f *fakeSessionRepo) sessionKeysOwnedByPurpose(userID string, keys []string, purpose string) map[string]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	want := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		want[k] = true
+	}
+	owned := map[string]bool{}
+	for _, row := range f.rows {
+		if row.UserID != userID || !want[row.SessionKey] {
+			continue
+		}
+		if f.purposes[row.APITokenID] == purpose {
+			owned[row.SessionKey] = true
+		}
+	}
+	return owned
 }
 
 // remoteHarness 在 harness 上补远程入口（票 05b）的依赖：Token 反查假实现

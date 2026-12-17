@@ -90,7 +90,24 @@ func (s *Service) ResumableSessions(ctx context.Context, userID, agentID, folder
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to resolve interactive sessions: %w", err)
 		}
-		return annotateInteractive(page.items, owned), page.total, nil
+		results := annotateInteractive(page.items, owned)
+		// 票 47（spec 决策 53）：代理扫描的是目录下全部 *.jsonl，其中包含
+		// 终端里跑的 Claude Code（hook 上报）写下的 transcript——它们归本机
+		// 对话页签，不能混进“聊天”候选（点开也没有可用的会话行）。这里按
+		// hook 用途的会话行剔除。
+		hookOwned, err := s.sessionAdmin.HookSessionKeysOwned(ctx, userID, sessionIDsOf(page.items))
+		if err != nil {
+			return nil, 0, fmt.Errorf("failed to resolve hook sessions: %w", err)
+		}
+		kept := dropHookOwned(results, hookOwned)
+		// total 是“扫描总数”的快照（代理先分页、服务端后过滤）：只能按本页
+		// 实际剔除的条数下调，前面页已滤掉的不在快照里。best-effort——客户端
+		// 继续翻页即可拿到完整结果，不会因此丢条目。
+		total := page.total - (len(results) - len(kept))
+		if total < 0 {
+			total = 0
+		}
+		return kept, total, nil
 	case <-timer.C:
 		// 504：网关等待上游（代理）超时的语义，错误码沿用 agent_offline。
 		return nil, 0, services.NewError(504, model.CodeAgentOffline, "代理未响应")
@@ -167,6 +184,22 @@ func annotateInteractive(list []ResumableSession, owned map[string]bool) []Resum
 		})
 	}
 	return out
+}
+
+// dropHookOwned 剔除属于 hook 会话的行（票 47）：它们归本机对话页签，
+// 不是远程对话。保持其余条目的原顺序。
+func dropHookOwned(list []ResumableResult, hookOwned map[string]bool) []ResumableResult {
+	if len(hookOwned) == 0 {
+		return list
+	}
+	kept := make([]ResumableResult, 0, len(list))
+	for _, item := range list {
+		if hookOwned[item.SessionID] {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	return kept
 }
 
 // sessionIDsOf 取报告里的会话键（去重交给批量查询的 IN，重复项无害）。
