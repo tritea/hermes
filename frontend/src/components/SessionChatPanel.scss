@@ -1,3 +1,7 @@
+// 会话面板的骨架样式（票 55 重绘）：行/气泡版式迁到 ChatTimelineRow、
+// 工具步骤迁到 ChatToolStepsBlock、输入区迁到 ChatComposer（各自 scoped）；
+// 这里只留面板自身的骨架——全高形态、限宽列、加载骨架、composer 外壳与
+// 提示条、流式气泡。
 .session-chat {
   display: flex;
   flex-direction: column;
@@ -5,8 +9,7 @@
 
   // 工作台全高形态（票 08）：根元素吃掉容器剩余高度，消息区容器 flex:1
   // 撑开（ui 评审修复 1：loading/错误/空态分支也在容器里，输入区恒钉底，
-  // 含安全区），消息流内部滚动。空态/加载/错误在容器内垂直居中。页签里
-  // 维持 60vh 的内嵌形态，不受影响。
+  // 含安全区），消息流内部滚动。空态/加载/错误在容器内垂直居中。
   &--full {
     flex: 1;
     min-height: 0;
@@ -25,52 +28,55 @@
       max-height: none;
     }
 
-    // 输入区独立表面（ui 反馈，票 11 顺手项）：主区底色是 --bg，composer
-    // 做成白底卡片（描边 + 极软投影 + 内嵌圆角输入卡），发送前后都能一眼
-    // 分出“上面是消息流、下面是输入区”。页签形态维持原样不受影响。
+    // 输入区外壳（票 55）：圆角容器在 ChatComposer 里，外壳只留安全区
+    // 与窄边距——不再是一张独立的白卡（那看起来像另一个输入框）。
     .session-chat__composer {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      box-shadow: var(--shadow-xs);
-      padding: var(--sp-2) var(--sp-3);
-      padding-bottom: calc(var(--sp-2) + env(safe-area-inset-bottom, 0px));
-
-      .session-chat__input {
-        background: var(--surface-2);
-        border: 1px solid var(--border);
-      }
+      padding: var(--sp-2) var(--sp-4) calc(var(--sp-1) + env(safe-area-inset-bottom, 0px));
     }
   }
 
-  // 消息区容器（ui 评审修复 1）：恒存在的包裹层。页签形态不参与伸缩，
-  // 分支元素按文档流排在输入区之前（与旧版一致）。
+  // 消息区容器（ui 评审修复 1）：恒存在的包裹层。
   &__body {
     min-height: 0;
-  }
-
-  &__loading {
-    padding: var(--sp-6);
-    text-align: center;
   }
 
   &__retry {
     margin-top: var(--sp-2);
   }
 
-  // 消息流：纵向排列，行内按角色对齐；内部滚动承载自动跟随（上翻查看
-  // 历史时不被新消息拉回）。overscroll-behavior 防止滚到边界时带动整页。
-  &__stream {
+  // 加载骨架（票 55）：几根淡灰骨条，不再转圈；减少动态效果下静止。
+  &__skeleton {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
+    gap: var(--sp-3);
+    padding: var(--sp-5) var(--sp-4);
+  }
+
+  &__bone {
+    height: 14px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    position: relative;
+    overflow: hidden;
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, transparent, var(--border), transparent);
+      animation: session-chat-shimmer 1.2s var(--ease) infinite;
+    }
+  }
+
+  // 消息流：内部滚动承载自动跟随（上翻查看历史时不被新消息拉回）。
+  // overscroll-behavior 防止滚到边界时带动整页。
+  &__stream {
+    min-height: 0;
     max-height: 60vh;
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
 
-    // 细滚动条（ui 反馈，票 11 顺手项）：webkit 双写 + Firefox 的
-    // scrollbar-width/color；轨道透明，拇指淡灰、hover 加深。
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
 
@@ -93,104 +99,44 @@
     }
   }
 
-  &__row {
+  // 限宽列（票 55，spec 决策 65）：桌面/宽屏上正文列最大 720px 居中
+  // （审查⑮：对齐效果图），窄屏自然占满；行间距交给列。
+  &__col {
     display: flex;
-    min-width: 0;
-
-    &--user {
-      justify-content: flex-end;
-
-      .session-chat__bubble {
-        background: var(--accent);
-        color: #fff;
-      }
-
-      // 发送失败的回显副本（票 10）：换警示底色，状态小字与就地操作转红。
-      &[data-status='failed'] {
-        .session-chat__bubble--echo {
-          background: var(--danger-tint);
-          color: var(--danger);
-        }
-
-        .session-chat__echo-meta,
-        .session-chat__echo-action {
-          color: var(--danger);
-        }
-
-        .session-chat__echo-action {
-          background: transparent;
-          border: 1px solid var(--danger);
-        }
-      }
-    }
-
-    &--assistant {
-      justify-content: flex-start;
-    }
-
-    // system：灰色居中小字，不套气泡。
-    &--system {
-      justify-content: center;
-    }
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+    max-width: 720px;
+    margin: 0 auto;
+    padding: var(--sp-3) var(--sp-4);
   }
 
-  &__bubble {
-    // min-width: 0 + overflow-wrap：长 URL/长单词不把气泡撑破（flex 子项
-    // 默认 min-width:auto 会被内容顶宽）。
+  // 流式气泡的正文版式（审查③）：与终稿气泡同一套——留一份在面板 scope
+  // 里（流式气泡由面板直接渲染；终稿的同一规则在 ChatTimelineRow）。
+  // 流式中的气泡是页面底色上的普通文本，半透明 + 打字光标。
+  .session-chat__bubble {
     min-width: 0;
     max-width: 86%;
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--radius-md);
-    background: var(--surface-2);
-    color: var(--ink-1);
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     overflow-wrap: anywhere;
     word-break: break-word;
   }
 
-  // assistant 气泡防塌缩（ui 评审修复 2）：markdown 有序列表/短行时
-  // shrink-to-fit 会把气泡收成窄列——给一块地板（面板宽 30% 与 220px
-  // 取小者）。票 34（spec 决策 42）：助手侧改软底色块（accent-tint，无
-  // 描边无投影）——旧白卡+描边与全高形态的输入区（--surface 白卡+描边）
-  // 同款，看起来像另一个输入框不像消息；软底色块保持左对齐的“助手侧”
-  // 视觉锚，与输入框 visibly 不同款。user 气泡保持 min-width: 0。
-  &__bubble--assistant {
-    min-width: min(220px, 30%);
-    background: var(--accent-tint);
-  }
-
-  // 系统行 + “本轮结束”收敛行（票 34）：灰色居中小字；收敛行补 tabular
-  // 数字（耗时数字对齐），原文在悬浮 title。
-  &__system {
+  .session-chat__bubble--assistant {
+    background: transparent;
+    padding: 0;
+    max-width: 100%;
     min-width: 0;
-    max-width: 92%;
-    color: var(--ink-4);
-    font-size: var(--fs-12);
-    text-align: center;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-
-    &--turnend {
-      font-variant-numeric: tabular-nums;
-    }
-  }
-
-  // 本机窗口徽标（票 33）：origin=local_window 的消息旁的浅底小徽标——
-  // 标注“这条来自电脑上的旧窗口”，弱化呈现（来源提示，不是警示）。
-  &__origin {
-    flex-shrink: 0;
-    align-self: center;
-    padding: 1px var(--sp-2);
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--surface-2);
-    color: var(--ink-3);
-    font-size: var(--fs-11);
-    white-space: nowrap;
+    line-height: 1.75;
   }
 
   // 流式中的气泡（票 08）：半透明 + 打字光标；终稿替换后光标消失。
-  &__bubble--streaming {
+  // （行包装与透明底在这里定义——行版式本体在 ChatTimelineRow。）
+  .session-chat__row--assistant {
+    justify-content: flex-start;
+  }
+
+  .session-chat__bubble--streaming {
     opacity: 0.85;
 
     &::after {
@@ -201,167 +147,11 @@
     }
   }
 
-  // 回显副本（票 10）：user 侧气泡（主色底），附状态小字；失败的副本
-  // 换红字并带就地操作。
-  &__bubble--echo {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: var(--sp-1);
-  }
-
-  &__echo-text {
-    overflow-wrap: anywhere;
-    word-break: break-word;
-  }
-
-  &__echo-meta {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    font-size: var(--fs-11);
-    color: rgba(255, 255, 255, 0.82);
-  }
-
-  &__echo-status {
-    font-variant-numeric: tabular-nums;
-  }
-
-  &__echo-action {
-    border: none;
-    background: rgba(255, 255, 255, 0.18);
-    color: #fff;
-    border-radius: var(--radius-sm);
-    padding: 0 var(--sp-1);
-    font-size: var(--fs-11);
-    cursor: pointer;
-  }
-
-  // 权限决策痕迹（票 09 场景 A）：system 行同款灰字，带左侧图标点。
-  &__trace {
-    align-self: center;
-    max-width: 92%;
-    font-size: var(--fs-12);
-    color: var(--ink-4);
-    text-align: center;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-
-    &::before {
-      content: '·';
-      margin-right: 4px;
-    }
-  }
-
-  // 占位卡（未知内容类型）：虚线弱提示，与收件箱分区空态同一形态。
-  &__unsupported {
-    align-self: center;
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px dashed var(--border);
-    border-radius: var(--radius-md);
-    font-size: var(--fs-12);
-    color: var(--ink-4);
-  }
-
-  // 工具步骤行（票 11，spec 决策 16）：工具调用/结果是“过程”不是正文——
-  // 小一号、等宽、淡色，无气泡底色，与正文气泡明显区分。列布局承载折叠
-  // 态一行 + 展开态的原文块。
-  &__step {
-    align-self: flex-start;
-    min-width: 0;
-    max-width: 86%;
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-  }
-
-  &__step-line {
-    display: inline-flex;
-    align-items: baseline;
-    gap: var(--sp-1);
-    min-width: 0;
-    max-width: 100%;
-    font-family: var(--font-mono);
-    font-size: var(--fs-12);
-    color: var(--ink-3);
-    text-align: left;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-  }
-
-  &__step-mark {
-    flex: none;
-    color: var(--ink-4);
-  }
-
-  // 短工具名稍强一档：步骤行里唯一的“是什么”信息。
-  &__step-tool {
-    flex: none;
-    font-weight: 600;
-    color: var(--ink-2);
-  }
-
-  // 参数摘要/结果摘要：折叠态恒一行（省略号截断），展开有原文块兜底。
-  &__step-args,
-  &__step-text {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  // 结果行整行可点（展开/收起）：复位按钮默认样式后与调用行同观感。
-  &__step-toggle {
-    border: none;
-    background: none;
-    padding: 0;
-    margin: 0;
-    cursor: pointer;
-    transition: color var(--dur) var(--ease);
-
-    &:hover {
-      color: var(--ink-2);
-    }
-
-    &:focus-visible {
-      outline: 2px solid var(--accent-ring);
-      outline-offset: 2px;
-      border-radius: var(--radius-sm);
-    }
-  }
-
-  // 展开/收起提示小字：按钮 title 之外的可见锚点。
-  &__step-hint {
-    flex: none;
-    font-size: var(--fs-11);
-    color: var(--ink-4);
-  }
-
-  // 出错结果：✗ 与摘要转警示红。
-  &__step--error {
-    .session-chat__step-mark,
-    .session-chat__step-text {
-      color: var(--danger);
-    }
-  }
-
-  // 展开的原文块：无气泡底色的引用形态（左侧竖线 + 极浅底），正文走
-  // MarkdownBody（renderMarkdown 消毒）。
-  &__step-body {
-    max-width: 100%;
-    padding: var(--sp-2) var(--sp-3);
-    border-left: 2px solid var(--border-strong);
-    border-radius: 0 var(--radius-md) var(--radius-md) 0;
-    background: var(--surface-2);
-    color: var(--ink-2);
-    font-size: var(--fs-12);
-  }
-
+  // 输入区外壳（非 full 形态也有一点点底距与安全区）。
   &__composer {
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
-    // 移动端安全区：输入区不贴着 iPhone 底部横条。
     padding-bottom: calc(var(--sp-1) + env(safe-area-inset-bottom, 0px));
   }
 
@@ -372,8 +162,8 @@
     color: var(--ink-3);
   }
 
-  // 正在生成指示（票 10）：运行中即出现（不等第一个 delta），呼吸圆点
-  // 表达活动；减弱动效偏好下退化为静态点。
+  // 正在生成指示（票 10）：运行中即出现，呼吸圆点表达活动；减弱动效
+  // 偏好下退化为静态点。
   &__generating {
     align-self: flex-end;
     display: inline-flex;
@@ -387,34 +177,6 @@
     font-size: 8px;
     color: var(--accent);
     animation: chat-breathe 1.2s ease-in-out infinite;
-  }
-
-  &__compose-row {
-    display: flex;
-    align-items: flex-end;
-    gap: var(--sp-2);
-  }
-
-  &__input {
-    flex: 1;
-    min-width: 0;
-    border-radius: var(--radius-md);
-    background: var(--surface-2);
-    padding: var(--sp-1) var(--sp-2);
-  }
-
-  // 停止键（票 21；票 32 起与发送键并排而非替换）：运行中出现——方块停止
-  // 图标（claude code 同款），警示红底色传达“打断正在进行的动作”。
-  &__stop {
-    flex-shrink: 0;
-  }
-
-  &__stop-icon {
-    display: block;
-    width: 12px;
-    height: 12px;
-    border-radius: 2px;
-    background: currentColor;
   }
 }
 
@@ -431,6 +193,15 @@
   }
 }
 
+@keyframes session-chat-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .session-chat__bubble--streaming::after {
     animation: none;
@@ -439,10 +210,14 @@
   .session-chat__generating-dots {
     animation: none;
   }
+
+  .session-chat__bone::after {
+    animation: none;
+  }
 }
 
-// 票 24：未配对/非 HTTPS 的发送禁用提示（与“会话已结束”同一弱化形态，
-// 但用警示色——这是用户需要去设置页处理的状态）。
+// 票 24：未配对/非 HTTPS 的发送禁用提示（警示色——这是用户需要去设置页
+// 处理的状态）。
 .session-chat__blocked {
   display: block;
   margin-bottom: var(--sp-2);

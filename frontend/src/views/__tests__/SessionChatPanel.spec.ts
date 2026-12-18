@@ -4,20 +4,30 @@
 // 清空输入框、agent.message 事件按 seq 增量拉、空态。端点全部 mock（POST
 // /messages 与 WS 下发是票 02 的服务端范围，客户端函数照契约就位），
 // schema 断言用真实解析钉住容错语义。
-// 票 10：发送即回显（发送中→已送达/发送失败可重发）与“正在生成”指示。
-// 票 09：对话内权限审批卡（挂载 pending、事件驱动、就地决策、已决策态）
-// 与已决策痕迹（场景 A）。红灯记录见各节注释。
+// 票 10 的回显/生成指示/暂停/只读用例拆在 SessionChatPanelEcho.spec.ts；
+// 票 09 的审批卡与决策痕迹拆在 SessionChatPanelApproval.spec.ts（共享造数
+// 在 test-utils/chatPanelHarness）。
 // 票 15：详情页“对话”页签移除（spec 决策 22）——面板成为工作台独占，
 // 视图层断言只剩“详情页不挂面板、不拉消息流”。
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import SessionChatPanel from '@/components/SessionChatPanel.vue'
 import SessionDetailView from '@/views/SessionDetailView.vue'
 import { mountWithApp } from '@/test-utils/mount'
+import {
+  agentMessageEvent,
+  detailRow,
+  flush,
+  messageRow,
+  mountPanel,
+  mountPanelFull,
+  pageOf,
+  stubScrollMetrics,
+} from '@/test-utils/chatPanelHarness'
 import { agentMessageSchema, messagesPageSchema, sessionSummarySchema, StreamEventType } from '@/api/schema'
 import type { AgentMessage, MessagesPage, SessionDetail, SessionSummary, StreamEvent } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
@@ -67,93 +77,16 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: pushMock, replace: vi.fn() }),
 }))
 
-async function flush(times = 4): Promise<void> {
-  for (let i = 0; i < times; i++) {
-    await vi.dynamicImportSettled?.()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  }
-}
-
-// messageRow 造一条 agent_messages 行（契约：seq/role/content_type/text/
-// created_at）；缺省是普通 user 文本消息。
-function messageRow(seq: number, overrides: Partial<AgentMessage> = {}): AgentMessage {
-  return {
-    seq,
-    role: 'user',
-    content_type: 'text',
-    text: `消息-${seq}`,
-    created_at: '2026-01-02T00:00:00Z',
-    ...overrides,
-  }
-}
-
-function pageOf(messages: AgentMessage[], hasMore = false): MessagesPage {
-  return { messages, has_more: hasMore }
-}
-
-// agentMessageEvent 造一条长轮询会派发的 agent.message 轻量信号（载荷只
-// 有 claude_session_id + max_seq，正文一律按 seq 回拉，spec 3.5）。
-function agentMessageEvent(claudeSessionID: string, maxSeq: number, seq: number): StreamEvent {
-  return {
-    seq,
-    type: StreamEventType.AgentMessage,
-    ref_id: claudeSessionID,
-    payload: { claude_session_id: claudeSessionID, max_seq: maxSeq },
-    created_at: '2026-01-02T00:10:00Z',
-  }
-}
-
 const RouterLinkStub = { template: '<a><slot /></a>' }
-
-// lastPendingReport 是票 09 用例的 pendingChange 上报接收器（用例间共享，
-// beforeEach 复位）。
-let lastPendingReport = -1
 
 // scrollToMock 替身：jsdom 的元素滚动 API 不完整（多数环境没有
 // Element.scrollTo），组件对缺失做了退化处理；这里统一装上可断言的替身，
 // 既覆盖“有 scrollTo”的分支，也避免真实实现缺失时报错。
 const scrollToMock = vi.fn()
 
-function mountPanel(running = false, ended = false): VueWrapper {
-  return mountWithApp(SessionChatPanel, { props: { sessionID: 'sess-1', running, ended } }) as VueWrapper
-}
-
-// mountPanelFull 挂工作台形态（fullHeight）：布局契约与页签形态分开验证。
-function mountPanelFull(running = false, ended = false): VueWrapper {
-  return mountWithApp(SessionChatPanel, { props: { sessionID: 'sess-1', running, ended, fullHeight: true } }) as VueWrapper
-}
-
-// stubScrollMetrics 让 jsdom 元素具备可断言的滚动几何：默认 scrollTop 为 0。
-function stubScrollMetrics(
-  stream: DOMWrapper<Element>,
-  metrics: { scrollHeight: number; clientHeight: number; scrollTop?: number },
-): HTMLElement {
-  const el = stream.element as HTMLElement
-  Object.defineProperty(el, 'scrollHeight', { value: metrics.scrollHeight, configurable: true })
-  Object.defineProperty(el, 'clientHeight', { value: metrics.clientHeight, configurable: true })
-  el.scrollTop = metrics.scrollTop ?? 0
-  return el
-}
-
 // mountDetail 挂会话详情视图（票 15：详情页不承载对话的断言在视图层钉住）。
 function mountDetail(): VueWrapper {
   return mountWithApp(SessionDetailView, { global: { stubs: { RouterLink: RouterLinkStub } } }) as VueWrapper
-}
-
-// detailRow 造会话详情（缺省不带 source：旧服务端形态，按 hook 收）。
-function detailRow(overrides: Partial<SessionDetail> = {}): SessionDetail {
-  return {
-    id: 'sess-1',
-    state: 'running',
-    display_name: 'hermes',
-    short_key: 'c3d4',
-    sub_agent: false,
-    queued_instructions: 0,
-    created_at: '2026-01-01T00:00:00Z',
-    first_seen_at: '2026-01-01T00:00:00Z',
-    ended_at: null,
-    ...overrides,
-  }
 }
 
 beforeEach(() => {
@@ -176,7 +109,6 @@ beforeEach(() => {
   submitDecision.mockReset()
   listNotices.mockReset()
   pushMock.mockReset()
-  lastPendingReport = -1
   // 视图级用例的挂载会拉详情、加载全局 stores：默认全给空，关心的用例
   // 再各自覆盖。票 09 起面板还拉本会话 pending 权限与已决策痕迹（默认
   // 空）、用户设置（超时兜底开关）。
@@ -727,11 +659,12 @@ describe('工作台钉底布局（ui 评审修复 1）', () => {
     expectComposerPinned(wrapper)
   })
 
-  it('fullHeight 加载中：容器恒存在，输入区不悬浮', async () => {
+  it('fullHeight 加载中：容器恒存在（骨架屏，票 55 不再转圈），输入区不悬浮', async () => {
     listSessionMessages.mockReturnValue(new Promise<never>(() => {}))
     const wrapper = mountPanelFull()
 
-    expect(wrapper.find('.van-loading').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-loading"]').exists()).toBe(true)
+    expect(wrapper.find('.van-loading').exists()).toBe(false)
     expectComposerPinned(wrapper)
   })
 
@@ -790,629 +723,46 @@ describe('assistant 气泡防塌缩（ui 评审修复 2）', () => {
     expect(streamingBubble.classes()).toContain('session-chat__bubble--assistant')
   })
 
-  it('样式契约：assistant 气泡 min-width 地板 + 软底色块与输入框可辨（票 34）；markdown 块级元素全宽', () => {
-    // 样式抽到同名 SCSS（组件文件超 800 行的拆分），契约照旧只挪了读源位置。
-    const panelSrc = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'components', 'SessionChatPanel.scss'),
+  it('样式契约（票 55）：助手回复无底色块（页面底色上的普通文本）、用户浅色气泡配深色字且状态在气泡外；markdown 块级元素全宽', () => {
+    // 票 55（spec 决策 65）：行/气泡版式迁到 ChatTimelineRow，契约跟着挪
+    // 读源位置；MarkdownBody 的块级全宽规则不变。
+    const rowSrc = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'components', 'ChatTimelineRow.vue'),
       'utf8',
     )
-    // 地板取“面板宽 30% 与 220px 的较小者”（评审建议），挂在 assistant
-    // 修饰类上；user 气泡保持 min-width: 0。
-    const assistantBlock = panelSrc.match(/&__bubble--assistant\s*\{([^}]*)\}/)?.[1] ?? ''
-    expect(assistantBlock).toContain('min-width: min(220px, 30%)')
-    // 票 34：助手侧是软底色块（accent-tint），与全高形态的输入区白卡
-    // （--surface + 描边）visibly 不同款——不再像另一个输入框。
-    expect(assistantBlock).toContain('background: var(--accent-tint)')
-    expect(assistantBlock).not.toContain('border:')
+    // 助手回复：不加底色块（transparent）、放宽行高。
+    const assistantBlock = rowSrc.match(/\.session-chat__bubble--assistant\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(assistantBlock).toContain('background: transparent')
+    expect(assistantBlock).toContain('line-height: 1.75')
+    // 用户消息：浅色气泡（--bubble-user-bg）配深色字（--ink-1）。
+    expect(rowSrc).toContain('background: var(--bubble-user-bg)')
+    expect(rowSrc).toContain('color: var(--ink-1)')
+    // 送达状态在气泡外：echo 的状态小字不是气泡子元素（模板层级断言在
+    // 上面的行为用例，这里钉样式来源）。
+    expect(rowSrc).toMatch(/bubble--echo[\s\S]*?__echo-text/)
 
     const markdownSrc = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'components', 'MarkdownBody.vue'),
       'utf8',
     )
-    // ol/ul/pre/blockquote/table 全宽渲染：列表不再把气泡收成窄列。
+    // ol/ul/pre/blockquote/table 全宽渲染：列表不再把正文收成窄列。
     expect(markdownSrc).toMatch(/:deep\(ol\),\s*:deep\(ul\),\s*:deep\(pre\),\s*:deep\(blockquote\),\s*:deep\(table\)\s*\{\s*width: 100%;/)
   })
-})
 
-// —— remote-agent 票 10：发送回显、对账、失败重发与“正在生成”指示 ——
-//
-// 红灯记录（BDD）：实现前本节用例全部红灯——
-//   * chat-echo / chat-echo-status / chat-echo-resend / chat-generating
-//     的 data-testid 节点不存在（找不到元素）；
-//   * 旧“发送后消息流仍为空（不插值）”用例按票 10 契约改写为“发送即
-//     回显”（行为变更，见上方改写用例的注释）。
-
-// requestEvent 造一条请求事件（票 09 契约：载荷是请求摘要视图，带
-// session 块——与 GET /requests 的列表条目同形）。
-function requestEvent(
-  type: (typeof StreamEventType)[keyof typeof StreamEventType],
-  seq: number,
-  overrides: {
-    requestID?: string
-    sessionID?: string
-    status?: string
-    toolName?: string
-    summary?: string
-    secondsLeft?: number
-    kind?: string
-  } = {},
-): StreamEvent {
-  const sessionID = overrides.sessionID ?? 'sess-1'
-  return {
-    seq,
-    type,
-    ref_id: overrides.requestID ?? 'req-1',
-    payload: {
-      id: overrides.requestID ?? 'req-1',
-      kind: overrides.kind ?? 'permission',
-      status: overrides.status ?? 'pending',
-      tool_name: overrides.toolName ?? 'Bash',
-      summary: overrides.summary ?? 'command=npm test',
-      created_at: '2026-01-02T00:10:00Z',
-      session: { id: sessionID, project_name: 'hermes', cwd: '/w', state: 'running', title: '', short_key: 'c3d4', sub_agent: false },
-      token: { id: 'tok-1', name: 'proxy' },
-      wait_until: '2026-01-02T00:12:00Z',
-      seconds_left: overrides.secondsLeft ?? 120,
-    },
-    created_at: '2026-01-02T00:10:00Z',
-  }
-}
-
-// summaryRow 造一条请求摘要（listRequestsHistory 的列表条目）。
-function summaryRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    id: 'req-1',
-    kind: 'permission',
-    status: 'pending',
-    tool_name: 'Bash',
-    summary: 'command=npm test',
-    created_at: '2026-01-02T00:10:00Z',
-    session: { id: 'sess-1', project_name: 'hermes', cwd: '/w', state: 'running', title: '', short_key: 'c3d4', sub_agent: false },
-    token: { id: 'tok-1', name: 'proxy' },
-    wait_until: '2026-01-02T00:12:00Z',
-    seconds_left: 120,
-    ...overrides,
-  }
-}
-
-describe('发送回显对账（票 10）', () => {
-  it('服务端回放到达：副本转“已送达”，持久化行被顶替，消息流不重复', async () => {
+  // 票 55（spec 决策 65）：送达状态移到气泡外下方。
+  it('回显的送达状态在气泡外：状态小字不是气泡的子元素', async () => {
     listSessionMessages.mockResolvedValue(pageOf([]))
     const wrapper = mountPanel()
     await flush()
-    await wrapper.find('[data-testid="chat-input"] textarea').setValue('帮我把测试跑一遍')
-    await wrapper.find('[data-testid="chat-send"]').trigger('click')
-    await flush()
-    expect(wrapper.findAll('[data-testid="chat-echo"]')).toHaveLength(1)
-
-    // 回放：user 行 seq=1、文本相同——agent.message 触发增量拉取。
-    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(1, { text: '帮我把测试跑一遍' })]))
-    dispatchEvent(agentMessageEvent('sess-1', 1, 1))
-    await flush()
-
-    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(0) // 持久化行被副本顶替
-    const echo = wrapper.find('[data-testid="chat-echo"]')
-    expect(echo.attributes('data-status')).toBe('sent')
-    expect(echo.find('[data-testid="chat-echo-status"]').text()).toBe('已送达')
-    // 只有一行用户消息（副本），没有重复。
-    expect(wrapper.findAll('[data-testid="chat-echo"]')).toHaveLength(1)
-  })
-
-  it('回放后的助手回复排在回显行之后（顶替不改变消息顺序）', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountPanel()
-    await flush()
-    await wrapper.find('[data-testid="chat-input"] textarea').setValue('问题')
-    await wrapper.find('[data-testid="chat-send"]').trigger('click')
-    await flush()
-
-    listSessionMessages.mockResolvedValueOnce(
-      pageOf([messageRow(1, { text: '问题' }), messageRow(2, { role: 'assistant', text: '答案' })]),
-    )
-    dispatchEvent(agentMessageEvent('sess-1', 2, 1))
-    await flush()
-
-    const echo = wrapper.find('[data-testid="chat-echo"]')
-    expect(echo.attributes('data-status')).toBe('sent')
-    // 时间线顺序：回显行（顶替 seq1）在前，助手回复在后。
-    const stream = wrapper.find('[data-testid="chat-stream"]')
-    const children = stream.findAll('[data-testid="chat-echo"], [data-testid="chat-message"]')
-    expect(children).toHaveLength(2)
-    expect(children[0]!.attributes('data-testid')).toBe('chat-echo')
-    expect(children[1]!.attributes('data-role')).toBe('assistant')
-  })
-
-  it('翻页与事件交叠：同一 seq 只消费一次，重复拉取不产生第二条', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountPanel()
-    await flush()
-    await wrapper.find('[data-testid="chat-input"] textarea').setValue('交叠')
-    await wrapper.find('[data-testid="chat-send"]').trigger('click')
-    await flush()
-
-    listSessionMessages.mockResolvedValue(pageOf([messageRow(1, { text: '交叠' })]))
-    dispatchEvent(agentMessageEvent('sess-1', 1, 1))
-    await flush()
-    // 再来一条 agent.message（seq 水位推进但无新消息）与一次翻页拉取。
-    dispatchEvent(agentMessageEvent('sess-1', 2, 2))
-    await flush()
-
-    expect(wrapper.findAll('[data-testid="chat-echo"]')).toHaveLength(1)
-    expect(wrapper.find('[data-testid="chat-echo"]').attributes('data-status')).toBe('sent')
-    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(0)
-  })
-
-  it('历史同文本旧消息不误伤：seq 不大于发送时刻水位的行不对账', async () => {
-    // 挂载时已有历史行 seq=1（同文本）。
-    listSessionMessages.mockResolvedValue(pageOf([messageRow(1, { text: '重试一次' })]))
-    const wrapper = mountPanel()
-    await flush()
-    await wrapper.find('[data-testid="chat-input"] textarea').setValue('重试一次')
-    await wrapper.find('[data-testid="chat-send"]').trigger('click')
-    await flush()
-
-    // 回放行 seq=2（> 水位 1）到达：对账的是新行，不是历史行。
-    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(2, { text: '重试一次' })]))
-    dispatchEvent(agentMessageEvent('sess-1', 2, 1))
-    await flush()
-
-    expect(wrapper.find('[data-testid="chat-echo"]').attributes('data-status')).toBe('sent')
-    // 历史行 seq=1 仍然渲染（没有被顶替）。
-    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(1)
-    expect(wrapper.find('[data-testid="chat-message"]').attributes('data-seq')).toBe('1')
-  })
-
-  it('发送失败：副本标“发送失败”，就地重发重新走 POST，再失败仍可重试', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    sendSessionMessage.mockRejectedValueOnce(new Error('network down'))
-    const wrapper = mountPanel()
-    await flush()
-    await wrapper.find('[data-testid="chat-input"] textarea').setValue('会失败的消息')
+    await wrapper.find('[data-testid="chat-input"] textarea').setValue('状态在气泡外')
     await wrapper.find('[data-testid="chat-send"]').trigger('click')
     await flush()
 
     const echo = wrapper.find('[data-testid="chat-echo"]')
-    expect(echo.attributes('data-status')).toBe('failed')
-    expect(echo.find('[data-testid="chat-echo-status"]').text()).toBe('发送失败')
-    expect(echo.find('[data-testid="chat-echo-resend"]').exists()).toBe(true)
-
-    // 第一次重发仍失败：副本回到 failed，重发按钮仍在（可继续重试）。
-    sendSessionMessage.mockRejectedValueOnce(new Error('still down'))
-    await echo.find('[data-testid="chat-echo-resend"]').trigger('click')
-    await flush()
-    expect(sendSessionMessage).toHaveBeenCalledTimes(2)
-    expect(sendSessionMessage).toHaveBeenLastCalledWith('sess-1', '会失败的消息')
-    expect(wrapper.find('[data-testid="chat-echo"]').attributes('data-status')).toBe('failed')
-
-    // 重发成功：副本回到 sending，等服务端回放对账（重发按钮随之消失）。
-    sendSessionMessage.mockResolvedValueOnce(undefined)
-    await wrapper.find('[data-testid="chat-echo-resend"]').trigger('click')
-    await flush()
-    expect(wrapper.find('[data-testid="chat-echo"]').attributes('data-status')).toBe('sending')
-    expect(wrapper.find('[data-testid="chat-echo-resend"]').exists()).toBe(false)
-  })
-
-  it('失败副本可撤下；撤下后不再渲染', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    sendSessionMessage.mockRejectedValueOnce(new Error('network down'))
-    const wrapper = mountPanel()
-    await flush()
-    await wrapper.find('[data-testid="chat-input"] textarea').setValue('撤下我')
-    await wrapper.find('[data-testid="chat-send"]').trigger('click')
-    await flush()
-    expect(wrapper.findAll('[data-testid="chat-echo"]')).toHaveLength(1)
-
-    await wrapper.find('[data-testid="chat-echo-dismiss"]').trigger('click')
-    await flush()
-    expect(wrapper.findAll('[data-testid="chat-echo"]')).toHaveLength(0)
-  })
-
-  it('远程助手拒绝 message.send：等待回执的回显转“未送达：<原因>”，可撤下（票 27）', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountPanel()
-    await flush()
-    await wrapper.find('[data-testid="chat-input"] textarea').setValue('发不出去的消息')
-    await wrapper.find('[data-testid="chat-send"]').trigger('click')
-    await flush()
-    expect(wrapper.find('[data-testid="chat-echo"]').attributes('data-status')).toBe('sending')
-
-    dispatchEvent({
-      seq: 1,
-      type: StreamEventType.AgentMessageRejected,
-      ref_id: 'sess-1',
-      payload: { claude_session_id: 'sess-1', code: 'agent_paused' },
-      created_at: '2026-01-02T00:00:00Z',
-    })
-    await flush()
-
-    const echo = wrapper.find('[data-testid="chat-echo"]')
-    expect(echo.attributes('data-status')).toBe('failed')
-    expect(echo.find('[data-testid="chat-echo-status"]').text()).toBe('未送达：远程助手已在电脑上暂停')
-    expect(echo.find('[data-testid="chat-echo-dismiss"]').exists()).toBe(true)
-
-    await echo.find('[data-testid="chat-echo-dismiss"]').trigger('click')
-    await flush()
-    expect(wrapper.findAll('[data-testid="chat-echo"]')).toHaveLength(0)
-  })
-
-  it('其他会话的拒绝事件不影响本会话回显（票 27）', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountPanel()
-    await flush()
-    await wrapper.find('[data-testid="chat-input"] textarea').setValue('等回执')
-    await wrapper.find('[data-testid="chat-send"]').trigger('click')
-    await flush()
-
-    dispatchEvent({
-      seq: 1,
-      type: StreamEventType.AgentMessageRejected,
-      ref_id: 'other-sess',
-      payload: { claude_session_id: 'other-sess', code: 'agent_paused' },
-      created_at: '2026-01-02T00:00:00Z',
-    })
-    await flush()
-    expect(wrapper.find('[data-testid="chat-echo"]').attributes('data-status')).toBe('sending')
-  })
-
-  it('所在远程助手暂停：提示条 + 输入禁用，运行态仍可停止（票 27）', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountWithApp(SessionChatPanel, {
-      props: { sessionID: 'sess-1', running: true, paused: true },
-    }) as VueWrapper
-    await flush()
-
-    expect(wrapper.find('[data-testid="chat-paused"]').text()).toContain('远程助手已在电脑上暂停')
-    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeDefined()
-    // 停止不受限：运行态仍是停止键。
-    expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(true)
-  })
-
-  it('暂停且非运行态：发送键禁用（票 27）', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountWithApp(SessionChatPanel, {
-      props: { sessionID: 'sess-1', running: false, paused: true },
-    }) as VueWrapper
-    await flush()
-    expect(wrapper.find('[data-testid="chat-send"]').attributes('disabled')).toBeDefined()
-  })
-
-  it('发送到已结束会话：面板禁用发送（自动续开由 Go 侧用例与实测覆盖）', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountPanel(false, true) // ended
-    await flush()
-    // 已结束的会话输入被禁用：自动续开路径从工作台的“ended 快照刷新”
-    // 走，面板层面钉住“ended 不经面板发送”的边界。
-    expect(wrapper.find('[data-testid="chat-send"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[data-testid="chat-echo"]').exists()).toBe(false)
-  })
-
-  it('运行中：输入区上方出现“正在生成…”指示；空闲时不出现', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const running = mountPanel(true)
-    await flush()
-    expect(running.find('[data-testid="chat-generating"]').exists()).toBe(true)
-    expect(running.find('[data-testid="chat-generating"]').text()).toContain('正在生成')
-
-    const idle = mountPanel(false)
-    await flush()
-    expect(idle.find('[data-testid="chat-generating"]').exists()).toBe(false)
-  })
-
-  it('运行中“正在生成…”不依赖第一个 delta（不等流式片段就出现）', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountPanel(true)
-    await flush()
-    // 未派发任何 delta：指示已在。
-    expect(wrapper.findAll('[data-testid="chat-streaming"]')).toHaveLength(0)
-    expect(wrapper.find('[data-testid="chat-generating"]').exists()).toBe(true)
-  })
-
-  // 票 48 A：hook 来源的对话在网页里只读——消息区照常，输入、发送、停止
-  // 不出现。
-  it('只读模式：不渲染输入/发送/停止，历史照常渲染', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([messageRow(1, { role: 'assistant', text: '历史正文' })]))
-    const wrapper = mountWithApp(SessionChatPanel, {
-      props: { sessionID: 'sess-1', running: true, readOnly: true },
-    }) as VueWrapper
-    await flush()
-
-    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-message"]').text()).toContain('历史正文')
-  })
-
-  // 票 51：只读只去掉“输入/发送/停止”这类远程操控；审批必须保留——
-  // hook 路径的 Claude Code 阻塞在 PreToolUse 等 Hermes 的答复。
-  it('只读模式仍可审批：pending 卡渲染，允许按无签名提交', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
-    submitDecision.mockResolvedValue({ status: 'approved', response_status: 'sent' })
-    const wrapper = mountWithApp(SessionChatPanel, {
-      props: { sessionID: 'sess-1', running: true, readOnly: true },
-    }) as VueWrapper
-    await flush()
-
-    const card = wrapper.find('[data-testid="chat-permission-card"]')
-    expect(card.exists(), 'hook 的 PreToolUse 在等网页的答复，卡必须渲染').toBe(true)
-    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(false)
-
-    await wrapper.find('[data-testid="chat-perm-allow"]').trigger('click')
-    await flush()
-
-    // 票 51 ④：本机记录的请求没有代理挑战——决策体不带 approval（无签名）。
-    const body = submitDecision.mock.calls[0]![1]
-    expect(body).toEqual({ type: 'allow' })
-    expect(body).not.toHaveProperty('approval')
-    expect(wrapper.find('[data-testid="chat-permission-card"]').attributes('data-status')).toBe('approved')
-  })
-
-  // 票 51 ③：远程会话的审批与输入不受影响（回归：只读闸门不能扩大）。
-  it('非只读（远程会话）：审批卡与输入都在', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
-    const wrapper = mountWithApp(SessionChatPanel, {
-      props: { sessionID: 'sess-1', running: true, remote: true },
-    }) as VueWrapper
-    await flush()
-
-    expect(wrapper.find('[data-testid="chat-permission-card"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(true)
-  })
-})
-
-// —— remote-agent 票 09：对话内权限审批卡与决策痕迹 ——
-
-describe('对话内权限审批卡（票 09）', () => {
-  it('挂载拉本会话 pending 权限：卡片出现，带工具名与摘要', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
-    const wrapper = mountPanel()
-    await flush()
-
-    expect(listRequestsHistory).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending', session_id: 'sess-1', kind: 'permission' }))
-    const card = wrapper.find('[data-testid="chat-permission-card"]')
-    expect(card.exists()).toBe(true)
-    expect(card.attributes('data-status')).toBe('pending')
-    expect(card.find('[data-testid="chat-perm-tool"]').text()).toBe('Bash')
-    expect(card.text()).toContain('command=npm test')
-  })
-
-  it('request.created 事件（本会话）到达：卡片一个事件拍内出现，并拉详情取工具输入', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountPanel()
-    await flush()
-    expect(wrapper.find('[data-testid="chat-permission-card"]').exists()).toBe(false)
-
-    getRequestDetail.mockResolvedValueOnce({
-      id: 'req-1',
-      kind: 'permission',
-      status: 'pending',
-      tool_name: 'Bash',
-      summary: 'command=npm test',
-      created_at: '2026-01-02T00:10:00Z',
-      risk_flags: [],
-      content: { command: 'npm test', description: '跑测试' },
-      session: { id: 'sess-1', project_name: 'hermes', cwd: '/w', state: 'running', title: '', short_key: 'c3d4', sub_agent: false },
-      token: { id: 'tok-1', name: 'proxy' },
-      wait_until: null,
-      seconds_left: 0,
-      decision: null,
-    } as never)
-    dispatchEvent(requestEvent(StreamEventType.RequestCreated, 1))
-    await flush()
-
-    const card = wrapper.find('[data-testid="chat-permission-card"]')
-    expect(card.exists()).toBe(true)
-    expect(getRequestDetail).toHaveBeenCalledWith('req-1')
-    // 工具输入是代码块（Bash 的 command 单独成块）。
-    expect(card.find('[data-testid="chat-perm-content"]').text()).toContain('npm test')
-  })
-
-  it('非本会话的 request 事件被忽略：卡片不出现', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountPanel()
-    await flush()
-
-    dispatchEvent(requestEvent(StreamEventType.RequestCreated, 1, { sessionID: 'other-sess' }))
-    dispatchEvent(requestEvent(StreamEventType.RequestUpdated, 2, { sessionID: 'other-sess' }))
-    await flush()
-
-    expect(wrapper.find('[data-testid="chat-permission-card"]').exists()).toBe(false)
-    expect(getRequestDetail).not.toHaveBeenCalled()
-  })
-
-  it('就地批准：调决策 REST（allow），卡片转已批准态', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
-    submitDecision.mockResolvedValue({ status: 'approved', response_status: 'sent' })
-    const wrapper = mountPanel()
-    await flush()
-
-    await wrapper.find('[data-testid="chat-perm-allow"]').trigger('click')
-    await flush()
-
-    expect(submitDecision).toHaveBeenCalledWith('req-1', { type: 'allow' })
-    const card = wrapper.find('[data-testid="chat-permission-card"]')
-    expect(card.attributes('data-status')).toBe('approved')
-    expect(card.find('[data-testid="chat-perm-decided"]').text()).toBe('已批准')
-    // 已决策态不再有操作按钮。
-    expect(card.find('[data-testid="chat-perm-allow"]').exists()).toBe(false)
-  })
-
-  it('附言拒绝 + 打断：决策体带 message 与 interrupt', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
-    submitDecision.mockResolvedValue({ status: 'denied', response_status: 'sent' })
-    const wrapper = mountPanel()
-    await flush()
-
-    await wrapper.find('[data-testid="chat-perm-deny-with-message"]').trigger('click')
-    await wrapper.find('[data-testid="chat-perm-message"] textarea').setValue('这个命令不要跑')
-    await wrapper.find('[data-testid="chat-perm-interrupt"]').setValue(true)
-    await wrapper.find('[data-testid="chat-perm-deny-submit"]').trigger('click')
-    await flush()
-
-    expect(submitDecision).toHaveBeenCalledWith('req-1', { type: 'deny', interrupt: true, message: '这个命令不要跑' })
-    expect(wrapper.find('[data-testid="chat-permission-card"]').attributes('data-status')).toBe('denied')
-    expect(wrapper.find('[data-testid="chat-perm-decided"]').text()).toBe('已拒绝')
-  })
-
-  it('request.updated 对账：离开 pending 时卡转对应已决策态（超时→已自动拒绝）', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
-    const wrapper = mountPanel()
-    await flush()
-    expect(wrapper.find('[data-testid="chat-permission-card"]').attributes('data-status')).toBe('pending')
-
-    dispatchEvent(requestEvent(StreamEventType.RequestUpdated, 1, { status: 'denied_timeout' }))
-    await flush()
-
-    const card = wrapper.find('[data-testid="chat-permission-card"]')
-    expect(card.attributes('data-status')).toBe('timeout')
-    expect(card.find('[data-testid="chat-perm-decided"]').text()).toBe('已自动拒绝（超时）')
-  })
-
-  it('request.updated 还在 pending：刷新剩余窗口，卡片不转态', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    listRequestsHistory.mockResolvedValue({ items: [summaryRow({ seconds_left: 120 })] as never, total: 1 })
-    const wrapper = mountPanel()
-    await flush()
-
-    dispatchEvent(requestEvent(StreamEventType.RequestUpdated, 1, { secondsLeft: 60 }))
-    await flush()
-
-    expect(wrapper.find('[data-testid="chat-permission-card"]').attributes('data-status')).toBe('pending')
-    expect(submitDecision).not.toHaveBeenCalled()
-  })
-
-  it('deny_on_timeout 开启时给“约 N 秒后自动拒绝”提示；关闭时不给', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    listRequestsHistory.mockResolvedValue({ items: [summaryRow({ wait_until: '2999-01-02T00:12:00Z', seconds_left: 120 })] as never, total: 1 })
-    const wrapper = mountPanel()
-    await flush()
-    expect(wrapper.find('[data-testid="chat-perm-hint"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-perm-hint"]').text()).toContain('自动拒绝')
-
-    getSettings.mockResolvedValue({ instruction_templates: [], deny_on_timeout: false } as never)
-    const off = mountPanel()
-    await flush()
-    expect(off.find('[data-testid="chat-perm-hint"]').exists()).toBe(false)
-  })
-
-  it('已决策痕迹（场景 A）：挂载拉近期终态权限，以 system 行插回消息流（上限 5）', async () => {
-    const traces = [1, 2, 3, 4, 5, 6].map((n) =>
-      summaryRow({
-        id: `req-old-${n}`,
-        status: n % 2 === 0 ? 'denied_timeout' : 'approved',
-        tool_name: `Tool${n}`,
-        created_at: `2026-01-02T00:0${n}:00Z`,
-      }),
-    )
-    listSessionMessages.mockResolvedValue(pageOf([messageRow(1, { role: 'user', text: '第一条', created_at: '2026-01-02T00:00:30Z' })]))
-    listRequestsHistory.mockImplementation(async (query) => {
-      if (query.status === 'done') return { items: traces as never, total: traces.length }
-      return { items: [], total: 0 }
-    })
-    const wrapper = mountPanel()
-    await flush()
-
-    expect(listRequestsHistory).toHaveBeenCalledWith(expect.objectContaining({ status: 'done', session_id: 'sess-1', kind: 'permission', limit: 5 }))
-    const rows = wrapper.findAll('[data-testid="chat-request-trace"]')
-    // 上限 5：第 6 条不渲染。
-    expect(rows).toHaveLength(5)
-    // 超时的痕迹用超时词。
-    expect(rows[1]!.text()).toContain('已自动拒绝（超时）')
-    expect(rows[1]!.text()).toContain('Tool2')
-    // 痕迹按 created_at 插在消息流里（消息 seq1 在 00:00:30，第一条痕迹
-    // 00:01:00 在其后）。
-    const stream = wrapper.find('[data-testid="chat-stream"]')
-    const items = stream.findAll('[data-testid="chat-message"], [data-testid="chat-request-trace"]')
-    expect(items[0]!.attributes('data-testid')).toBe('chat-message')
-    expect(items[1]!.attributes('data-testid')).toBe('chat-request-trace')
-  })
-
-  it('痕迹拉取失败：静默留空，不影响消息流', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([messageRow(1)]))
-    listRequestsHistory.mockRejectedValue(new Error('boom'))
-    const wrapper = mountPanel()
-    await flush()
-
-    expect(wrapper.findAll('[data-testid="chat-request-trace"]')).toHaveLength(0)
-    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(1)
-    expect(wrapper.find('[data-testid="chat-load-error"]').exists()).toBe(false)
-  })
-
-  it('决策后卡片随流上滚：转入时间线按请求时刻排列，后续消息排在其后', async () => {
-    // 挂载即有 pending 卡（请求发生在历史消息之后）。
-    listSessionMessages.mockResolvedValue(pageOf([messageRow(1, { role: 'user', text: '第一条', created_at: '2026-01-02T00:00:30Z' })]))
-    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
-    submitDecision.mockResolvedValue({ status: 'approved', response_status: 'sent' })
-    const wrapper = mountPanel()
-    await flush()
-
-    // 决策前：卡在底部卡区（时间线之外）。
-    expect(wrapper.find('[data-testid="chat-permission-card"]').exists()).toBe(true)
-    expect(wrapper.findAll('[data-testid="chat-permission-card"]')).toHaveLength(1)
-
-    await wrapper.find('[data-testid="chat-perm-allow"]').trigger('click')
-    await flush()
-
-    // 决策后：卡转已决策态，仍在渲染（时间线内），且位于其请求时刻的
-    // 位置——后续没有新消息时它在末尾，但新终稿到达后会排到它之后。
-    const card = wrapper.find('[data-testid="chat-permission-card"]')
-    expect(card.attributes('data-status')).toBe('approved')
-    expect(card.find('[data-testid="chat-perm-decided"]').text()).toBe('已批准')
-
-    // 新终稿（消息 seq2，时间在请求之后）到达：排在已决策卡之后。
-    listSessionMessages.mockResolvedValueOnce(
-      pageOf([
-        messageRow(1, { role: 'user', text: '第一条', created_at: '2026-01-02T00:00:30Z' }),
-        messageRow(2, { role: 'assistant', text: '写完了', created_at: '2026-01-02T00:10:05Z' }),
-      ]),
-    )
-    dispatchEvent(agentMessageEvent('sess-1', 2, 5))
-    await flush()
-
-    const items = wrapper.findAll('[data-testid="chat-permission-card"], [data-testid="chat-message"]')
-    expect(items).toHaveLength(3)
-    expect(items[1]!.attributes('data-testid')).toBe('chat-permission-card')
-    expect(items[2]!.attributes('data-role')).toBe('assistant')
-  })
-
-  it('痕迹与已决策卡按 id 去重：同一请求只渲染一份', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    listRequestsHistory.mockImplementation(async (query) => {
-      if (query.status === 'done') {
-        return { items: [summaryRow({ id: 'req-1', status: 'approved', created_at: '2026-01-02T00:09:00Z' })] as never, total: 1 }
-      }
-      return { items: [], total: 0 }
-    })
-    const wrapper = mountPanel()
-    await flush()
-
-    // 会话内又收到同 id 的决策事件（updated）——不新增第二份。
-    dispatchEvent(requestEvent(StreamEventType.RequestUpdated, 9, { status: 'approved' }))
-    await flush()
-
-    expect(wrapper.findAll('[data-testid="chat-request-trace"]')).toHaveLength(1)
-    expect(wrapper.findAll('[data-testid="chat-permission-card"]')).toHaveLength(0)
-  })
-
-  it('pending 数量经 pendingChange 上报父层（等待审批徽标的数据源）', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    listRequestsHistory.mockResolvedValue({ items: [summaryRow()] as never, total: 1 })
-    const wrapper = mountWithApp(SessionChatPanel, {
-      props: { sessionID: 'sess-1', running: true, 'onPendingChange': (n: number) => { lastPendingReport = n } },
-    }) as VueWrapper
-    await flush()
-    expect(lastPendingReport).toBe(1)
-
-    dispatchEvent(requestEvent(StreamEventType.RequestUpdated, 1, { status: 'approved' }))
-    await flush()
-    expect(lastPendingReport).toBe(0)
+    expect(echo.exists()).toBe(true)
+    const status = echo.find('[data-testid="chat-echo-status"]')
+    expect(status.exists()).toBe(true)
+    expect(echo.find('.session-chat__bubble').find('[data-testid="chat-echo-status"]').exists()).toBe(false)
+    expect(echo.find('.session-chat__bubble').text()).not.toContain('发送中')
   })
 })

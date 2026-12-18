@@ -26,7 +26,8 @@ export default {
   nav: {
     inbox: 'Inbox',
     history: 'History',
-    sessions: 'Sessions',
+    // Ticket 55: the interface says "conversations" everywhere (see GLOSSARY).
+    sessions: 'Chats',
     tokens: 'Access codes',
     settings: 'Settings',
   },
@@ -371,6 +372,9 @@ export default {
     // Tool step rows (remote-agent ticket 11, spec decision 16): results are collapsed by default; toggle expands/collapses (button title and hint share the wording).
     chatStepExpand: 'Expand',
     chatStepCollapse: 'Collapse',
+    // Collapsed tool-step bar (ticket 55, spec decision 65): adjacent tool steps fold into one compact bar summarising the count and the tools; expand to see each step.
+    chatStepsSummary: 'Ran {n} steps · {tools}',
+    chatStepsSeparator: ', ',
     // Local-window badge (remote-agent ticket 33): source label next to messages written by the old local window after a takeover and back-filled by the agent; the fork warning is carried by the system-line copy, not the badge.
     chatLocalWindow: 'Local window',
     // In-chat permission card (remote-agent ticket 09, spec decision 13). Status vocabulary is add-only: pending never renders a decided label; see chatPermissions.ts permDecidedStatusOf.
@@ -479,9 +483,17 @@ export default {
   chatSidebar: {
     title: 'Chats',
     newConversation: 'New chat',
-    tabChat: 'Chats',
+    // Ticket 55: the tabs read "Remote conversations | On this computer"; the first level is "assistants".
+    tabChat: 'Remote conversations',
     tabLocal: 'On this computer',
     fullscreen: 'Fullscreen',
+    // The "⋯" menu in the level-2 header (ticket 55): "stop all" lives here instead of a permanent button.
+    more: 'More actions',
+    // Assistant row second line (ticket 55): "{n} conversations · {m} running"; offline reads "Offline".
+    agentMeta: '{n} conversations · {m} running',
+    agentOffline: 'Offline',
+    // No conversations on this computer yet (ticket 55 empty state): icon + one line + a "New chat" button.
+    emptyComputer: 'No conversations on this computer yet',
     // The list button on the narrow conversation header (ticket 53): opens the sidebar as a drawer.
     openList: 'Conversations',
     refresh: 'Refresh',
@@ -540,7 +552,6 @@ export default {
     offline: 'Offline',
     // Ticket 27: the remote assistant is paused on the computer.
     paused: 'Paused',
-    runningSessions: '{n} working',
     noOnlineAgent: 'No assistant online yet. New conversations wait until one is.',
     // L1 assistant cards (ticket 17, spec decision 26): allowed folder count;
     // the L2 empty state; the fallback title for rows whose summary is
@@ -548,12 +559,11 @@ export default {
     // Empty states guide first (ticket 18, spec decision 28): no assistant ->
     // start it on the computer (+ entry to the access codes page); assistants
     // all offline -> a hint line; assistant without folders -> add them there.
-    folderCount: '{n} allowed folders',
     noFolders: 'This assistant has no allowed folders yet. Add your project folders to it on the computer, then come back and refresh.',
     noAgentGuide: 'No remote assistant yet. Start it on your computer; it will show up here once connected.',
     goAccess: 'Create one on the Access codes page',
     offlineHint: 'No assistant is online right now. Start one on the computer, then refresh above.',
-    untitledSession: 'Unnamed conversation · {key}',
+    untitledSession: 'Unnamed conversation',
     resumable: 'Continue a conversation',
     resume: 'Continue this conversation',
     resumableEmpty: 'Nothing to continue here',

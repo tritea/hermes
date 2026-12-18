@@ -63,7 +63,7 @@ function proxyRow(overrides: Partial<AgentProxy> = {}): AgentProxy {
 }
 
 function sessionRow(overrides: Partial<SessionSummary> = {}): SessionSummary {
-  return {
+  const base: SessionSummary = {
     id: 'sess-a',
     state: 'idle',
     project_name: 'hermes',
@@ -81,6 +81,9 @@ function sessionRow(overrides: Partial<SessionSummary> = {}): SessionSummary {
     token_name: '工作机',
     ...overrides,
   }
+  // 票 55：侧栏行标题 = 标题 → 首句话 → 未命名对话。fixture 的标题从
+  // display_name 取（服务器上 display_name 本就是标题优先的展示名）。
+  return { ...base, title: base.title ?? (overrides.display_name ?? 'hermes') }
 }
 
 function resumableRow(overrides: Partial<ResumableSession> = {}): ResumableSession {
@@ -101,8 +104,9 @@ function pageOf(items: ResumableSession[], total = items.length, offset = 0): Re
 
 // mountSidebar 缺省落在第二层（agentID=ag-1）：树/动作的用例都钉在
 // “进入某个助手之后”；第一层用例显式传 agentID=''（票 52 修订）。
-function mountSidebar(currentId = '', agentID = 'ag-1'): VueWrapper {
-  return mountWithApp(ChatSidebar, { props: { currentId, agentID } }) as VueWrapper
+// desktop=true 挂桌面三栏形态（票 55）。
+function mountSidebar(currentId = '', agentID = 'ag-1', desktop = false): VueWrapper {
+  return mountWithApp(ChatSidebar, { props: { currentId, agentID, desktop } }) as VueWrapper
 }
 
 function folderOf(wrapper: VueWrapper, path: string): ReturnType<VueWrapper['find']> {
@@ -451,6 +455,10 @@ describe('行级停止（票 45 ⑥）', () => {
     await flush()
     expect(interruptSession).toHaveBeenCalledWith('sess-a')
     expect(showToastMock, '成功不提示').not.toHaveBeenCalled()
+    // 票 55 审查 ⑫：成功落定后行保持 busy（状态尚未回流，按钮不可再点）。
+    const stopButton = rowOf(wrapper, 'hermes').find('[data-testid="chat-row-stop"]')
+    expect(stopButton.attributes('data-busy')).toBe('true')
+    expect(stopButton.attributes('disabled')).toBeDefined()
 
     // 评审：行还显示“正在工作”（状态尚未回流），再点不能发第二次中断。
     await stop()
@@ -494,12 +502,18 @@ describe('全屏与两层助手列表（票 45 ⑧；票 52 修订）', () => {
     expect(request).toHaveBeenCalledTimes(1)
   })
 
-  // 票 52 修订 ①：第一层列出全部助手（含离线）——名称、在线点、允许
-  // 文件夹数、运行中数；点进去才进树（这里只验证节点与上抛）。
+  // 票 52 修订 ① + 票 55：第一层列出全部助手（含离线）——名称、在线点、
+  // 第二行“N 个对话 · M 个进行中”（离线写“离线”）；点进去才进树。
   it('第一层：助手列表含离线助手，行内要素齐全，点行进第二层', async () => {
     listAgentProxies.mockResolvedValue([
       proxyRow({ agent_id: 'ag-1', name: '工作机', folders: ['/x/hermes', '/y/blog'], running_sessions: 2 }),
       proxyRow({ agent_id: 'ag-2', name: '备用机', online: false, folders: ['/q/one'], running_sessions: 0 }),
+    ])
+    // “N 个对话”：按 token_name 对照助手名，来自已加载的列表首页。
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 's1', token_name: '工作机' }),
+      sessionRow({ id: 's2', token_name: '工作机' }),
+      sessionRow({ id: 's3', token_name: '备用机', display_name: 'B' }),
     ])
     const wrapper = mountSidebar('', '')
     await flush()
@@ -509,15 +523,32 @@ describe('全屏与两层助手列表（票 45 ⑧；票 52 修订）', () => {
     const first = rows[0]!
     expect(first.find('[data-testid="chat-agent-name"]').text()).toBe('工作机')
     expect(first.find('[data-testid="chat-agent-dot"]').attributes('data-online')).toBe('true')
-    expect(first.find('[data-testid="chat-agent-folders"]').text()).toContain('2')
-    expect(first.find('[data-testid="chat-agent-running"]').text()).toContain('2')
+    expect(first.find('[data-testid="chat-agent-count"]').text()).toContain('2 个对话')
+    expect(first.find('[data-testid="chat-agent-count"]').text()).toContain('2 个进行中')
+    // 离线助手第二行写“离线”，不摆计数。
     expect(rows[1]!.find('[data-testid="chat-agent-dot"]').attributes('data-online'), '离线也列出').toBe('false')
+    expect(rows[1]!.find('[data-testid="chat-agent-offline-row"]').text()).toBe('离线')
+    expect(rows[1]!.find('[data-testid="chat-agent-count"]').exists()).toBe(false)
     // 第一层没有会话树，也不取文件夹索引。
     expect(wrapper.find('[data-testid="chat-tree"]').exists()).toBe(false)
     expect(listAgentFolders).not.toHaveBeenCalled()
 
     await first.trigger('click')
     expect(wrapper.emitted('selectAgent')?.[0]).toEqual(['ag-1'])
+  })
+
+  // 票 55：选中助手浅色底（平面行，不再是描边卡片）。桌面三栏形态下助手
+  // 列表常驻，选中态直接可见。
+  it('选中的助手行带浅色底（平面行解剖）', async () => {
+    listAgentProxies.mockResolvedValue([
+      proxyRow({ agent_id: 'ag-1', name: '工作机' }),
+      proxyRow({ agent_id: 'ag-2', name: '备用机' }),
+    ])
+    const wrapper = mountSidebar('', 'ag-2', true)
+    await flush()
+    const selected = wrapper.find('[data-testid="chat-agent-row"][data-agent-id="ag-2"]')
+    expect(selected.classes()).toContain('chat-agent-list__row--selected')
+    expect(wrapper.find('[data-testid="chat-agent-row"][data-agent-id="ag-1"]').classes()).not.toContain('chat-agent-list__row--selected')
   })
 
   // 票 52 修订 ⑧：单助手时第一层照常显示（不自动跳过）。
@@ -539,6 +570,36 @@ describe('全屏与两层助手列表（票 45 ⑧；票 52 修订）', () => {
 
     await wrapper.find('[data-testid="chat-agent-back"]').trigger('click')
     expect(wrapper.emitted('backAgents')).toHaveLength(1)
+  })
+
+  // 票 55：桌面 ≥1280px 三栏——助手列表常驻成独立一列，旁边是树列；此时
+  // 不再有返回行（切助手就在左列里点）；未选助手时自动选记住的助手
+  // （默认第一个），上抛 autoAgent 由工作台 replace 路由。
+  it('桌面三栏：助手列与树列并存；未选助手时自动上抛 autoAgent', async () => {
+    listAgentProxies.mockResolvedValue([
+      proxyRow({ agent_id: 'ag-1', name: '工作机' }),
+      proxyRow({ agent_id: 'ag-2', name: '备用机' }),
+    ])
+    window.localStorage.setItem('hermes.chat.agent', 'ag-2')
+    const wrapper = mountSidebar('', '', true)
+    await flush()
+
+    // 记住的助手被自动选中（autoAgent 由工作台 replace 进路由）。
+    expect(wrapper.emitted('autoAgent')?.[0]).toEqual(['ag-2'])
+    window.localStorage.removeItem('hermes.chat.agent')
+
+    // 工作台把选中写进路由（这里用 setProps 模拟）：助手列与树列并存；
+    // 树列头部没有返回行（切助手在左列点）。
+    await wrapper.setProps({ agentID: 'ag-2' })
+    await flush()
+    expect(wrapper.find('[data-testid="chat-agent-list"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-tree"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-agent-back"]').exists()).toBe(false)
+
+    // 没有记住的助手：默认第一个。
+    const second = mountSidebar('', '', true)
+    await flush()
+    expect(second.emitted('autoAgent')?.[0]).toEqual(['ag-1'])
   })
 
   // 票 52 修订 ③：两个助手各有同名文件夹——分别进入后行集合与节点数
@@ -622,13 +683,6 @@ describe('全屏与两层助手列表（票 45 ⑧；票 52 修订）', () => {
     expect(pushMock).toHaveBeenCalledWith('/tokens')
   })
 
-  it('助手离线：第二层给提示行，不提供停止全部', async () => {
-    listAgentProxies.mockResolvedValue([proxyRow({ online: false })])
-    const wrapper = mountSidebar('', 'ag-1')
-    await flush()
-    expect(wrapper.find('[data-testid="chat-agent-offline"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-stop-all"]').exists(), '离线不提供停止全部').toBe(false)
-  })
 })
 
 describe('加载失败与重试（能力保留）', () => {
@@ -666,14 +720,19 @@ describe('新对话与停止全部（票 45 能力保留）', () => {
     expect(wrapper.emitted('open')?.[0]).toEqual(['cs-new'])
   })
 
-  it('停止全部：确认后调用并按条数提示', async () => {
+  it('停止全部：收进“⋯”菜单（票 55），确认后调用并按条数提示', async () => {
     const wrapper = mountSidebar()
     await flush()
+    // 菜单收起时停止全部不在场（不再常驻占位）。
+    expect(wrapper.find('[data-testid="chat-stop-all"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="chat-agent-menu"]').trigger('click')
     await wrapper.find('[data-testid="chat-stop-all"]').trigger('click')
     await flush(8)
     expect(showConfirmDialogMock).toHaveBeenCalledTimes(1)
     expect(stopAllAgentSessions).toHaveBeenCalledTimes(1)
     expect(showToastMock.mock.calls.some((call) => String(call[0]).includes('已停止 1 个远程对话'))).toBe(true)
+    // 动作完成后菜单收起。
+    expect(wrapper.find('[data-testid="chat-stop-all"]').exists()).toBe(false)
   })
 })
 

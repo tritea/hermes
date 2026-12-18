@@ -163,9 +163,10 @@ const showTakeover = computed(() => props.row !== null && props.row.onlyComputer
   }
 
   &__hint {
-    font-size: var(--fs-11);
+    // 可读性下限（审查⑬）：辅助文字不小于 12px。
+    font-size: var(--fs-12);
     font-weight: 400;
-    color: var(--ink-4);
+    color: var(--ink-3);
   }
 }
 </style>

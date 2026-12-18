@@ -79,15 +79,16 @@ export function isReadableText(text: string): boolean {
 }
 
 // resumableTitle 可续开行的标题（票 16，spec 决策 24；兜底票 17，spec 决
-// 策 26）：首条消息摘要（summary）是人话，上标题；summary 缺省或不可读
-// （乱码）回退 display_name（claude 索引里的摘要，同样是人话，同样过可读
-// 性判定）；都拿不出人话时给“未命名会话 · 短标识”——缺失与乱码一视同仁，
-// 整段 UUID 与乱码字节都不再作为标题出现。t 由调用方传入（双语由 i18n 层
+// 策 26；票 55 起兜底不带短标识）：首条消息摘要（summary）是人话，上标题；
+// summary 缺省或不可读（乱码）回退 display_name（claude 索引里的摘要，同
+// 样是人话，同样过可读性判定）；都拿不出人话时给“未命名对话”——缺失与
+// 乱码一视同仁，整段 UUID 与乱码字节都不再作为标题出现；短标识只在同名
+// 会话旁显示（票 55），不再拼进兜底标题。t 由调用方传入（双语由 i18n 层
 // 负责，与 chatWorkspaceModel.relativeLabel 同一分工）。
 export function resumableTitle(item: ResumableSession, t: Translate): string {
   if (item.summary !== undefined && item.summary !== '' && isReadableText(item.summary)) return item.summary
   if (item.display_name !== undefined && item.display_name !== '' && isReadableText(item.display_name)) {
     return item.display_name
   }
-  return t('agentPanel.untitledSession', { key: resumableShortKey(item.session_id) })
+  return t('agentPanel.untitledSession')
 }

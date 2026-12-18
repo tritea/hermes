@@ -25,7 +25,7 @@ export default {
   nav: {
     inbox: '收件箱',
     history: '历史',
-    sessions: '会话',
+    sessions: '对话', // 票 55：界面统一说“对话”
     tokens: '接入码',
     settings: '设置',
   },
@@ -374,10 +374,13 @@ export default {
     chatStopFailed: '停止失败',
     // 列表行级停止（票 32）：活动远程会话行的止损小按钮。
     rowStop: '停止',
-    // 工具步骤行（remote-agent 票 11，spec 决策 16）：结果行默认折叠，
-    // 点击展开/收起（按钮 title 与提示小字共用）。
+    // 工具步骤行（票 11，spec 决策 16）：结果行默认折叠，点击展开/收起；
+    // 折叠条（票 55，spec 决策 65）把相邻步骤收成一条，摘要写步数与工具名。
     chatStepExpand: '展开',
     chatStepCollapse: '收起',
+    chatStepsSummary: '已执行 {n} 步 · {tools}',
+    // 步骤摘要条里工具名的连接符（审查⑭）：中文顿号、英文逗号。
+    chatStepsSeparator: '、',
     // 本机窗口徽标（remote-agent 票 33）：接管后旧窗口写入、由代理补传的
     // 消息旁的来源标注；分叉警示以系统行文案承载，不走徽标。
     chatLocalWindow: '本机窗口',
@@ -496,12 +499,19 @@ export default {
   chatSidebar: {
     title: '对话',
     newConversation: '新对话',
-    tabChat: '聊天',
+    // 票 55：页签改“远程对话 | 本机对话”，第一层称“助手”；停止全部收进
+    // “⋯”菜单；助手行第二行“N 个对话 · M 个进行中”（离线写“离线”）。
+    tabChat: '远程对话',
     tabLocal: '本机对话',
     fullscreen: '全屏',
-    // 窄屏对话页左侧的“列表”按钮（票 53）：把侧栏作为抽屉拉出来。
     openList: '对话列表',
     refresh: '刷新',
+    more: '更多操作',
+    agentMeta: '{n} 个对话 · {m} 个进行中',
+    agentOffline: '离线',
+    emptyComputer: '这台电脑还没有对话',
+    emptyLocal: '这台电脑还没有本机对话',
+    loadMore: '加载更多',
     // 只在电脑上有记录、还没被网页接手的对话。
     onlyComputer: '仅电脑',
     folderEmpty: '这个文件夹暂时没有对话',
@@ -555,18 +565,16 @@ export default {
     offline: '离线',
     // 票 27：远程助手在本机急停。
     paused: '已暂停',
-    runningSessions: '{n} 个工作中',
     noOnlineAgent: '远程助手不在线，等它上线后再新建',
     // L1 助手卡片（票 17，spec 决策 26）：允许的文件夹数；L2 的空态；行
     // 摘要缺失/乱码时的兜底标题（不拿编号/乱码当标题）。票 18（spec 决策
     // 28）空态即引导：没有助手 → 引导去电脑上启动（+接入码页入口）；助手
     // 都不在线 → 提示行；有助手没文件夹 → 引导去电脑上添加。
-    folderCount: '{n} 个允许的文件夹',
     noFolders: '这个助手还没有允许的文件夹。在电脑上把项目文件夹加进它的允许清单，回这里点刷新就能看到。',
     noAgentGuide: '还没有远程助手。先在电脑上启动远程助手，它连上后就会出现在这里。',
     goAccess: '去“接入码”页创建',
     offlineHint: '远程助手都不在线。在电脑上重新启动它，再点上面的刷新。',
-    untitledSession: '未命名对话 · {key}',
+    untitledSession: '未命名对话',
     resumable: '接着聊',
     resume: '继续这个对话',
     resumableEmpty: '没有可以接着聊的对话',

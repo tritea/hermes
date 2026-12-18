@@ -320,8 +320,9 @@ async function create(): Promise<void> {
 
   &__root-use {
     flex-shrink: 0;
-    font-size: var(--fs-11);
-    color: var(--ink-4);
+    // 可读性下限（审查⑬）：辅助文字不小于 12px。
+    font-size: var(--fs-12);
+    color: var(--ink-3);
   }
 
   &__dirs {
@@ -356,7 +357,7 @@ async function create(): Promise<void> {
 
   &__hint {
     font-size: var(--fs-12);
-    color: var(--ink-4);
+    color: var(--ink-3);
     margin: var(--sp-1) 0;
   }
 

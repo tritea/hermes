@@ -20,9 +20,9 @@ import type { Translate } from '@/components/chatWorkspaceModel'
 import type { AgentProxy, ResumableSession } from '@/api/schema'
 
 // 纯函数层的 t 用桩实现：模型只负责把文案键与参数拼对，真实文案（中英
-// 双语）由挂真实 i18n 的组件用例钉住（SessionsAgentPanel.spec.ts）。
-const t: Translate = (key, params) =>
-  key === 'agentPanel.untitledSession' ? `未命名对话 · ${params?.key ?? ''}` : key
+// 双语）由挂真实 i18n 的组件用例钉住（SessionsAgentPanel.spec.ts）。票 55
+// 起兜底标题不带短标识（短标识只出现在同名会话旁）。
+const t: Translate = (key) => (key === 'agentPanel.untitledSession' ? '未命名对话' : key)
 
 function proxyRow(overrides: Partial<AgentProxy> = {}): AgentProxy {
   return {
@@ -146,9 +146,9 @@ describe('resumableTitle（可续开行标题，票 16；兜底票 17）', () =>
     expect(resumableTitle(resumableRow({ summary: undefined }), t)).toBe('修复登录页')
   })
 
-  it('两个来源都空回退“未命名对话 · 短标识”，整段 UUID 不再作为标题出现', () => {
+  it('两个来源都空回退“未命名对话”（票 55：兜底不带短标识），整段 UUID 不再作为标题出现', () => {
     const bare = resumableRow({ session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d', summary: '', display_name: '' })
-    expect(resumableTitle(bare, t)).toBe('未命名对话 · a1b2c3d4')
+    expect(resumableTitle(bare, t)).toBe('未命名对话')
   })
 
   // 票 17（spec 决策 26）：早期测试写过乱码摘要（编码损坏，字符里大量
@@ -159,13 +159,13 @@ describe('resumableTitle（可续开行标题，票 16；兜底票 17）', () =>
     expect(resumableTitle(mojibake, t)).toBe('修复登录页')
   })
 
-  it('乱码摘要与不可读 display_name 同时存在：兜底“未命名对话 · 短标识”', () => {
+  it('乱码摘要与不可读 display_name 同时存在：兜底“未命名对话”（票 55：不带短标识）', () => {
     const bad = resumableRow({
       session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d',
       summary: '�������ȴ�����',
       display_name: '���',
     })
-    expect(resumableTitle(bad, t)).toBe('未命名对话 · a1b2c3d4')
+    expect(resumableTitle(bad, t)).toBe('未命名对话')
   })
 
   it('偶发替换符不误伤长摘要（占比低于阈值仍算可读）', () => {

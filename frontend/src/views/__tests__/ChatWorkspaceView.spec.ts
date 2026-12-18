@@ -12,12 +12,21 @@ import { ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import ChatWorkspaceView from '@/views/ChatWorkspaceView.vue'
 import { resetChatSidebarCache } from '@/components/chatSidebarCache'
-import { mountWithApp } from '@/test-utils/mount'
 import { dispatchEvent } from '@/realtime/wiring'
 import { ApiError } from '@/api/client'
 import { StreamEventType } from '@/api/schema'
-import type { AgentProxy, SessionDetail, SessionSummary, StreamEvent } from '@/api/schema'
+import type { StreamEvent } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
+import {
+  agentMessageEvent,
+  deltaEvent,
+  detailRow,
+  flush,
+  mountWorkspace,
+  proxyRow,
+  sessionRow,
+  stubWide,
+} from '@/test-utils/chatWorkspaceHarness'
 
 vi.mock('@/api/endpoints', () => ({
   // 侧栏（票 45）的端点在视图级用例里也要 mock：分页页大小常量随模块一起给。
@@ -90,110 +99,6 @@ vi.mock('vue-router', () => ({
   }),
   useRouter: () => ({ push: pushMock, replace: replaceMock }),
 }))
-
-async function flush(times = 4): Promise<void> {
-  for (let i = 0; i < times; i++) {
-    await vi.dynamicImportSettled?.()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  }
-}
-
-// stubWide 装 matchMedia 替身：jsdom 对媒体查询没有布局实现，宽窄由用例
-// 决定（true=桌面双栏，false=窄屏单栏）。
-function stubWide(matches: boolean): void {
-  vi.stubGlobal(
-    'matchMedia',
-    vi.fn().mockImplementation(() => ({
-      matches,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-    })),
-  )
-}
-
-function sessionRow(overrides: Partial<SessionSummary> = {}): SessionSummary {
-  return {
-    id: 'sess-a',
-    state: 'running',
-    project_name: 'hermes',
-    display_name: 'hermes',
-    short_key: 'c3d4',
-    sub_agent: false,
-    pending_requests: 0,
-    source: 'agent',
-    // 票 52：侧栏聊天页签按助手归属过滤；缺省对齐 proxyRow 的名字。
-    token_name: '工作机',
-    last_event_at: new Date(Date.now() - 3 * 60_000).toISOString(),
-    created_at: '2026-01-01T00:00:00Z',
-    ...overrides,
-  }
-}
-
-function detailRow(overrides: Partial<SessionDetail> = {}): SessionDetail {
-  return {
-    id: 'sess-a',
-    state: 'running',
-    display_name: 'hermes',
-    short_key: 'c3d4',
-    sub_agent: false,
-    // 缺省远程会话：对话面板按会话详情渲染，来源只影响 composer 形态
-    // （票 15 起 hook 会话同布局，composer 换分叉卡）。
-    source: 'agent',
-    session_key: 'claude-key-a',
-    queued_instructions: 0,
-    created_at: '2026-01-01T00:00:00Z',
-    ...overrides,
-  }
-}
-
-// proxyRow 造一行代理面板数据（票 15 的分叉目标候选，与 agentPanelModel
-// 的 fixture 同形）。
-function proxyRow(overrides: Partial<AgentProxy> = {}): AgentProxy {
-  return { agent_id: 'agent-1', name: '工作机', online: true, folders: ['C:/work'], running_sessions: 0, ...overrides }
-}
-
-// deltaEvent 造一条 agent.delta 流式片段（票 08 契约：载荷只有会话 ID、
-// 流 ID、块序号与增量文本，不落库）。
-function deltaEvent(claudeSessionID: string, seq: number): StreamEvent {
-  return {
-    seq,
-    type: StreamEventType.AgentDelta,
-    ref_id: claudeSessionID,
-    payload: { claude_session_id: claudeSessionID, stream_id: 's1', block_index: 0, text: '流式片段' },
-    created_at: '2026-01-02T00:10:00Z',
-  }
-}
-
-// agentMessageEvent 造一条 agent.message 轻量信号（载荷只有会话 ID 与
-// max_seq，正文按 seq 回拉）：轮次进展的服务端信号，工作台据此刷新详情。
-function agentMessageEvent(claudeSessionID: string, seq: number): StreamEvent {
-  return {
-    seq,
-    type: StreamEventType.AgentMessage,
-    ref_id: claudeSessionID,
-    payload: { claude_session_id: claudeSessionID, max_seq: 1 },
-    created_at: '2026-01-02T00:10:00Z',
-  }
-}
-
-// agentSessionEndedEvent 造一条 agent.session_ended（票 35）：代理断线时
-// 服务端把该接入码名下未结束的行标 ended 后逐行发布，载荷只有行 ID（与
-// session_rejected 同形、无 code——不是拒绝语义，不 toast）。
-function agentSessionEndedEvent(rowID: string, seq: number): StreamEvent {
-  return {
-    seq,
-    type: StreamEventType.AgentSessionEnded,
-    ref_id: rowID,
-    payload: { claude_session_id: rowID },
-    created_at: '2026-01-02T00:15:00Z',
-  }
-}
-
-function mountWorkspace(): VueWrapper {
-  return mountWithApp(ChatWorkspaceView) as VueWrapper
-}
 
 // 每个用例结束卸载所有挂载：视图在 computed 里读共享的路由 ref，上一个
 // 用例的实例不卸载的话会响应下个用例的 beforeEach，串出消息拉取。
@@ -284,6 +189,43 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(replaceMock).toHaveBeenCalledWith({ query: {} })
   })
 
+  // 票 55：桌面 ≥1280px 三栏——助手列表常驻成第三栏（助手列 | 树列），
+  // 未选助手时自动选记住的助手（默认第一个），replace 进路由不叠历史；
+  // 900–1279px 维持两层钻取（其余用例的 stubWide(true) 即该档）。
+  it('桌面三栏：助手列与树列并存，未选助手时自动 replace 记住的助手', async () => {
+    stubWide(true, true)
+    listAgentProxies.mockResolvedValue([
+      proxyRow({ agent_id: 'agent-1', name: '工作机' }),
+      proxyRow({ agent_id: 'agent-2', name: '备用机' }),
+    ])
+    window.localStorage.setItem('hermes.chat.agent', 'agent-2')
+    routeQuery.value = {}
+    const wrapper = mountWorkspace()
+    await flush()
+
+    // 记住的助手被自动选中：replace（不是 push，不叠历史）。
+    expect(replaceMock).toHaveBeenCalledWith({ query: { agent: 'agent-2' } })
+    expect(pushMock).not.toHaveBeenCalled()
+    window.localStorage.removeItem('hermes.chat.agent')
+
+    // 工作台把选中写进路由（这里换 query 模拟导航完成）：助手列与树列
+    // 并存；树列头部没有返回行（切助手在左列点）。
+    routeQuery.value = { agent: 'agent-2' }
+    await flush()
+    expect(wrapper.find('[data-testid="chat-agent-list"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-tree"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-agent-back"]').exists()).toBe(false)
+  })
+
+  it('桌面三栏：没有记住的助手时默认第一个', async () => {
+    stubWide(true, true)
+    routeQuery.value = {}
+    window.localStorage.clear()
+    mountWorkspace()
+    await flush()
+    expect(replaceMock).toHaveBeenCalledWith({ query: { agent: 'agent-1' } })
+  })
+
   it('桌面双栏：聊天侧栏（标题、页签、树）与对话并排，当前会话高亮', async () => {
     stubWide(true)
     listClaudeSessions.mockResolvedValue([sessionRow({ id: 'sess-a' }), sessionRow({ id: 'sess-b', display_name: 'blog' })])
@@ -305,7 +247,9 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(current.exists()).toBe(true)
     expect(current.attributes('data-active')).toBe('true')
     expect(wrapper.find('[data-testid="chat-row"][data-session-id="sess-b"]').attributes('data-active')).toBe('false')
-    expect(current.find('[data-testid="chat-row-state"]').text()).toBe('正在工作')
+    // 票 55：行内不再有状态词——运行中用跳动圆点表达。
+    expect(current.attributes('data-running')).toBe('true')
+    expect(current.find('[data-testid="chat-row-dot"]').exists()).toBe(true)
   })
 
   it('桌面点侧栏已知行：直接进入 /chat/{id}（评审：已知行不再多一次面板），面板按新会话重挂', async () => {
@@ -716,345 +660,5 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-session-error"]').exists()).toBe(false)
     expect(showToastMock).toHaveBeenCalledWith('boom')
-  })
-})
-
-// —— 服务端主动结束的事件收敛（票 35）：代理断线把行标 ended 后服务端逐
-// 行发布 agent.session_ended，工作台据此静默重拉详情与列表——离线结束后
-// 不再有任何轮次信号，这是打开中页面收敛“已结束”的唯一途径。 ---
-
-describe('服务端主动结束的事件收敛（票 35）', () => {
-  it('本会话 agent.session_ended 到达：详情与列表静默重拉，徽标收敛“已结束”，不 toast', async () => {
-    stubWide(true)
-    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'running' }))
-    const wrapper = mountWorkspace()
-    await flush()
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
-
-    // 代理断线：服务端标 ended 并发布事件，此刻详情已是 ended。
-    getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'ended' }))
-    dispatchEvent(agentSessionEndedEvent('sess-a', 6))
-    await flush()
-
-    expect(getClaudeSession).toHaveBeenLastCalledWith('sess-a')
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('已结束')
-    expect(listClaudeSessions).toHaveBeenCalledTimes(2)
-    // 不是拒绝语义：只走静默重拉，不弹提示。
-    expect(showToastMock).not.toHaveBeenCalled()
-  })
-
-  it('其它会话的 agent.session_ended 不触发本工作台刷新', async () => {
-    stubWide(true)
-    mountWorkspace()
-    await flush()
-    const detailCalls = getClaudeSession.mock.calls.length
-    const listCalls = listClaudeSessions.mock.calls.length
-
-    dispatchEvent(agentSessionEndedEvent('other-sess', 7))
-    await flush()
-
-    expect(getClaudeSession.mock.calls.length).toBe(detailCalls)
-    expect(listClaudeSessions.mock.calls.length).toBe(listCalls)
-    expect(showToastMock).not.toHaveBeenCalled()
-  })
-})
-
-// —— remote-agent 票 09 / spec 决策 15：等待审批徽标与 request 事件收敛 ——
-//
-// 红灯记录（BDD）：实现前 request.created/updated 不在工作台的刷新触发
-// 清单里、徽标也只看会话状态——本节用例全部红灯（徽标仍是“进行中”、
-// 详情快照不刷新）。
-
-// permEvent 造一条 request.created/request.updated 事件（载荷是请求摘要
-// 视图，session 块指向会话行 ID，与 GET /requests 列表条目同形）。
-function permEvent(type: (typeof StreamEventType)[keyof typeof StreamEventType], seq: number, sessionID = 'sess-a', status = 'pending'): StreamEvent {
-  return {
-    seq,
-    type,
-    ref_id: 'req-9',
-    payload: {
-      id: 'req-9',
-      kind: 'permission',
-      status,
-      tool_name: 'Bash',
-      summary: 'command=npm test',
-      created_at: '2026-01-02T00:10:00Z',
-      session: { id: sessionID, project_name: 'hermes', cwd: '/w', state: 'running', title: '', short_key: 'c3d4', sub_agent: false },
-      token: { id: 'tok-1', name: 'proxy' },
-      wait_until: '2026-01-02T00:12:00Z',
-      seconds_left: 120,
-    },
-    created_at: '2026-01-02T00:10:00Z',
-  }
-}
-
-describe('等待审批徽标与 request 事件收敛（票 09）', () => {
-  it('本会话 request.created 到达：头部徽标变“等待审批”（优先于 running），详情与列表静默刷新', async () => {
-    stubWide(true)
-    const wrapper = mountWorkspace()
-    await flush()
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
-
-    dispatchEvent(permEvent(StreamEventType.RequestCreated, 10))
-    await flush()
-
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('等待审批')
-    // request 事件也触发详情+列表刷新（决策 15：快照随事件收敛）。
-    expect(getClaudeSession).toHaveBeenLastCalledWith('sess-a')
-    expect(listClaudeSessions).toHaveBeenCalledTimes(2)
-    // 面板不重挂（静默刷新）。
-    expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
-  })
-
-  it('决策落库（request.updated 非 pending）：徽标回落到会话状态', async () => {
-    stubWide(true)
-    const wrapper = mountWorkspace()
-    await flush()
-    dispatchEvent(permEvent(StreamEventType.RequestCreated, 10))
-    await flush()
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('等待审批')
-
-    dispatchEvent(permEvent(StreamEventType.RequestUpdated, 11, 'sess-a', 'approved'))
-    await flush()
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
-  })
-
-  it('其它会话的 request 事件不触发徽标与刷新', async () => {
-    stubWide(true)
-    const wrapper = mountWorkspace()
-    await flush()
-    const detailCalls = getClaudeSession.mock.calls.length
-    const listCalls = listClaudeSessions.mock.calls.length
-
-    dispatchEvent(permEvent(StreamEventType.RequestCreated, 10, 'other-sess'))
-    dispatchEvent(permEvent(StreamEventType.RequestUpdated, 11, 'other-sess'))
-    await flush()
-
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
-    expect(getClaudeSession.mock.calls.length).toBe(detailCalls)
-    expect(listClaudeSessions.mock.calls.length).toBe(listCalls)
-  })
-
-  it('载荷不合规的 request 事件被忽略（不让坏载荷触发刷新）', async () => {
-    stubWide(true)
-    const wrapper = mountWorkspace()
-    await flush()
-    const detailCalls = getClaudeSession.mock.calls.length
-
-    dispatchEvent({ seq: 12, type: StreamEventType.RequestCreated, ref_id: 'req-x', payload: { broken: true }, created_at: '2026-01-02T00:10:00Z' })
-    await flush()
-
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
-    expect(getClaudeSession.mock.calls.length).toBe(detailCalls)
-  })
-})
-
-// —— remote-agent 票 15 / spec 决策 21；票 48 A 起 hook 会话只读 ——
-//
-// hook 来源的对话是“本机记录”：网页只查看（历史、工具步骤行、轮次结束行
-// 照常渲染），输入区换成一句说明 + 一个“在电脑上继续”的动作——走接管
-// （确认 → 签名/配对检查 → 原地续开）；没有输入框、发送键、停止键与审批
-// 动作。远程会话不受影响。
-
-// hookDetail 造一个 hook 来源的会话详情：session_key 是接管的源会话键
-// （服务端按它反查源行），cwd 用于选接管目标助手。
-function hookDetail(overrides: Partial<SessionDetail> = {}): SessionDetail {
-  return detailRow({ source: 'hook', session_key: 'hook-claude-key', cwd: 'C:/work', state: 'idle', ...overrides })
-}
-
-describe('hook 会话只读（票 48 A）', () => {
-  it('hook 会话：没有输入/发送/停止与分叉卡，给说明与“在电脑上继续”', async () => {
-    stubWide(true)
-    getClaudeSession.mockResolvedValue(hookDetail({ state: 'running' }))
-    const wrapper = mountWorkspace()
-    await flush()
-
-    const panel = wrapper.find('[data-testid="session-chat-tab"]')
-    expect(panel.exists(), '消息区照常渲染').toBe(true)
-    expect(panel.classes()).toContain('session-chat--full')
-    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(false)
-
-    const readonly = wrapper.find('[data-testid="hook-readonly"]')
-    expect(readonly.exists()).toBe(true)
-    expect(readonly.text()).toContain('本机记录')
-    expect(readonly.text()).not.toContain('hook')
-    // 票 51：说明里要告诉用户这里能审批（hook 的 PreToolUse 在等答复）。
-    expect(readonly.text()).toContain('批准')
-    expect(wrapper.find('[data-testid="hook-continue"]').text()).toBe('在电脑上继续')
-    // 历史照常拉取。
-    expect(listSessionMessages).toHaveBeenCalledWith('sess-a', 0, 100)
-  })
-
-  it('代理会话不受影响：输入与发送照常，没有只读块', async () => {
-    stubWide(true)
-    const wrapper = mountWorkspace()
-    await flush()
-
-    expect(wrapper.find('[data-testid="hook-readonly"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(true)
-    await wrapper.find('[data-testid="chat-input"] textarea').setValue('继续干活')
-    await wrapper.find('[data-testid="chat-send"]').trigger('click')
-    await flush()
-    expect(sendSessionMessage).toHaveBeenCalledWith('sess-a', '继续干活')
-  })
-
-  it('hook 会话挂载即拉过程痕迹（GET /requests?status=done&kind=permission，上限同票 09）', async () => {
-    stubWide(true)
-    getClaudeSession.mockResolvedValue(hookDetail())
-    listRequestsHistory.mockResolvedValue({
-      items: [
-        {
-          id: 'req-done-1',
-          kind: 'permission',
-          status: 'approved',
-          tool_name: 'Bash',
-          summary: 'command=npm test',
-          created_at: '2026-01-02T00:10:00Z',
-          session: { id: 'sess-a', project_name: 'hermes', cwd: 'C:/work', state: 'idle', title: '', short_key: 'c3d4', sub_agent: false },
-          token: { id: 'tok-1', name: 'hooks' },
-          wait_until: null,
-          seconds_left: 0,
-        },
-      ],
-      total: 1,
-    })
-    const wrapper = mountWorkspace()
-    await flush()
-
-    expect(listRequestsHistory).toHaveBeenCalledWith({ status: 'done', session_id: 'sess-a', kind: 'permission', limit: 5, page: 1 })
-    // 痕迹以 system 行插回消息流。
-    expect(wrapper.find('[data-testid="chat-request-trace"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-request-trace"]').text()).toContain('Bash')
-  })
-
-  it('“在电脑上继续”：确认后按 mode=takeover 调续开（带签名载荷），取消不发请求', async () => {
-    stubWide(true)
-    getClaudeSession.mockResolvedValue(hookDetail())
-    const wrapper = mountWorkspace()
-    await flush()
-
-    // 用户取消：弹窗 reject，不发请求、不跳转。
-    showConfirmDialogMock.mockRejectedValueOnce(new Error('cancel'))
-    await wrapper.find('[data-testid="hook-continue"]').trigger('click')
-    await flush()
-    expect(showConfirmDialogMock).toHaveBeenCalledTimes(1)
-    // 弹窗文案醒目写明并发写风险（票 19 方案 C 验收），并含票 22 的两条
-    // 补强：①确认电脑上的 Claude（含交互窗口）已完全停止；②本机聊过的
-    // 内容会进入远程对话上下文。
-    const takeoverMessage = showConfirmDialogMock.mock.calls[0]![0].message as string
-    expect(takeoverMessage).toContain('同时')
-    expect(takeoverMessage).toContain('完全停止')
-    expect(takeoverMessage).toContain('聊过的内容')
-    expect(resumeAgentSession).not.toHaveBeenCalled()
-
-    // 用户确认：以 mode=takeover 调用（原地 --resume，单线），成功 replace。
-    showConfirmDialogMock.mockResolvedValueOnce('confirm')
-    await wrapper.find('[data-testid="hook-continue"]').trigger('click')
-    await flush()
-    expect(resumeAgentSession).toHaveBeenLastCalledWith({
-      agent_id: 'agent-1',
-      session_id: 'hook-claude-key',
-      folder: 'C:/work',
-      mode: 'takeover',
-      auth: undefined,
-    })
-    expect(replaceMock).toHaveBeenLastCalledWith('/chat/sess-forked')
-    expect(pushMock).not.toHaveBeenCalled()
-  })
-
-  it('接管失败：toast 服务端消息，停在原会话且按钮可重试', async () => {
-    stubWide(true)
-    getClaudeSession.mockResolvedValue(hookDetail())
-    resumeAgentSession.mockRejectedValue(new ApiError(409, 'agent_offline', '助手离线'))
-    const wrapper = mountWorkspace()
-    await flush()
-
-    await wrapper.find('[data-testid="hook-continue"]').trigger('click')
-    await flush()
-
-    expect(showToastMock).toHaveBeenCalledWith('助手离线')
-    expect(replaceMock).not.toHaveBeenCalled()
-    // 在途结束：按钮恢复可点。
-    expect(wrapper.find('[data-testid="hook-continue"]').attributes('disabled')).toBeUndefined()
-  })
-
-  it('无在线助手：动作禁用并给“不在线”提示，不调用续开', async () => {
-    stubWide(true)
-    getClaudeSession.mockResolvedValue(hookDetail())
-    listAgentProxies.mockResolvedValue([proxyRow({ online: false })])
-    const wrapper = mountWorkspace()
-    await flush()
-
-    const button = wrapper.find('[data-testid="hook-continue"]')
-    expect(button.attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[data-testid="hook-continue-hint"]').text()).toContain('不在线')
-
-    await button.trigger('click')
-    await flush()
-    expect(resumeAgentSession).not.toHaveBeenCalled()
-  })
-
-  // 票 50：唯一在线助手但会话目录不在它的允许范围——点击前就说清楚，
-  // 不再点下去才收 409。
-  it('目录不在在线助手的允许范围：动作禁用并说明（票 50）', async () => {
-    stubWide(true)
-    getClaudeSession.mockResolvedValue(hookDetail()) // cwd = C:/work
-    listAgentProxies.mockResolvedValue([proxyRow({ folders: ['D:/other'] })])
-    const wrapper = mountWorkspace()
-    await flush()
-
-    const button = wrapper.find('[data-testid="hook-continue"]')
-    expect(button.attributes('disabled')).toBeDefined()
-    const hint = wrapper.find('[data-testid="hook-continue-hint"]')
-    expect(hint.text()).toContain('允许的文件夹')
-    expect(hint.text()).not.toContain('白名单')
-
-    await button.trigger('click')
-    await flush()
-    expect(resumeAgentSession).not.toHaveBeenCalled()
-  })
-
-  it('目录在在线助手的允许范围：动作可用（票 50 ②）', async () => {
-    stubWide(true)
-    getClaudeSession.mockResolvedValue(hookDetail()) // cwd = C:/work
-    const wrapper = mountWorkspace() // 默认在线助手 folders=['C:/work']
-    await flush()
-
-    expect(wrapper.find('[data-testid="hook-continue"]').attributes('disabled')).toBeUndefined()
-  })
-
-  it('多个在线助手：会话目录子树命中者入选；都不命中给目标不明禁用态', async () => {
-    stubWide(true)
-    getClaudeSession.mockResolvedValue(hookDetail())
-    listAgentProxies.mockResolvedValue([proxyRow({ agent_id: 'agent-a', folders: ['C:/work'] }), proxyRow({ agent_id: 'agent-b', folders: ['D:/blog'] })])
-    const wrapper = mountWorkspace()
-    await flush()
-
-    await wrapper.find('[data-testid="hook-continue"]').trigger('click')
-    await flush()
-    expect(resumeAgentSession).toHaveBeenCalledWith(expect.objectContaining({ agent_id: 'agent-a', mode: 'takeover' }))
-
-    // 目录谁的子树都不是：无法确定目标，按钮禁用。
-    getClaudeSession.mockResolvedValue(hookDetail({ id: 'sess-b', cwd: 'E:/misc' }))
-    listAgentProxies.mockResolvedValue([proxyRow({ agent_id: 'agent-a', folders: ['C:/work'] }), proxyRow({ agent_id: 'agent-b', folders: ['D:/blog'] })])
-    routeParams.value = { id: 'sess-b' }
-    listClaudeSessions.mockResolvedValue([sessionRow({ id: 'sess-b' })])
-    await flush()
-
-    expect(wrapper.find('[data-testid="hook-continue"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[data-testid="hook-continue-hint"]').exists()).toBe(true)
-  })
-
-  it('助手面板拉取失败（旧服务端 404）：动作禁用但不打断布局', async () => {
-    stubWide(true)
-    getClaudeSession.mockResolvedValue(hookDetail())
-    listAgentProxies.mockResolvedValue(null)
-    const wrapper = mountWorkspace()
-    await flush()
-
-    expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="hook-continue"]').attributes('disabled')).toBeDefined()
   })
 })

@@ -1,0 +1,318 @@
+// 侧栏行解剖与树观感用例（票 55，spec 决策 65）：从 ChatSidebar.spec 拆出
+// 的观感契约——平面行的行解剖（运行中圆点 + 停止图标、同名才显示短标识、
+// 未命名兜底、结束行不再变淡）、文件夹行的内联图标与旋转箭头、树缩进的
+// 引导线分支、骨架屏与“图标 + 一句话 + 一个按钮”的空态、底部加载更多。
+// 端点在测试里全部 mock（挂载方式与 ChatSidebar.spec 同一套替身）。
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import ChatSidebar from '@/components/ChatSidebar.vue'
+import { resetChatSidebarCache } from '@/components/chatSidebarCache'
+import { mountWithApp } from '@/test-utils/mount'
+import type { AgentFolder, AgentProxy, ResumablePage, ResumableSession, SessionSummary } from '@/api/schema'
+import * as endpoints from '@/api/endpoints'
+
+const showToastMock = vi.hoisted(() => vi.fn())
+
+vi.mock('vant', async () => {
+  const actual = await vi.importActual<typeof import('vant')>('vant')
+  return { ...actual, showToast: showToastMock }
+})
+
+vi.mock('@/api/endpoints', () => ({
+  AGENT_PAGE_LIMIT: 50,
+  listAgentProxies: vi.fn(),
+  listClaudeSessions: vi.fn(),
+  listAgentFolders: vi.fn(),
+  listResumableSessions: vi.fn(),
+  listAgentDirs: vi.fn(),
+  createAgentSession: vi.fn(),
+  resumeAgentSession: vi.fn(),
+  interruptSession: vi.fn(),
+  stopAllAgentSessions: vi.fn(),
+}))
+
+const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: pushMock }) }))
+
+const listAgentProxies = vi.mocked(endpoints.listAgentProxies)
+const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)
+const listAgentFolders = vi.mocked(endpoints.listAgentFolders)
+const listResumableSessions = vi.mocked(endpoints.listResumableSessions)
+const listAgentDirs = vi.mocked(endpoints.listAgentDirs)
+const createAgentSession = vi.mocked(endpoints.createAgentSession)
+const resumeAgentSession = vi.mocked(endpoints.resumeAgentSession)
+const interruptSession = vi.mocked(endpoints.interruptSession)
+const stopAllAgentSessions = vi.mocked(endpoints.stopAllAgentSessions)
+
+async function flush(times = 5): Promise<void> {
+  for (let i = 0; i < times; i++) {
+    await vi.dynamicImportSettled?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+}
+
+function proxyRow(overrides: Partial<AgentProxy> = {}): AgentProxy {
+  return { agent_id: 'ag-1', name: '工作机', online: true, folders: ['/x/hermes', '/y/blog'], running_sessions: 0, ...overrides }
+}
+
+function sessionRow(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  const base: SessionSummary = {
+    id: 'sess-a',
+    state: 'idle',
+    project_name: 'hermes',
+    cwd: '/x/hermes',
+    display_name: 'hermes',
+    short_key: 'c3d4',
+    sub_agent: false,
+    pending_requests: 0,
+    last_event_at: new Date(Date.now() - 3 * 60_000).toISOString(),
+    created_at: '2026-01-01T00:00:00Z',
+    source: 'agent',
+    session_key: 'key-a',
+    // 票 52：聊天页签按助手归属（token_name 对助手名）过滤；缺省对齐
+    // 默认助手“工作机”。
+    token_name: '工作机',
+    ...overrides,
+  }
+  // 票 55：侧栏行标题 = 标题 → 首句话 → 未命名对话；fixture 的标题从
+  // display_name 取（服务器上 display_name 本就是标题优先的展示名）。
+  return { ...base, title: base.title ?? (overrides.display_name ?? 'hermes') }
+}
+
+function resumableRow(overrides: Partial<ResumableSession> = {}): ResumableSession {
+  return {
+    session_id: 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d',
+    display_name: '',
+    summary: '电脑上的旧对话',
+    created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+    interactive: false,
+    folder: '/x/hermes',
+    ...overrides,
+  }
+}
+
+function pageOf(items: ResumableSession[], total = items.length, offset = 0): ResumablePage {
+  return { items, total, offset, limit: 50 }
+}
+
+// mountSidebar 缺省落在第二层（agentID=ag-1）：观感用例都钉在“进入某个
+// 助手之后”。
+function mountSidebar(currentId = '', agentID = 'ag-1', desktop = false): VueWrapper {
+  return mountWithApp(ChatSidebar, { props: { currentId, agentID, desktop } }) as VueWrapper
+}
+
+function folderOf(wrapper: VueWrapper, path: string): ReturnType<VueWrapper['find']> {
+  return wrapper.find(`[data-testid="chat-folder"][data-folder="${path}"]`)
+}
+
+async function expandFolder(wrapper: VueWrapper, path: string): Promise<void> {
+  await folderOf(wrapper, path).find('[data-testid="chat-folder-head"]').trigger('click')
+  await flush()
+}
+
+function rowOf(wrapper: VueWrapper, marker: string): ReturnType<VueWrapper['find']> {
+  const rows = wrapper.findAll('[data-testid="chat-row"]')
+  const row = rows.find((node) => node.text().includes(marker))
+  expect(row, `找不到含 ${marker} 的行（${rows.length} 行）`).toBeDefined()
+  return row!
+}
+
+enableAutoUnmount(afterEach)
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  resetChatSidebarCache()
+  pushMock.mockReset()
+  showToastMock.mockReset()
+  listAgentProxies.mockReset()
+  listClaudeSessions.mockReset()
+  listAgentFolders.mockReset()
+  listResumableSessions.mockReset()
+  listAgentDirs.mockReset()
+  createAgentSession.mockReset()
+  resumeAgentSession.mockReset()
+  interruptSession.mockReset()
+  stopAllAgentSessions.mockReset()
+
+  listAgentProxies.mockResolvedValue([proxyRow()])
+  listClaudeSessions.mockResolvedValue([sessionRow()])
+  listAgentFolders.mockResolvedValue([])
+  listResumableSessions.mockResolvedValue(pageOf([]))
+  listAgentDirs.mockResolvedValue({ items: [], total: 0, offset: 0, limit: 50 })
+  createAgentSession.mockResolvedValue({ claude_session_id: 'cs-new' })
+  resumeAgentSession.mockResolvedValue({ claude_session_id: 'cs-res' })
+  interruptSession.mockResolvedValue(undefined)
+  stopAllAgentSessions.mockResolvedValue({ stopped: 1 })
+})
+
+describe('会话行解剖与树观感（票 55）', () => {
+  // 行解剖：运行中的行带跳动圆点与停止图标按钮；已结束的行不再整体变淡。
+  it('运行中行有圆点与停止图标，结束行不再变淡', async () => {
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'run', state: 'running', display_name: '运行中', short_key: 'aaaa' }),
+      sessionRow({ id: 'done', state: 'ended', display_name: '已结束', short_key: 'bbbb' }),
+    ])
+    const wrapper = mountSidebar()
+    await flush()
+    await expandFolder(wrapper, '/x/hermes')
+
+    const running = rowOf(wrapper, '运行中')
+    expect(running.attributes('data-running')).toBe('true')
+    expect(running.find('[data-testid="chat-row-dot"]').exists(), '跳动小圆点').toBe(true)
+    expect(running.find('[data-testid="chat-row-stop"]').exists(), '停止图标按钮不藏菜单').toBe(true)
+    expect(running.find('[data-testid="chat-row-stop"]').find('svg').exists()).toBe(true)
+
+    const ended = rowOf(wrapper, '已结束')
+    expect(ended.attributes('data-running')).toBe('false')
+    expect(ended.find('[data-testid="chat-row-dot"]').exists()).toBe(false)
+    expect(ended.classes(), '已结束的行不再整体变淡').not.toContain('chat-row--ended')
+  })
+
+  // 票 55 审查 ④：waiting（等你确认）也是活跃——圆点用警示色，不是静默行。
+  it('waiting 行带警示色圆点与停止图标', async () => {
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'w', state: 'waiting', display_name: '等你确认', short_key: 'aaaa' }),
+    ])
+    const wrapper = mountSidebar()
+    await flush()
+    await expandFolder(wrapper, '/x/hermes')
+
+    const row = rowOf(wrapper, '等你确认')
+    expect(row.attributes('data-running'), 'waiting 是活跃行').toBe('true')
+    const dot = row.find('[data-testid="chat-row-dot"]')
+    expect(dot.exists()).toBe(true)
+    expect(dot.classes()).toContain('chat-row__dot--waiting')
+    expect(row.find('[data-testid="chat-row-stop"]').exists(), 'waiting 可停止').toBe(true)
+  })
+
+  // 票 55：行内不再有状态词（chat-row-state 退场），第二行只留时间。
+  it('行内只有标题、短标识（同名时）、时间与停止图标', async () => {
+    listClaudeSessions.mockResolvedValue([sessionRow({ state: 'idle' })])
+    const wrapper = mountSidebar()
+    await flush()
+    await expandFolder(wrapper, '/x/hermes')
+
+    const row = rowOf(wrapper, 'hermes')
+    expect(row.find('[data-testid="chat-row-state"]').exists(), '状态词退场').toBe(false)
+    expect(row.find('[data-testid="chat-row-time"]').exists()).toBe(true)
+    expect(row.find('[data-testid="chat-row-key"]').exists(), '标题唯一时不显示短标识').toBe(false)
+    expect(row.find('[data-testid="chat-row-pending"]').exists(), '待处理数退场').toBe(false)
+  })
+
+  // 票 55：短标识只在同名会话旁显示。
+  it('同名会话都显示短标识，标题唯一的不显示', async () => {
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'a', display_name: '同一个名字', short_key: 'aaaa' }),
+      sessionRow({ id: 'b', display_name: '同一个名字', short_key: 'bbbb' }),
+      sessionRow({ id: 'c', display_name: '独一无二', short_key: 'cccc' }),
+    ])
+    const wrapper = mountSidebar()
+    await flush()
+    await expandFolder(wrapper, '/x/hermes')
+
+    const rows = wrapper.findAll('[data-testid="chat-row"]')
+    const dupes = rows.filter((row) => row.find('[data-testid="chat-row-name"]').text() === '同一个名字')
+    expect(dupes).toHaveLength(2)
+    for (const row of dupes) expect(row.find('[data-testid="chat-row-key"]').exists(), '同名行显示短标识').toBe(true)
+    expect(rowOf(wrapper, '独一无二').find('[data-testid="chat-row-key"]').exists()).toBe(false)
+  })
+
+  // 票 55：标题退路——没有标题也没有首句话的行叫“未命名对话”（不带短标识）。
+  it('没有标题与摘要的行标题是“未命名对话”', async () => {
+    listClaudeSessions.mockResolvedValue([sessionRow({ display_name: '' })])
+    const wrapper = mountSidebar()
+    await flush()
+    await expandFolder(wrapper, '/x/hermes')
+    expect(rowOf(wrapper, '未命名对话').exists()).toBe(true)
+  })
+
+  // 票 55：展开层 = 一条淡竖引导线包住的分支，先会话行、后子文件夹段；
+  // 每层缩进 16px 由嵌套的 branch 累积。
+  it('展开层先会话后子文件夹，子文件夹嵌在上一层的分支里', async () => {
+    listAgentFolders.mockResolvedValue([
+      { folder: '/x/hermes', count: 1 },
+      { folder: '/x/hermes/sub', count: 1 },
+    ])
+    const wrapper = mountSidebar()
+    await flush()
+    await expandFolder(wrapper, '/x/hermes')
+
+    const parent = folderOf(wrapper, '/x/hermes')
+    const branch = parent.find('[data-testid="chat-folder-rows"]')
+    expect(branch.exists(), '展开层是分支容器（带引导线）').toBe(true)
+    expect(branch.classes()).toContain('chat-folder__branch')
+    // 子文件夹段在父级的分支里（缩进一层的容器承载）。
+    const child = branch.find('[data-testid="chat-folder"][data-folder="/x/hermes/sub"]')
+    expect(child.exists(), '子文件夹嵌在父级分支里').toBe(true)
+    // 展开子文件夹：它自己的分支在它的段内。
+    await child.find('[data-testid="chat-folder-head"]').trigger('click')
+    await flush()
+    expect(child.find('[data-testid="chat-folder-rows"]').exists()).toBe(true)
+  })
+
+  // 票 55：文件夹行 = 旋转箭头 + 文件夹图标 + 名称 + 灰色会话数。
+  it('文件夹行带内联文件夹图标与箭头，展开时箭头转 90°', async () => {
+    const wrapper = mountSidebar()
+    await flush()
+    const head = folderOf(wrapper, '/x/hermes').find('[data-testid="chat-folder-head"]')
+    expect(head.find('[data-testid="chat-folder-arrow"]').exists(), '展开箭头').toBe(true)
+    expect(head.find('.chat-folder__icon').exists(), '内联文件夹图标').toBe(true)
+    expect(folderOf(wrapper, '/x/hermes').find('.chat-folder__chev--open').exists()).toBe(false)
+
+    await expandFolder(wrapper, '/x/hermes')
+    expect(folderOf(wrapper, '/x/hermes').find('.chat-folder__chev--open').exists(), '展开后箭头旋转').toBe(true)
+  })
+
+  // 票 55：加载用骨架屏，不再转圈。
+  it('首页加载中给骨架屏（不出现 loading 转圈）', async () => {
+    listClaudeSessions.mockReturnValue(new Promise<never>(() => {}))
+    const wrapper = mountSidebar()
+    await flush()
+    expect(wrapper.find('[data-testid="chat-tree-loading"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-tree"]').classes()).toContain('chat-tree')
+    expect(wrapper.find('.van-loading').exists(), '侧栏不再用转圈').toBe(false)
+  })
+
+  // 票 55：空态 = 图标 + 一句话 + “新对话”按钮。
+  it('这台电脑还没有对话：空态给一句话与“新对话”按钮', async () => {
+    listClaudeSessions.mockResolvedValue([])
+    listAgentFolders.mockResolvedValue([])
+    const wrapper = mountSidebar()
+    await flush()
+    const empty = wrapper.find('[data-testid="chat-list-empty"]')
+    expect(empty.exists()).toBe(true)
+    expect(empty.text()).toContain('还没有对话')
+    expect(empty.find('[data-testid="chat-empty-new"]').exists()).toBe(true)
+    await empty.find('[data-testid="chat-empty-new"]').trigger('click')
+    expect(wrapper.find('[data-testid="chat-new-panel"]').exists(), '按钮打开新建面板').toBe(true)
+  })
+
+  // 票 55 审查 ⑩：本机页签的空态不出现“新对话”（那是远程新建面板），
+  // 文案换成“本机对话”的说法。
+  it('本机页签空态：本机文案，不给“新对话”按钮', async () => {
+    listClaudeSessions.mockResolvedValue([])
+    listAgentFolders.mockResolvedValue([])
+    const wrapper = mountSidebar()
+    await flush()
+    await wrapper.find('[data-testid="chat-tab-local"]').trigger('click')
+    await flush()
+    const empty = wrapper.find('[data-testid="chat-list-empty"]')
+    expect(empty.exists()).toBe(true)
+    expect(empty.text()).toContain('本机')
+    expect(empty.find('[data-testid="chat-empty-new"]').exists(), '本机页签不给新建远程入口').toBe(false)
+  })
+
+  // 票 55：底部“加载更多”显式一行（滚动到底也会自动续页）。
+  it('还有余量时给“加载更多”行（按钮文案不是“正在加载”）', async () => {
+    listClaudeSessions.mockResolvedValue([])
+    listAgentFolders.mockResolvedValue([{ folder: '/x/hermes', count: 61 }])
+    listResumableSessions.mockResolvedValue(pageOf(Array.from({ length: 50 }, (_, i) => resumableRow({ session_id: `uuid-${i}`, summary: `旧对话 ${i}` })), 61, 0))
+    const wrapper = mountSidebar()
+    await flush()
+    await expandFolder(wrapper, '/x/hermes')
+    const more = folderOf(wrapper, '/x/hermes').find('[data-testid="chat-folder-more"]')
+    expect(more.exists()).toBe(true)
+    expect(more.text()).toBe('加载更多')
+  })
+})

@@ -245,7 +245,8 @@ function submitDenyWithMessage(): void {
 
   &__kind {
     flex-shrink: 0;
-    font-size: var(--fs-11);
+    // 可读性下限（审查⑬）：辅助文字不小于 12px。
+    font-size: var(--fs-12);
     font-weight: 600;
     padding: 1px 7px;
     border-radius: 6px;
@@ -279,7 +280,7 @@ function submitDenyWithMessage(): void {
     }
 
     .chat-perm--handled & {
-      color: var(--ink-4);
+      color: var(--ink-3);
     }
   }
 
@@ -329,17 +330,53 @@ function submitDenyWithMessage(): void {
     color: var(--danger);
   }
 
+  // 动作区（票 55，spec 决策 65；审查⑥）：手机上第一行是 [批准][拒绝]
+  // [附言拒绝] 三键等宽排满（按已确认的效果图），“本对话内不再询问”与
+  // 它的提示放第二行——用 order 重排视觉顺序，DOM（与测试契约）不动；
+  // 桌面（≥900px）保持自然的 flex 排布，顺序同样按主行动在前。
   &__actions {
-    display: flex;
-    align-items: center;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
     gap: var(--sp-2);
-    flex-wrap: wrap;
-    margin-top: var(--sp-2);
+    align-items: center;
+    margin-top: var(--sp-3);
+
+    > [data-testid='chat-perm-allow'] {
+      order: 1;
+    }
+
+    > [data-testid='chat-perm-deny'] {
+      order: 2;
+    }
+
+    > [data-testid='chat-perm-deny-with-message'] {
+      order: 3;
+    }
+
+    > [data-testid='chat-perm-remember'] {
+      order: 4;
+    }
+
+    > .chat-perm__remember-hint {
+      order: 5;
+      grid-column: 2 / -1;
+    }
+
+    @media (min-width: 900px) {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--sp-2);
+
+      > .chat-perm__remember-hint {
+        grid-column: auto;
+      }
+    }
   }
 
-  // 票 28：“高风险操作仍会询问”的说明（跟在“不再询问”按钮后）。
+  // 票 28：“高风险操作仍会询问”的说明（跟在“不再询问”按钮后）；
+  // 可读性下限（审查⑬）不小于 12px。
   &__remember-hint {
-    font-size: var(--fs-11);
+    font-size: var(--fs-12);
     color: var(--ink-3);
   }
 

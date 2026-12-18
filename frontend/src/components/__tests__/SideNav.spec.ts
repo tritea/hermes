@@ -24,11 +24,11 @@ beforeEach(() => {
 })
 
 describe('SideNav（票 45）', () => {
-  it('“会话”入口指向 /chat', () => {
+  it('“对话”入口指向 /chat（票 55：界面统一说“对话”）', () => {
     const wrapper = mountWithApp(SideNav, { global: { stubs: { RouterLink: RouterLinkStub } } })
     const sessions = wrapper.find('[data-to="/chat"]')
     expect(sessions.exists()).toBe(true)
-    expect(sessions.text()).toBe('会话')
+    expect(sessions.text()).toBe('对话')
     // 旧路径不再出现在导航里。
     expect(wrapper.find('[data-to="/sessions"]').exists()).toBe(false)
   })

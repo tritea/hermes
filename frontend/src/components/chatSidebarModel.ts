@@ -10,8 +10,6 @@ import {
   pathInSubtree,
   relativeLabel,
   sessionActivityISO,
-  sessionDisplayName,
-  stateLabelKey,
   type Translate,
 } from '@/components/chatWorkspaceModel'
 import { formatDate } from '@/utils/format'
@@ -190,7 +188,9 @@ export function knownSessionKeys(sessions: readonly SessionSummary[]): Set<strin
 // SidebarRowView 是一行会话的展示视图：把判定与文案一次拼好，模板只渲染。
 // kind=known 是 Hermes 已知的会话行（点开继续）；kind=computer 是只在电脑
 // 上有记录的对话（点开接管/复制）。onComputer 标记已知行在电脑上仍有记录
-// （多给一个“复制一份”动作）。
+// （多给一个“复制一份”动作）。票 55 的行解剖：active 只管活跃圆点（运行
+// 中与等你确认都算活跃，票 55 审查 ④）、showKey 只在同名会话旁为真——
+// 状态词/待处理数/助手名不再进侧栏行。
 export interface SidebarRowView {
   key: string
   kind: 'known' | 'computer'
@@ -198,9 +198,9 @@ export interface SidebarRowView {
   title: string
   summary: string
   shortKey: string
+  showKey: boolean
   state: string
-  stateKey: string | null
-  pending: number
+  active: boolean
   remote: boolean
   onlyComputer: boolean
   onComputer: boolean
@@ -239,6 +239,16 @@ function timeParts(iso: string, now: Date, t: Translate): { time: string; timeTi
   return { time: relativeLabel(iso, now, t), timeTitle: formatDate(iso) }
 }
 
+// sessionRowTitle 会话行的标题（票 55，spec 决策 65）：有标题用标题，没有
+// 用对话的第一句话（可续开扫描带回的摘要，仅当电脑上有同键记录时拿得到，
+// 不为它发新请求），再没有叫“未命名对话”。项目名不再当侧栏行标题——同一
+// 文件夹里的会话全叫项目名分不出谁是谁。
+function sessionRowTitle(session: SessionSummary, firstMessage: string, t: Translate): string {
+  if (session.title !== undefined && session.title !== '') return session.title
+  if (firstMessage !== '') return firstMessage
+  return t('agentPanel.untitledSession')
+}
+
 // knownRow 已知会话行的视图。
 function knownRow(session: SessionSummary, matched: ResumableSession | undefined, now: Date, t: Translate): SidebarRowView {
   const state = session.state ?? 'idle'
@@ -248,12 +258,14 @@ function knownRow(session: SessionSummary, matched: ResumableSession | undefined
     key: `known-${session.id}`,
     kind: 'known',
     id: session.id,
-    title: sessionDisplayName(session),
+    title: sessionRowTitle(session, matched?.summary ?? '', t),
     summary: matched?.summary ?? '',
     shortKey: session.short_key,
+    showKey: false, // 同名判定在 folderRows 里按文件夹整表补
     state,
-    stateKey: stateLabelKey(session.state),
-    pending: session.pending_requests ?? 0,
+    // 活跃（票 55 审查 ④）：running 与 waiting（等你确认）都给圆点；
+    // waiting 的圆点在行组件里换警示色。
+    active: state === 'running' || state === 'waiting',
     remote: isRemoteSession(session),
     onlyComputer: false,
     onComputer: matched !== undefined,
@@ -279,9 +291,9 @@ function computerRow(item: ResumableSession, now: Date, t: Translate): SidebarRo
     title: resumableTitle(item, t),
     summary: item.summary ?? '',
     shortKey: resumableShortKey(item.session_id),
+    showKey: false, // 同名判定在 folderRows 里按文件夹整表补
     state: '',
-    stateKey: null,
-    pending: 0,
+    active: false,
     remote: true,
     onlyComputer: true,
     onComputer: false,
@@ -300,6 +312,9 @@ function computerRow(item: ResumableSession, now: Date, t: Translate): SidebarRo
 // hiddenKeys 是已加载 hooks 会话的会话键（票 47 兜底）：命中的电脑条目
 // 直接不参与（服务端升级前扫描会把 hook transcript 混进来）。只影响电脑
 // 条目，已知行照常。
+//
+// 票 55：短标识只在同名会话旁显示——文件夹内标题出现两次及以上的行
+// showKey 置真（判据按文件夹整表数，渲染在 ChatSidebarRow）。
 export function folderRows(
   known: readonly SessionSummary[],
   page: readonly ResumableSession[],
@@ -321,7 +336,10 @@ export function folderRows(
     .filter((item) => !matched.has(item.session_id))
     .sort(byCreatedDesc)
     .map((item) => computerRow(item, now, t))
-  return [...knownRows, ...computerRows]
+  const rows = [...knownRows, ...computerRows]
+  const titleCounts = new Map<string, number>()
+  for (const row of rows) titleCounts.set(row.title, (titleCounts.get(row.title) ?? 0) + 1)
+  return rows.map((row) => ({ ...row, showKey: row.shortKey !== '' && (titleCounts.get(row.title) ?? 0) > 1 }))
 }
 
 // pageHasMore 分页停点（票 45）：offset + 本页条数 >= total 即到底。
@@ -333,4 +351,103 @@ export function pageHasMore(page: { offset: number; items: readonly unknown[]; t
 // 依赖时仍能前进；正常每页 50 条）。
 export function nextOffset(page: { offset: number; items: readonly unknown[] }): number {
   return page.offset + page.items.length
+}
+
+// —— 票 55：助手行与递归渲染段 ——
+
+// assistantSessionCount 助手行“N 个对话”的 N（票 55）：该助手名下已知的
+// 远程对话数——会话列表首页现成的 token_name 字段对照助手名，不新增请求。
+// 输入数组不被改动。
+export function assistantSessionCount(sessions: readonly SessionSummary[], agentName: string): number {
+  if (agentName === '') return 0
+  return sessions.filter((session) => isRemoteSession(session) && (session.token_name ?? '') === agentName).length
+}
+
+// assistantActiveCount 助手行“M 个进行中”的活跃口径（票 55 审查 ④）：
+// running 与 waiting（等你确认）都算进行中——只靠助手的 running_sessions
+// 快照会漏掉等你确认的对话。与快照取大由组件负责（快照是权威总数，首页
+// 分页可能只看到其中一部分）。
+export function assistantActiveCount(sessions: readonly SessionSummary[], agentName: string): number {
+  if (agentName === '') return 0
+  return sessions.filter(
+    (session) => isRemoteSession(session) && (session.token_name ?? '') === agentName &&
+      (session.state === 'running' || session.state === 'waiting'),
+  ).length
+}
+
+// SectionData 是装配渲染段时要注入的一份目录数据：badge 会话数（null =
+// 首屏还没加载到，不摆数字）、rows 行视图、loading/loaded/hasMore 分页
+// 状态、expandable 可展开（票 52：范围外的目录没有箭头也不取数）——由
+// 组件（useChatSidebarTree）提供，模型不做 IO。
+export interface SectionData {
+  badge: number | null
+  rows: SidebarRowView[]
+  loading: boolean
+  loaded: boolean
+  hasMore: boolean
+  expandable: boolean
+}
+
+// TreeSection 是递归渲染的一个文件夹段（票 55）：folder 行 +（展开时的）
+// 会话行与子文件夹段。模板按“先会话后子文件夹”渲染：rows 在 children 之前。
+export interface TreeSection {
+  key: string
+  node: FolderNode
+  depth: number
+  expanded: boolean
+  expandable: boolean
+  badge: number | null
+  rows: SidebarRowView[]
+  loading: boolean
+  loaded: boolean
+  hasMore: boolean
+  children: TreeSection[]
+}
+
+// sectionTree 把文件夹树装配成渲染段（票 55）：展开状态决定 children 是否
+// 装配（折叠的子目录不出现）；depth 供缩进与引导线；每段的数据由 resolve
+// 注入。全部新对象，输入不被改动。
+export function sectionTree(
+  nodes: readonly FolderNode[],
+  expanded: ReadonlySet<string>,
+  depth: number,
+  resolve: (path: string) => SectionData,
+): TreeSection[] {
+  const out: TreeSection[] = []
+  for (const node of nodes) {
+    const key = normalizePath(node.path)
+    const data = resolve(node.path)
+    // 票 52：不可展开（范围外/兜底）的目录视作已展开——它们没有可取的电
+    // 脑记录，已知行直接展示；兜底节点（空路径，票 45 的“未知目录”）同
+    // 样恒展开；其余按用户点击的折叠状态（默认全折叠）。
+    const isOpen = !data.expandable || key === '' || expanded.has(key)
+    out.push({
+      key,
+      node,
+      depth,
+      expanded: isOpen,
+      expandable: data.expandable,
+      badge: data.badge,
+      rows: data.rows,
+      loading: data.loading,
+      loaded: data.loaded,
+      hasMore: data.hasMore,
+      children: isOpen ? sectionTree(node.children, expanded, depth + 1, resolve) : [],
+    })
+  }
+  return out
+}
+
+// collectMorePaths 列出“展开中且还有余量”的目录（票 45 的滚动续页在递归
+// 渲染下的等价物）：滚到底时对它们各取下一页。
+export function collectMorePaths(sections: readonly TreeSection[]): string[] {
+  const out: string[] = []
+  const walk = (list: readonly TreeSection[]): void => {
+    for (const section of list) {
+      if (section.expanded && section.hasMore) out.push(section.node.path)
+      if (section.expanded) walk(section.children)
+    }
+  }
+  walk(sections)
+  return out
 }

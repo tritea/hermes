@@ -67,11 +67,28 @@ beforeEach(() => {
   listRequestsHistory.mockResolvedValue({ items: [], total: 0 })
 })
 
-describe('工具步骤行（票 11）', () => {
-  it('调用与结果渲染为步骤行（非气泡形态），普通正文仍走气泡', async () => {
+describe('工具步骤行（票 11；票 55 起收进折叠条）', () => {
+  // 票 55：相邻的工具步骤默认收成一条紧凑条（chat-tool-group），点开才
+  // 看到每一步（chat-tool-step 的行解剖不变）。
+  async function expandGroup(wrapper: VueWrapper): Promise<void> {
+    await wrapper.find('[data-testid="chat-tool-group"]').trigger('click')
+    await flush()
+  }
+
+  it('工具步骤默认收成一条折叠条；展开后调用与结果是步骤行（非气泡），普通正文仍走气泡', async () => {
     listSessionMessages.mockResolvedValue(toolTurnPage())
     const wrapper = mountPanel()
     await flush()
+
+    // 折叠态：一条摘要条（步数只数调用，票 55 审查 ⑤ + 工具名），步骤行不在场。
+    const group = wrapper.find('[data-testid="chat-tool-group"]')
+    expect(group.exists()).toBe(true)
+    expect(group.text()).toContain('已执行 1 步')
+    expect(group.text()).toContain('web_search_prime')
+    expect(group.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.findAll('[data-testid="chat-tool-step"]')).toHaveLength(0)
+
+    await expandGroup(wrapper)
 
     const steps = wrapper.findAll('[data-testid="chat-tool-step"]')
     expect(steps).toHaveLength(2)
@@ -93,28 +110,34 @@ describe('工具步骤行（票 11）', () => {
     expect(rows[1]!.text()).toContain('今天的头条是……')
   })
 
-  it('结果行默认折叠（不渲染正文 markdown），点击展开经 MarkdownBody 渲染，再点收起', async () => {
+  it('折叠条可再收起；结果行默认折叠（不渲染正文 markdown），点击展开经 MarkdownBody 渲染，再点收起', async () => {
     listSessionMessages.mockResolvedValue(toolTurnPage())
     const wrapper = mountPanel()
     await flush()
+    await expandGroup(wrapper)
 
-    const result = wrapper.findAll('[data-testid="chat-tool-step"]')[1]!
+    const result = () => wrapper.findAll('[data-testid="chat-tool-step"]')[1]!
     // 折叠态：不渲染 markdown 正文（折叠态不进消毒渲染通道）。
-    expect(result.find('.markdown-body').exists()).toBe(false)
-    const toggle = result.find('[data-testid="chat-tool-result-toggle"]')
+    expect(result().find('.markdown-body').exists()).toBe(false)
+    const toggle = result().find('[data-testid="chat-tool-result-toggle"]')
     expect(toggle.attributes('aria-expanded')).toBe('false')
 
     // 展开：完整消息文本经 MarkdownBody 渲染（renderMarkdown 消毒）。
     await toggle.trigger('click')
-    const expanded = wrapper.findAll('[data-testid="chat-tool-step"]')[1]!
-    expect(expanded.find('[data-testid="chat-tool-result-toggle"]').attributes('aria-expanded')).toBe('true')
-    const body = expanded.find('.markdown-body')
+    expect(result().find('[data-testid="chat-tool-result-toggle"]').attributes('aria-expanded')).toBe('true')
+    const body = result().find('.markdown-body')
     expect(body.exists()).toBe(true)
     expect(body.text()).toContain('工具结果：4 条结果，首条：今日头条')
 
     // 再点收起：回到折叠态。
-    await expanded.find('[data-testid="chat-tool-result-toggle"]').trigger('click')
-    expect(wrapper.findAll('[data-testid="chat-tool-step"]')[1]!.find('.markdown-body').exists()).toBe(false)
+    await result().find('[data-testid="chat-tool-result-toggle"]').trigger('click')
+    expect(result().find('.markdown-body').exists()).toBe(false)
+
+    // 组条本身也可收起：步骤行退场，摘要条回到收起态。
+    await wrapper.find('[data-testid="chat-tool-group"]').trigger('click')
+    await flush()
+    expect(wrapper.findAll('[data-testid="chat-tool-step"]')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="chat-tool-group"]').attributes('aria-expanded')).toBe('false')
   })
 
   it('出错结果行带 ✗ 标记，同样可折叠展开', async () => {
@@ -126,10 +149,9 @@ describe('工具步骤行（票 11）', () => {
     )
     const wrapper = mountPanel()
     await flush()
+    await expandGroup(wrapper)
 
-    const steps = wrapper.findAll('[data-testid="chat-tool-step"]')
-    expect(steps).toHaveLength(2)
-    const errorRow = steps[1]!
+    const errorRow = wrapper.findAll('[data-testid="chat-tool-step"]')[1]!
     expect(errorRow.text()).toContain('✗')
     expect(errorRow.text()).toContain('command not found')
     expect(errorRow.find('.markdown-body').exists()).toBe(false)
@@ -138,10 +160,11 @@ describe('工具步骤行（票 11）', () => {
     expect(wrapper.findAll('[data-testid="chat-tool-step"]')[1]!.find('.markdown-body').exists()).toBe(true)
   })
 
-  it('展开态不因翻页/增量拉取丢失：重复拉取后保持展开', async () => {
+  it('展开态不因翻页/增量拉取丢失：重复拉取后保持展开（组与结果行都是）', async () => {
     listSessionMessages.mockResolvedValue(toolTurnPage())
     const wrapper = mountPanel()
     await flush()
+    await expandGroup(wrapper)
     await wrapper.findAll('[data-testid="chat-tool-step"]')[1]!.find('[data-testid="chat-tool-result-toggle"]').trigger('click')
     expect(wrapper.findAll('[data-testid="chat-tool-step"]')[1]!.find('.markdown-body').exists()).toBe(true)
 
@@ -159,5 +182,6 @@ describe('工具步骤行（票 11）', () => {
     await flush()
 
     expect(wrapper.findAll('[data-testid="chat-tool-step"]')[1]!.find('.markdown-body').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-tool-group"]').attributes('aria-expanded')).toBe('true')
   })
 })

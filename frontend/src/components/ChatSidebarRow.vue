@@ -1,22 +1,20 @@
 <script setup lang="ts">
-// 侧栏的一行对话（remote-agent 票 45，spec 决策 51）：两行安静结构，沿用
-// 票 34 的语言——第一行展示名 + 待处理数点 + 相对时间；第二行状态点+状态词
-// · 短编号 · “仅电脑”标记，运行中的行靠右给止损键。纯展示：数据与动作由
-// 侧栏提供（open/stop 只上抛）。行根元素用 div role=button（行内要放停止
-// 按钮，按钮不能嵌按钮——与既有列表行同一先例）。
+// 侧栏的一行对话（票 55，spec 决策 65）：单行平面解剖——运行中的行先给
+// 跳动小圆点，然后是标题（标题 → 首句话 → 未命名对话，见
+// chatSidebarModel.folderRows）、短标识（只在同名会话旁显示）、“仅电脑”
+// 标记、时间与停止图标。已结束的行不再整体变淡（可读性底线）；停止不再
+// 藏进长按菜单，运行中的行直接给图标按钮。纯展示：数据与动作由侧栏提供
+// （open/stop 只上抛）。行根元素用 div role=button（行内要放停止按钮，
+// 按钮不能嵌按钮——与既有列表行同一先例）。
 import { useI18n } from 'vue-i18n'
 import type { SidebarRowView } from '@/components/chatSidebarModel'
 
 const props = defineProps<{
   row: SidebarRowView
-  // current 当前打开的会话（已知行才有意义）——高亮用。
+  // current 当前打开的会话（已知行才有意义）——浅色底高亮。
   current: boolean
   // stopping 该行的停止请求在途（busy 态）。
   stopping: boolean
-  // agentName 助手归属名：仅配置了多个助手时由侧栏传入（单助手部署下列
-  // 表已按助手分组在助手条上，逐行重复同名是噪音，票 45 的“多助手时标
-  // 助手名”）。
-  agentName?: string
 }>()
 
 const emit = defineEmits<{ open: []; stop: [] }>()
@@ -29,232 +27,176 @@ const { t } = useI18n({ useScope: 'global' })
     role="button"
     tabindex="0"
     class="chat-row"
-    :class="{
-      'chat-row--active': props.current,
-      'chat-row--ended': props.row.state === 'ended',
-    }"
+    :class="{ 'chat-row--active': props.current }"
     :data-kind="props.row.kind"
     :data-session-id="props.row.id"
     :data-active="props.current ? 'true' : 'false'"
+    :data-running="props.row.active ? 'true' : 'false'"
     data-testid="chat-row"
     @click="emit('open')"
     @keydown.enter="emit('open')"
   >
-    <span class="chat-row__head">
-      <span class="chat-row__name" data-testid="chat-row-name">{{ props.row.title }}</span>
-      <span
-        v-if="props.row.pending > 0"
-        class="chat-row__pending"
-        data-testid="chat-row-pending"
-        :title="t('sessions.pendingCount', { n: props.row.pending })"
-      >{{ props.row.pending }}</span>
-      <span
-        v-if="props.row.time !== ''"
-        class="chat-row__time tabular"
-        data-testid="chat-row-time"
-        :title="props.row.timeTitle"
-      >{{ props.row.time }}</span>
+    <!-- 活跃的行才有跳动小圆点（票 55：状态词退场，圆点表达活动；票 55
+         审查 ④：等你确认也是活跃，圆点换警示色）。data-running 是
+         “活跃（运行中或等你确认）”的标记，供工作台用例断言。 -->
+    <span
+      v-if="props.row.active"
+      class="chat-row__dot"
+      :class="{ 'chat-row__dot--waiting': props.row.state === 'waiting' }"
+      data-testid="chat-row-dot"
+      aria-hidden="true"
+    ></span>
+    <span class="chat-row__title" data-testid="chat-row-name">{{ props.row.title }}</span>
+    <!-- 短标识只在同名会话旁显示（票 55）：标题撞名时用于分辨谁是谁。 -->
+    <span v-if="props.row.showKey" class="chat-row__key tabular" data-testid="chat-row-key">{{ props.row.shortKey }}</span>
+    <!-- 仅电脑：只在电脑上有记录、还没被网页接手的对话（点开弹接管/复制）。 -->
+    <span v-if="props.row.onlyComputer" class="chat-row__computer" data-testid="chat-row-computer">
+      {{ t('chatSidebar.onlyComputer') }}
     </span>
-    <span class="chat-row__meta">
-      <span
-        v-if="props.row.stateKey !== null"
-        class="chat-row__state"
-        :class="`chat-row__state--${props.row.state}`"
-        data-testid="chat-row-state"
-      ><span class="chat-row__dot" aria-hidden="true"></span>{{ t(props.row.stateKey) }}</span>
-      <span v-if="props.row.stateKey !== null && props.row.shortKey !== ''" class="chat-row__sep" aria-hidden="true">·</span>
-      <span v-if="props.row.shortKey !== ''" class="chat-row__key tabular">{{ props.row.shortKey }}</span>
-      <!-- 助手归属（票 45）：多助手部署才标，单助手不重复。 -->
-      <span v-if="(props.agentName ?? '') !== ''" class="chat-row__agent" data-testid="chat-row-agent">
-        {{ props.agentName }}
-      </span>
-      <!-- 仅电脑：只在电脑上有记录、还没被网页接手的对话（点开弹接管/复制）。 -->
-      <span v-if="props.row.onlyComputer" class="chat-row__computer" data-testid="chat-row-computer">
-        {{ t('chatSidebar.onlyComputer') }}
-      </span>
-      <!-- 行级停止（票 32 语义随迁）：活动远程行的止损键；stop 阻断冒泡，
-           不得触发行导航（键盘 Enter 产生的 click 一并拦住）。 -->
-      <button
-        v-if="props.row.cancellable"
-        type="button"
-        class="chat-row__stop"
-        :disabled="props.stopping"
-        :data-busy="props.stopping ? 'true' : 'false'"
-        data-testid="chat-row-stop"
-        @click.stop="emit('stop')"
-        @keydown.enter.stop
-      >{{ t('sessions.rowStop') }}</button>
-    </span>
+    <span
+      v-if="props.row.time !== ''"
+      class="chat-row__time tabular"
+      data-testid="chat-row-time"
+      :title="props.row.timeTitle"
+    >{{ props.row.time }}</span>
+    <!-- 行级停止（票 45 ⑥；票 55 起图标按钮）：stop 阻断冒泡，不得触发行
+         导航（键盘 Enter 产生的 click 一并拦住）。 -->
+    <button
+      v-if="props.row.cancellable"
+      type="button"
+      class="chat-row__stop"
+      :disabled="props.stopping"
+      :data-busy="props.stopping ? 'true' : 'false'"
+      :aria-label="t('sessions.rowStop')"
+      :title="t('sessions.rowStop')"
+      data-testid="chat-row-stop"
+      @click.stop="emit('stop')"
+      @keydown.enter.stop
+    >
+      <!-- 内联 SVG 方块（票 55：不引入图标库），claude code 同款停止形。 -->
+      <svg viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+        <rect x="1.8" y="1.8" width="8.4" height="8.4" rx="2" />
+      </svg>
+    </button>
   </div>
 </template>
 
 <style lang="scss" scoped>
-// 行：与票 34 的行同语言——细边卡片、两行安静结构、当前项强调色描边。
+// 行（票 55）：去卡片改平面行——无描边无投影，选中浅色底、按压深一档，
+// 触屏行高不低于 --row-touch；已结束的行不再整体变淡。
 .chat-row {
   display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
+  align-items: center;
+  gap: var(--sp-2);
   width: 100%;
-  padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  box-shadow: var(--shadow-xs);
+  min-height: var(--row-touch);
+  padding: 7px var(--sp-2);
+  border-radius: var(--radius-sm);
+  background: transparent;
   text-align: left;
   cursor: pointer;
-  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+  transition: background var(--dur) var(--ease);
 
-  &--active {
-    border-color: var(--accent);
+  &:active {
+    background: var(--accent-tint-strong);
+  }
+
+  &--active,
+  &--active:active {
     background: var(--accent-tint);
   }
 
-  &--ended {
-    opacity: 0.55;
+  &:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: -2px;
   }
 
-  &__head {
-    display: flex;
-    align-items: baseline;
-    gap: var(--sp-2);
-    min-width: 0;
+  &__dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: chat-row-dot-breathe 1.6s var(--ease) infinite;
+
+    // 等你确认（waiting）：警示色（票 55 审查 ④）——必须行动的状态不静默。
+    &--waiting {
+      background: var(--warning);
+    }
   }
 
-  &__name {
+  &__title {
     flex: 1;
     min-width: 0;
     font-size: var(--fs-14);
-    font-weight: 600;
+    font-weight: 500;
     color: var(--ink-1);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
 
-  &__pending {
-    flex-shrink: 0;
-    min-width: var(--sp-4);
-    padding: 0 var(--sp-1);
-    border-radius: 999px;
-    background: var(--accent);
-    color: var(--surface);
-    font-size: var(--fs-11);
-    font-weight: 600;
-    line-height: var(--sp-4);
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-  }
-
-  &__time {
-    flex-shrink: 0;
-    max-width: 40%;
-    font-size: var(--fs-11);
-    color: var(--ink-4);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  &__meta {
-    display: flex;
-    align-items: baseline;
-    gap: var(--sp-1);
-    min-width: 0;
-  }
-
-  // 状态 = 彩色小圆点 + 词（票 34）：running 强调色、waiting 警示色、
-  // idle/ended 灰。
-  &__state {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    flex-shrink: 0;
-    font-size: var(--fs-11);
-    font-weight: 500;
-    color: var(--ink-3);
-
-    &--running {
-      color: var(--accent-strong);
-
-      .chat-row__dot {
-        background: var(--accent);
-        animation: chat-row-dot-breathe 1.6s var(--ease) infinite;
-      }
-    }
-
-    &--waiting {
-      color: var(--warning);
-
-      .chat-row__dot {
-        background: var(--warning);
-      }
-    }
-
-    &--idle,
-    &--ended {
-      color: var(--ink-4);
-
-      .chat-row__dot {
-        background: var(--ink-4);
-      }
+    .chat-row--active & {
+      font-weight: 600;
     }
   }
 
-  &__dot {
-    flex-shrink: 0;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--ink-4);
-  }
-
-  &__sep {
-    flex-shrink: 0;
-    font-size: var(--fs-12);
-    color: var(--ink-4);
-  }
-
+  // 短标识（同名会话旁）：等宽小字，第三档灰。
   &__key {
-    flex-shrink: 0;
-    font-size: var(--fs-11);
-    color: var(--ink-4);
+    flex: none;
+    font-size: var(--fs-12);
+    color: var(--ink-3);
     font-family: var(--font-mono);
-  }
-
-  // 助手归属名（票 45，多助手时）：与短编号同档弱字。
-  &__agent {
-    flex-shrink: 0;
-    max-width: 40%;
-    font-size: var(--fs-11);
-    color: var(--ink-4);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   // “仅电脑”（票 45）：提醒这是电脑上的记录、还没进入网页对话。
   &__computer {
-    flex-shrink: 0;
-    font-size: var(--fs-11);
+    flex: none;
+    font-size: var(--fs-12);
     color: var(--ink-3);
   }
 
+  &__time {
+    flex: none;
+    max-width: 40%;
+    font-size: var(--fs-12);
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  // 停止图标（票 55）：安静的图标钮，悬停转警示红——止损入口不再藏在
+  // 长按菜单里。透明点击扩展区（审查⑧）：26px 图标钮扩到触屏尺寸，
+  // 点偏一点不会误触发行导航。
   &__stop {
-    flex-shrink: 0;
-    margin-left: auto;
-    border: 1px solid var(--border);
+    flex: none;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--ink-3);
-    font-size: var(--fs-11);
-    line-height: var(--sp-5);
-    border-radius: var(--radius-sm);
-    padding: 0 var(--sp-2);
     cursor: pointer;
-    transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+    transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset: -9px;
+    }
+
+    svg {
+      width: 12px;
+      height: 12px;
+    }
 
     &:hover:not(:disabled) {
       color: var(--danger);
-      border-color: var(--danger);
+      background: var(--surface-2);
     }
 
     &:focus-visible {

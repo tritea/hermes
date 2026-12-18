@@ -5,7 +5,10 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentFolder, ResumableSession, SessionSummary } from '@/api/schema'
 import {
+  assistantActiveCount,
+  assistantSessionCount,
   assistantSessions,
+  collectMorePaths,
   folderCoveredBy,
   folderEntries,
   folderRows,
@@ -13,6 +16,7 @@ import {
   hookSessionKeys,
   knownSessionKeys,
   pageHasMore,
+  sectionTree,
   sessionFolder,
   sessionsForTab,
   visibleFolders,
@@ -141,6 +145,34 @@ describe('folderEntries / folderTree（票 45 ①）', () => {
       ['/x/hermes/sub', 1],
     ])
   })
+
+  // 票 55：递归的渲染段——每个文件夹一段，带上展开/可展开/行/徽标/分页
+  // 状态，子文件夹收在 children 里（模板按“先会话后子文件夹”渲染）。
+  it('sectionTree 按展开状态装配渲染段：深度递增、折叠的子目录不装配', () => {
+    const tree = folderTree(folderEntries(
+      [{ folder: '/x/hermes', count: 2 }, { folder: '/x/hermes/sub', count: 1 }],
+      [],
+    ))
+    const resolve = (path: string) => ({
+      badge: 1,
+      rows: [],
+      loading: false,
+      loaded: true,
+      hasMore: path === '/x/hermes',
+      expandable: true,
+    })
+    const sections = sectionTree(tree, new Set(['/x/hermes']), 0, resolve)
+    expect(sections).toHaveLength(1)
+    const root = sections[0]!
+    expect(root.key).toBe('/x/hermes')
+    expect(root.depth).toBe(0)
+    expect(root.expanded).toBe(true)
+    expect(root.hasMore).toBe(true)
+    expect(root.children).toHaveLength(1)
+    expect(root.children[0]!.depth).toBe(1)
+    expect(root.children[0]!.expanded).toBe(false)
+    expect(collectMorePaths(sections), '滚到底时该续页的目录').toEqual(['/x/hermes'])
+  })
 })
 
 describe('页签过滤（票 45 ④ / ⑨）', () => {
@@ -243,11 +275,11 @@ describe('页签过滤（票 45 ④ / ⑨）', () => {
   })
 })
 
-describe('folderRows（票 45 排序与行视图）', () => {
+describe('folderRows（票 45 排序与行视图；票 55 行解剖）', () => {
   it('已知行按最近活动倒序在前，仅电脑行按时间倒序在后', () => {
     const known = [
-      session({ id: 'old', display_name: '旧的', last_event_at: '2026-01-01T00:00:00Z' }),
-      session({ id: 'new', display_name: '新的', last_event_at: '2026-01-03T00:30:00Z', state: 'running', pending_requests: 2 }),
+      session({ id: 'old', title: '旧的', display_name: '旧的', last_event_at: '2026-01-01T00:00:00Z' }),
+      session({ id: 'new', title: '新的', display_name: '新的', last_event_at: '2026-01-03T00:30:00Z', state: 'running', pending_requests: 2 }),
     ]
     const older = entry('/x/hermes')
     older.session_id = 'uuid-older'
@@ -260,10 +292,63 @@ describe('folderRows（票 45 排序与行视图）', () => {
     expect(rows[0]!.id).toBe('new')
     expect(rows[1]!.id).toBe('old')
     expect(rows[2]!.resumable?.session_id).toBe('uuid-newer')
-    expect(rows[0]!.pending).toBe(2)
     expect(rows[0]!.cancellable, '运行中的远程行可停止').toBe(true)
-    expect(rows[0]!.stateKey).toBe('sessions.stateRunning')
+    expect(rows[0]!.active, '运行中的行带活跃圆点标记').toBe(true)
+    expect(rows[1]!.active).toBe(false)
     expect(rowOf(rows, '新的').time, '相对时间走同一套文案').toContain('time.')
+  })
+
+  // 票 55 审查 ④：waiting（等你确认）也是活跃——行上有圆点、可停止，
+  // 助手行的“进行中”计数把 waiting 一并算进去（不恢复状态文字）。
+  it('waiting 的行也是活跃行（圆点 + 可停止），active 计入 waiting', () => {
+    const waiting = session({ id: 'w1', state: 'waiting', display_name: '等你确认', token_name: '工作机' })
+    const rows = folderRows([waiting], [], new Date('2026-01-02T01:00:00Z'), t)
+    expect(rows[0]!.active, 'waiting 行带圆点').toBe(true)
+    expect(rows[0]!.cancellable, 'waiting 行可停止').toBe(true)
+    expect(assistantActiveCount([waiting], '工作机'), '进行中计数计入 waiting').toBe(1)
+    expect(assistantActiveCount([session({ state: 'idle', token_name: '工作机' })], '工作机')).toBe(0)
+  })
+
+  // 票 55：会话行标题 = 标题 → 对话的第一句话（可续开扫描带回的摘要）→
+  // “未命名对话”。项目名不再当侧栏行标题（同一文件夹里全叫项目名分不出
+  // 谁是谁）；服务器已知行没有现成首条消息字段时不新增请求。
+  it('已知行标题：标题优先，其次首条消息摘要，都没有叫未命名对话', () => {
+    const titled = session({ id: 't1', display_name: '自定义', title: '自定义标题' })
+    const withSummary = session({ id: 't2', display_name: 'hermes', session_key: 'key-sum' })
+    const matched = entry('/x/hermes')
+    matched.session_id = 'key-sum'
+    matched.summary = '帮我把登录页改一下'
+    const bare = session({ id: 't3', display_name: 'hermes' })
+    const rows = folderRows([titled, withSummary, bare], [matched], new Date('2026-01-02T01:00:00Z'), t)
+    expect(rowOf(rows, '自定义标题').id).toBe('t1')
+    expect(rowOf(rows, '帮我把登录页改一下').id, '摘要来自同键的电脑记录').toBe('t2')
+    expect(rowOf(rows, 'agentPanel.untitledSession').id, '没有标题也没有摘要：未命名对话').toBe('t3')
+  })
+
+  // 票 55：短标识只在同名会话旁显示——文件夹内标题唯一的行不摆短标识，
+  // 标题撞名的行都摆，用于分辨谁是谁。
+  it('短标识只在同名会话旁显示（文件夹内标题去重判定）', () => {
+    const dupA = session({ id: 'd1', title: '同一个名字', display_name: '同一个名字', short_key: 'aaaa' })
+    const dupB = session({ id: 'd2', title: '同一个名字', display_name: '同一个名字', short_key: 'bbbb' })
+    const unique = session({ id: 'd3', title: '独一无二', display_name: '独一无二', short_key: 'cccc' })
+    const rows = folderRows([dupA, dupB, unique], [], new Date('2026-01-02T01:00:00Z'), t)
+    expect(rows.filter((r) => r.title === '同一个名字').every((r) => r.showKey === true), '同名行都显示短标识').toBe(true)
+    expect(rowOf(rows, '独一无二').showKey, '标题唯一不显示').toBe(false)
+    expect(rows.filter((r) => r.title === '同一个名字').map((r) => r.shortKey).sort()).toEqual(['aaaa', 'bbbb'])
+  })
+
+  // 票 55：助手行第二行“N 个对话 · M 个进行中”的 N：该助手名下已知的
+  // 远程对话数（列表首页现成字段，不新增请求）。
+  it('assistantSessionCount 按助手名数已知的远程对话', () => {
+    const rows = [
+      session({ id: 'a', token_name: '工作机' }),
+      session({ id: 'b', token_name: '工作机' }),
+      session({ id: 'c', token_name: '备用机' }),
+      session({ id: 'h', source: 'hook', token_name: '工作机' }),
+    ]
+    expect(assistantSessionCount(rows, '工作机')).toBe(2)
+    expect(assistantSessionCount(rows, '备用机')).toBe(1)
+    expect(assistantSessionCount(rows, '没有的助手')).toBe(0)
   })
 })
 
