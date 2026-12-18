@@ -40,9 +40,9 @@ func TestClaudeSpawnArgs_PermissionStdioNeverBypass(t *testing.T) {
 // request_id 与 request.tool_use_id 分离、input 原样保留；其他控制帧
 // （如 interrupt 回执）保持原类型、不产生权限载荷。
 func TestParseClaudeLine_PermissionControlFrame(t *testing.T) {
-	ev := parseClaudeLine(`{"type":"control_request","request_id":"req-1","request":{
+	ev := parseClaudeLine([]byte(`{"type":"control_request","request_id":"req-1","request":{
 		"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"call-1",
-		"input":{"command":"npm test","timeout":8000}}}`)
+		"input":{"command":"npm test","timeout":8000}}}`))
 	assert.Equal(t, eventPermissionRequest, ev.Type)
 	require.NotNil(t, ev.Permission)
 	assert.Equal(t, "req-1", ev.Permission.RequestID, "request_id 是 control_response 的关联键")
@@ -51,7 +51,7 @@ func TestParseClaudeLine_PermissionControlFrame(t *testing.T) {
 	assert.JSONEq(t, `{"command":"npm test","timeout":8000}`, string(ev.Permission.Input),
 		"input 必须原样保留（allow 的 updatedInput 靠它回填）")
 
-	other := parseClaudeLine(`{"type":"control_request","request_id":"req-2","request":{"subtype":"interrupt"}}`)
+	other := parseClaudeLine([]byte(`{"type":"control_request","request_id":"req-2","request":{"subtype":"interrupt"}}`))
 	assert.Nil(t, other.Permission, "非 can_use_tool 控制帧不产生权限载荷")
 	assert.NotEqual(t, eventPermissionRequest, other.Type)
 }

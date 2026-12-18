@@ -20,7 +20,8 @@ type AuditEntry struct {
 	// Action 是动作封闭词汇：session.start / session.resume / message.send /
 	// session.interrupt / session.stop / permission.request /
 	// permission.decision / permission.remembered / permission.auto_allowed /
-	// policy.denied / pause.activated。
+	// policy.denied / pause.activated / image.fetch（票 54：取图的成功与拒
+	// 绝各一条，只记 id、变体与字节数，不记数据）。
 	Action string `json:"action"`
 	// SessionRowID 是会话行 ID（服务器下发的稳定键）。
 	SessionRowID string `json:"session_row_id,omitempty"`

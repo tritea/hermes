@@ -49,6 +49,14 @@ func normalizeEvent(ev claudeEvent) (msgs []uploadMessage, sessionID string) {
 		return userMessages(ev), ev.SessionID
 	case "result":
 		return resultMessages(ev), ev.SessionID
+	case eventLineSkipped:
+		// 票 54：超限行折一条截断消息（开头 200 字 + …；带图头部折固定文
+		// 案），让网页看到“这一行没丢，只是太大”。会话键照常上报（监视
+		// 器的身份登记靠 line_skipped 的 uuid）。
+		if msg, ok := truncatedLineMessage(ev.Raw); ok {
+			return []uploadMessage{msg}, ev.SessionID
+		}
+		return nil, ev.SessionID
 	default:
 		// system(init/api_retry/hook_*)、stream_event、control_response
 		// 不进消息流：会话键经事件公共字段上报，其余是内部过程。
@@ -89,11 +97,33 @@ func assistantMessages(ev claudeEvent) []uploadMessage {
 	return msgs
 }
 
+// oversizedImageText 是超限行带图头部的固定文案（票 54 评论 2：避免把
+// JSON 头原样糊给用户）。
+const oversizedImageText = "（一张过大的图片，网页不显示）"
+
 // userMessages 折算 user 事件：文本块（stdin 回显或系统注入）照传
-// role=user；tool_result 只留一行摘要；其余块忽略。
+// role=user；tool_result 按票 48 口径；其余块忽略。票 54：图片块先行折成
+// content_type=image 占位（文档顺序计数，n 与取图方同口径），占位排在同
+// 一事件的文本行之前。
 func userMessages(ev claudeEvent) []uploadMessage {
 	var msgs []uploadMessage
+	n := 0
 	for _, b := range ev.Blocks {
+		// 图片占位在前：顶层 image 块与 tool_result 嵌套图片都计入 n
+		// （与 imagefetch 的定位枚举一字不差）。sid/line 缺一不可——占位
+		// 指向不到的图在网页上也无法取。
+		if b.Image != nil {
+			if msg, ok := imagePlaceholderMsg(ev, n, *b.Image); ok {
+				msgs = append(msgs, msg)
+				n++
+			}
+		}
+		for _, img := range b.Images {
+			if msg, ok := imagePlaceholderMsg(ev, n, img); ok {
+				msgs = append(msgs, msg)
+				n++
+			}
+		}
 		switch b.Kind {
 		case "text":
 			if b.Text != "" {
@@ -113,6 +143,53 @@ func userMessages(ev claudeEvent) []uploadMessage {
 		}
 	}
 	return msgs
+}
+
+// imagePlaceholderMsg 折一条图片占位上传消息（role=user，与“工具出错：”
+// 同角色）；sid/line 缺失时跳过。
+func imagePlaceholderMsg(ev claudeEvent, n int, img imageBlock) (uploadMessage, bool) {
+	if ev.SessionID == "" || ev.UUID == "" {
+		return uploadMessage{}, false
+	}
+	text := imagePlaceholder(ev.SessionID, ev.UUID, n, imageMetaOf(img))
+	if text == "" {
+		// 定位材料不合服务端契约：不出坏占位（自检在 imagePlaceholder 内，
+		// 票 54 审查——坏占位会被服务器整帧拒掉且水位不前进）。
+		return uploadMessage{}, false
+	}
+	return uploadMessage{
+		Role:        "user",
+		ContentType: "image",
+		Text:        text,
+	}, true
+}
+
+// truncatedLineMessage 把超限行的保留头部折成一条上传消息（票 54，spec 决
+// 策 63）：行头 8KiB 含 "type":"image" → 固定文案；否则首个 text 字面量的
+// 前 200 字；再否则行头本身的前 200 字。统一“…”收尾；行类型不是
+// user/assistant 时无消息。
+func truncatedLineMessage(head []byte) (uploadMessage, bool) {
+	typ, ok := headField(head, "type")
+	if !ok || (typ != "user" && typ != "assistant") {
+		return uploadMessage{}, false
+	}
+	msg := uploadMessage{Role: typ, ContentType: "text"}
+	if headHasImageType(head) {
+		msg.Text = oversizedImageText
+		return msg, true
+	}
+	if lit, ok := headFirstTextLiteral(head); ok {
+		msg.Text = truncate(jsonUnquote(lit), summaryLimit)
+		return msg, true
+	}
+	msg.Text = truncate(string(head), summaryLimit)
+	return msg, true
+}
+
+// headFirstTextLiteral 取头部里第一个 "text":"…" 字面量（含引号的原始字
+// 段，调用方经 jsonUnquote 解转义）。
+func headFirstTextLiteral(head []byte) (string, bool) {
+	return headString(head, `"text"`)
 }
 
 // stopTurnSubtype 是“代理侧请求的停止”在轮次结束行里的 subtype 文案（票 39

@@ -26,7 +26,7 @@ func TestBaseClaudeArgs_IncludePartialMessages(t *testing.T) {
 // messages.append 权威落库）。
 func TestStreamFold_ForwardsTextDeltaOnly(t *testing.T) {
 	f := &streamFolder{}
-	out := func(line string) (claudeEvent, bool) { return f.fold(parseClaudeLine(line)) }
+	out := func(line string) (claudeEvent, bool) { return f.fold(parseClaudeLine([]byte(line))) }
 
 	// message_start：只更新“当前流 id”，不上传。
 	_, emit := out(`{"type":"stream_event","session_id":"s-1","event":{"type":"message_start","message":{"id":"msg_1"}}}`)
@@ -63,19 +63,19 @@ func TestStreamFold_ForwardsTextDeltaOnly(t *testing.T) {
 func TestStreamFold_TracksCurrentMessageID(t *testing.T) {
 	f := &streamFolder{}
 	// 没有 message_start 就出现的 delta（协议上不应发生）：流 id 空串。
-	ev, emit := f.fold(parseClaudeLine(`{"type":"stream_event","session_id":"s-1","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x"}}}`))
+	ev, emit := f.fold(parseClaudeLine([]byte(`{"type":"stream_event","session_id":"s-1","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x"}}}`)))
 	require.True(t, emit)
 	assert.Empty(t, ev.StreamID)
 
 	// message_start 更新当前流 id。
-	f.fold(parseClaudeLine(`{"type":"stream_event","session_id":"s-1","event":{"type":"message_start","message":{"id":"msg_9"}}}`))
-	ev, emit = f.fold(parseClaudeLine(`{"type":"stream_event","session_id":"s-1","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"y"}}}`))
+	f.fold(parseClaudeLine([]byte(`{"type":"stream_event","session_id":"s-1","event":{"type":"message_start","message":{"id":"msg_9"}}}`)))
+	ev, emit = f.fold(parseClaudeLine([]byte(`{"type":"stream_event","session_id":"s-1","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"y"}}}`)))
 	require.True(t, emit)
 	assert.Equal(t, "msg_9", ev.StreamID)
 
 	// result 清空“当前流 id”。
-	f.fold(parseClaudeLine(`{"type":"result","subtype":"success","session_id":"s-1","result":"done"}`))
-	ev, emit = f.fold(parseClaudeLine(`{"type":"stream_event","session_id":"s-1","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"z"}}}`))
+	f.fold(parseClaudeLine([]byte(`{"type":"result","subtype":"success","session_id":"s-1","result":"done"}`)))
+	ev, emit = f.fold(parseClaudeLine([]byte(`{"type":"stream_event","session_id":"s-1","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"z"}}}`)))
 	require.True(t, emit)
 	assert.Empty(t, ev.StreamID, "轮边界后不得沿用上一轮的流 id")
 }

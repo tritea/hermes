@@ -6,7 +6,7 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -62,7 +62,10 @@ type transcriptMeta struct {
 // transcriptLine 是 jsonl 行的最小视图（transcript 内部格式属于 Claude Code
 // 私有状态，只取需要的字段，不依赖其余结构）。
 type transcriptLine struct {
-	Type      string `json:"type"`
+	Type string `json:"type"`
+	// UUID 是行的身份（票 54）：历史回填的图片占位用行自身 uuid 定位——
+	// fork 复制的文件读到的就是自己的键与行，定位天然自洽（票 54 评论 6）。
+	UUID      string `json:"uuid"`
 	Timestamp string `json:"timestamp"`
 	Message   struct {
 		Role    string          `json:"role"`
@@ -75,41 +78,55 @@ type transcriptLine struct {
 // user 文本消息（content 为字符串或 text 块数组两种形态），按 rune 截断。
 // 读到首条用户文本即停止，不把整份 transcript 读进内存。
 //
-// 返回已解析到的部分元数据与 scanner 的读错误（超长行 ErrTooLong 或底层
-// reader 错误）：调用方保留部分元数据并记日志，不整体失败——单个坏文件
-// 不该拖垮整个可续开列表。created_at 回退值在出错时仍然有效。
+// 票 54：单行超过上限时跳过该行继续找（旧 Scanner 的 4MiB 一超即返，会让
+// 一张截图之后的历史摘要整体丢失）；读错误返回（调用方保留已解析到的元
+// 数据并记日志，不整体失败——单个坏文件不该拖垮整个可续开列表）。
 func parseTranscriptMeta(r io.Reader, fallback time.Time) (transcriptMeta, error) {
 	meta := transcriptMeta{CreatedAt: fallback}
-	scanner := bufio.NewScanner(r)
-	// 单行可能是很长的 tool_result；给足缓冲，避免截断成半行 JSON。
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	lr := newLineReader(r, transcriptMaxLineBytes)
 	const maxLines = 5000
 	first := true
-	for lines := 0; scanner.Scan() && lines < maxLines; lines++ {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+	for lines := 0; lines < maxLines; {
+		line, info, err := lr.Next()
+		if err != nil {
+			if err == io.EOF {
+				return meta, nil
+			}
+			return meta, err
+		}
+		lines++
+		text := bytes.TrimSpace(line)
+		if len(text) == 0 {
 			continue
 		}
 		if first {
 			first = false
-			if ts := transcriptTimestamp(line); !ts.IsZero() {
+			if info.TooLong {
+				// 截断的头部不是合法 JSON：走宽松扫描。
+				if ts := headTimestamp(line); !ts.IsZero() {
+					meta.CreatedAt = ts
+				}
+			} else if ts := transcriptTimestamp(text); !ts.IsZero() {
 				meta.CreatedAt = ts
 			}
 		}
-		if text := firstUserText(line); text != "" {
-			meta.Summary = truncate(text, resumableSummaryLimit)
+		if info.TooLong {
+			// 超限行：不会是（可读的）首条用户文本，跳过继续。
+			continue
+		}
+		if header := firstUserText(text); header != "" {
+			meta.Summary = truncate(header, resumableSummaryLimit)
 			break
 		}
 	}
-	// WHY 显式检查：read 错误/超长行会让 Scan 静默返回 false，若不检查就是
-	// 静默吞错误。保留已解析到的元数据，把错误交给调用方记日志。
-	return meta, scanner.Err()
+	return meta, nil
 }
 
-// transcriptTimestamp 取一行里的 timestamp（RFC3339）；没有或不可解析返回零值。
-func transcriptTimestamp(line string) time.Time {
+// transcriptTimestamp 取一行里的 timestamp（RFC3339）；没有或不可解析返回
+// 零值。入参持行字节（票 54 审查：超长行不做 string 转换）。
+func transcriptTimestamp(line []byte) time.Time {
 	var raw transcriptLine
-	if err := json.Unmarshal([]byte(line), &raw); err != nil || raw.Timestamp == "" {
+	if err := json.Unmarshal(line, &raw); err != nil || raw.Timestamp == "" {
 		return time.Time{}
 	}
 	t, err := time.Parse(time.RFC3339Nano, raw.Timestamp)
@@ -119,11 +136,25 @@ func transcriptTimestamp(line string) time.Time {
 	return t.UTC()
 }
 
+// headTimestamp 取超限行头部的 timestamp（票 54）：截断的头部不是合法 JSON，
+// 走 headField 的宽松扫描。
+func headTimestamp(head []byte) time.Time {
+	v, ok := headField(head, "timestamp")
+	if !ok {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.UTC()
+}
+
 // firstUserText 取一行 user 事件的首条文本；非 user、tool_result 或空文本
 // 返回空串。content 支持纯字符串与 `[{type:"text",text:...}]` 两种形态。
-func firstUserText(line string) string {
+func firstUserText(line []byte) string {
 	var raw transcriptLine
-	if err := json.Unmarshal([]byte(line), &raw); err != nil || raw.Type != "user" {
+	if err := json.Unmarshal(line, &raw); err != nil || raw.Type != "user" {
 		return ""
 	}
 	var s string

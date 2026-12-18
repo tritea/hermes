@@ -211,21 +211,42 @@ type Frame struct {
 	RiskReasons []string `json:"risk_reasons,omitempty"`
 	ClientIP    string   `json:"client_ip,omitempty"`
 	// 票 24 字段：见文件尾“Frame 的票 24 字段”注释块。
-	Auth          *CommandAuth       `json:"auth,omitempty"`
-	Approval      *ApprovalProof     `json:"approval,omitempty"`
-	ProxyFP       string             `json:"proxy_fp,omitempty"`
-	RequireSigned string             `json:"require_signed,omitempty"`
-	Nonce         string             `json:"nonce,omitempty"`
-	ExpiresAt     int64              `json:"expires_at,omitempty"`
-	ProxySig      string             `json:"proxy_sig,omitempty"`
-	DeviceName    string             `json:"device_name,omitempty"`
-	ClientPubKey  string             `json:"client_pubkey,omitempty"`
-	ClientProof   string             `json:"client_proof,omitempty"`
-	DeviceID      string             `json:"device_id,omitempty"`
-	ProxyPubKey   string             `json:"proxy_pubkey,omitempty"`
-	ProxyProof    string             `json:"proxy_proof,omitempty"`
-	PairOK        bool               `json:"ok,omitempty"`
-	Devices       []PairedDeviceView `json:"devices,omitempty"`
+	Auth *CommandAuth `json:"auth,omitempty"`
+	// 以下为票 54 的实时图片字段（只增不改，线上形态见 api.md 第 7.1 节）。
+	// image.fetch：LineID 是占位里的记录行 uuid，ImageIndex 是行内图片块
+	// 序号（0 起），AltClaudeSessionID 是会话行的 claude 会话键（sid 的
+	// 记录文件不在时兜底再试一次），SHA256 是占位里解码后字节的 sha256
+	// （代理侧取到后核对，不符回 image_not_found——契约注释与本字段为
+	// 两侧单一事实源），Variant 是变体词汇，Window 是在途块数
+	// 上限（缺省 ImageFetchWindow）。image.chunk / image.ack：Index 是块
+	// 序号（0 起、request_id 内连续）。image.chunk 首块带 MediaType 与
+	// TotalBytes（该变体输出的总字节数），末块带 Last；Error 是终止错误键
+	// （image.chunk 的封闭词汇，data 为空）。
+	LineID             string             `json:"line_id,omitempty"`
+	ImageIndex         int                `json:"image_index,omitempty"`
+	AltClaudeSessionID string             `json:"alt_claude_session_id,omitempty"`
+	SHA256             string             `json:"sha256,omitempty"`
+	Variant            string             `json:"variant,omitempty"`
+	Window             int                `json:"window,omitempty"`
+	Index              int                `json:"index,omitempty"`
+	Data               string             `json:"data,omitempty"`
+	MediaType          string             `json:"media_type,omitempty"`
+	TotalBytes         int                `json:"total_bytes,omitempty"`
+	Last               bool               `json:"last,omitempty"`
+	Approval           *ApprovalProof     `json:"approval,omitempty"`
+	ProxyFP            string             `json:"proxy_fp,omitempty"`
+	RequireSigned      string             `json:"require_signed,omitempty"`
+	Nonce              string             `json:"nonce,omitempty"`
+	ExpiresAt          int64              `json:"expires_at,omitempty"`
+	ProxySig           string             `json:"proxy_sig,omitempty"`
+	DeviceName         string             `json:"device_name,omitempty"`
+	ClientPubKey       string             `json:"client_pubkey,omitempty"`
+	ClientProof        string             `json:"client_proof,omitempty"`
+	DeviceID           string             `json:"device_id,omitempty"`
+	ProxyPubKey        string             `json:"proxy_pubkey,omitempty"`
+	ProxyProof         string             `json:"proxy_proof,omitempty"`
+	PairOK             bool               `json:"ok,omitempty"`
+	Devices            []PairedDeviceView `json:"devices,omitempty"`
 }
 
 // ResumableSession 是一条本地 transcript 的只读元数据（票 05b、ADR-0014）：

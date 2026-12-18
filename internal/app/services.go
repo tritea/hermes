@@ -397,9 +397,11 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Notices:          noticesSvc,
 		Messages:         agentMessageStore,
 		TurnIdleSettings: settingsSvc,
-		Log:              deps.Log,
-		AuthTimeout:      cfg.Agent.AuthTimeout,
-		MaxUnauthPerIP:   cfg.Agent.MaxUnauthPerIP,
+		// 票 54：实时图片的占位消息读取（agentmessage.Store；取图编排用）。
+		Images:         agentMessageStore,
+		Log:            deps.Log,
+		AuthTimeout:    cfg.Agent.AuthTimeout,
+		MaxUnauthPerIP: cfg.Agent.MaxUnauthPerIP,
 		// 票 05b：代理面板/新建/续开的 Token 行与远程会话行依赖；可续开
 		// 查询的等待上限来自配置（默认 10 秒）。
 		AgentTokens:      tokens,

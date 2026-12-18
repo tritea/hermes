@@ -67,6 +67,9 @@ type SessionConfig struct {
 	// 用默认 30 分钟；测试收窄到毫秒级。零值语义由 pruneSentPromptsLocked
 	// 统一落默认，配置面（security.*）不暴露。
 	SentPromptTTL time.Duration
+	// ImageHourlyLimit 是取图滑动窗口上限的测试缝（票 54）：零值用
+	// imageFetchHourlyLimit（600/h），负数不限——生产不暴露配置面。
+	ImageHourlyLimit int
 	// Security 是本机安全策略（票 23）：零值由 NewSessionManager 统一落
 	// 默认（standard 档、默认 env 白名单、限额 60/h）。
 	Security SecurityConfig
@@ -234,6 +237,10 @@ type SessionManager struct {
 	watchCtx     context.Context
 	watchCancel  context.CancelFunc
 	watchCancels map[string]*watchHandle
+	// images 是票 54 取图的进程内状态（进行中请求表、并发名额、滑动窗口）；
+	// previews 是预览的有界内存缓存。都在 NewSessionManager 构造。
+	images   *imageRegistry
+	previews *previewCache
 }
 
 // NewSessionManager 构造会话管理器；MaxSessions 非正数回默认 3。
@@ -263,6 +270,8 @@ func NewSessionManager(cfg SessionConfig) *SessionManager {
 		watchCtx:     watchCtx,
 		watchCancel:  watchCancel,
 		watchCancels: map[string]*watchHandle{},
+		images:       newImageRegistry(cfg.ImageHourlyLimit),
+		previews:     newPreviewCache(previewCacheMaxEntries, previewCacheMaxBytes, previewCacheTTL),
 	}
 }
 
@@ -336,6 +345,13 @@ func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 	case agentserver.FrameFoldersQuery:
 		// 票 43 增补：目录索引（侧边栏按目录分组的懒加载）；独立 goroutine。
 		m.handleFoldersQuery(frame)
+	case agentserver.FrameImageFetch:
+		// 票 54：取图（策略门在处理器内逐道过）；执行体在独立 goroutine。
+		m.handleImageFetch(frame)
+	case agentserver.FrameImageAck:
+		m.handleImageAck(frame)
+	case agentserver.FrameImageCancel:
+		m.handleImageCancel(frame)
 	default:
 		m.sessionError(frame, "unknown_frame")
 	}
@@ -1011,7 +1027,7 @@ func (m *SessionManager) backfillHistory(sess *managedSession) {
 	if info, statErr := file.Stat(); statErr == nil {
 		fallback = info.ModTime().UTC()
 	}
-	msgs, parseErr := parseTranscriptMessages(file, fallback)
+	msgs, parseErr := parseTranscriptMessages(file, fallback, sess.claudeSID)
 	_ = file.Close()
 	if parseErr != nil {
 		m.cfg.Log.Warn("history backfill truncated", "row_id", sess.rowID, "path", path, "err", parseErr)
@@ -1042,7 +1058,7 @@ func (m *SessionManager) backfillHistory(sess *managedSession) {
 	for _, msg := range msgs {
 		batch = append(batch, agentserver.IncomingMessage{
 			Role:        msg.Role,
-			ContentType: "text",
+			ContentType: msg.ContentType,
 			Text:        msg.Text,
 			CreatedAt:   uploadTime(msg.CreatedAt),
 		})
@@ -1078,7 +1094,9 @@ func (m *SessionManager) backfillHistory(sess *managedSession) {
 	for i := range batch {
 		m.msgSeqCounter++
 		batch[i].Seq = m.msgSeqCounter
-		if batch[i].Role == "user" {
+		if batch[i].Role == "user" && batch[i].ContentType == "text" {
+			// 票 54：占位与工具摘要不进 replay 判定键——回放抑制只对照
+			// 真实用户文本。
 			texts[batch[i].Text] = true
 		}
 	}

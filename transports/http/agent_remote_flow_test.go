@@ -598,7 +598,8 @@ func TestAgentResumeSession_ImportHistoryFlag(t *testing.T) {
 }
 
 // 可续开查询：HTTP 等待 WS 往返；interactive 由服务端按“是否存在 purpose=agent
-// Token 名下的同键会话行”计算，不采信代理上报。
+// Token 名下的同键会话行”计算，不采信代理上报。hook 归属的条目整条剔除（票 47，
+// spec 决策 53：hook 会话归「本机对话」，不进聊天页签的可续开列表）。
 func TestAgentResumable_QueryReportAndInteractive(t *testing.T) {
 	k := testkit.New(t)
 	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "resumable@example.com")
@@ -644,14 +645,17 @@ func TestAgentResumable_QueryReportAndInteractive(t *testing.T) {
 		Folder      string `json:"folder"`
 	}
 	require.NoError(t, json.Unmarshal(env.Data, &items))
-	require.Len(t, items, 3)
+	// hook-sid 虽被代理报上来，但服务端按 purpose=hooks 的归属行把它剔除（票 47）。
+	require.Len(t, items, 2)
 	assert.Equal(t, "agent-sid", items[0].SessionID)
 	assert.False(t, items[0].Interactive, "代理托管的会话原地续开")
 	assert.Equal(t, "代理会话", items[0].DisplayName)
 	assert.Equal(t, "2026-12-09T10:00:00Z", items[0].CreatedAt)
 	assert.Equal(t, remoteFolder, items[0].Folder, "folder 按报告逐条透传（票 13）")
-	assert.True(t, items[1].Interactive, "hook 记录的终端会话必须分叉")
-	assert.True(t, items[2].Interactive, "未记录的会话按终端交互会话处理")
+	for _, item := range items {
+		assert.NotEqual(t, "hook-sid", item.SessionID, "hook 归属的条目不进可续开列表（票 47）")
+	}
+	assert.True(t, items[1].Interactive, "未记录的会话按终端交互会话处理")
 }
 
 // 可续开查询的拒绝：白名单外目录 409，不下发查询帧。

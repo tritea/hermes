@@ -20,10 +20,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -51,12 +53,17 @@ const (
 const watchNoteText = "检测到本机窗口在此对话被接管后仍有写入（已同步到网页）；请勿再用旧窗口继续此对话，以免两边分叉"
 
 // 轮询的读取边界（防炸）：单次轮询最多读 8MB（余下留到下一轮），半行缓冲
-// 超过 4MB 即弃（与票 20 解析器的单行上限一致——超长行本来就不可解析，滞
-// 留只会白占内存）。
+// 上限与票 54 的单行上限一致（72MiB——一张上限原图的单行，滞留是暂时的，
+// 行写完即整行解析）。仍超限的行进入丢弃模式：只找换行、边丢边扫 uuid，
+// 行写完登记身份，绝不把残缺行当新行解析。
 const (
 	maxWatchReadBytes    = 8 << 20
-	maxWatchPartialBytes = 4 << 20
+	maxWatchPartialBytes = maxTranscriptLineBytes
 )
+
+// watchPartialCap 是 pollOnce 用的半行缓冲上限（票 54 的测试缝：生产取
+// maxWatchPartialBytes；测试收窄跑超限丢弃用例）。
+var watchPartialCap = maxWatchPartialBytes
 
 // watchLineHead 是监视判定用的一行 transcript 头部视图（只取需要的字段，
 // content 与其余结构不进内存视图——正文只在外部行上传时经票 20 的解析器）。
@@ -85,8 +92,14 @@ type transcriptWatcher struct {
 	// 重，不会重复上传）。
 	offset int64
 	// partial 是半行缓冲：无换行符的残缺尾行留到下次轮询补齐后整行处理；
-	// 上限 maxWatchPartialBytes（超限弃行记日志）。
-	partial string
+	// 上限 maxWatchPartialBytes（超限转入丢弃模式：只找换行，边丢边扫
+	// uuid——票 54 起图片单行可达 66MiB，滞留是暂时的）。
+	partial []byte
+	// skipping 标记“正在丢弃一条超过 maxWatchPartialBytes 的行”（票 54）：
+	// 置位后每轮只找换行符、丢弃字节并扫描 uuid，行写完登记身份、恢复正
+	// 常解析；残缺行绝不当作新行去解析。scan 是丢弃期的 uuid 扫描器。
+	skipping bool
+	scan     uuidScanner
 	// pending 是挂起观察中的行（票 40，spec 决策 48）：身份未知、也没被
 	// “已发提示”认领的行不再当场判外部——观察期内 stdout 事件把 uuid 注册
 	// 进 known 即静默丢弃（自己子进程的行），滞留超过观察期仍未注册才判外
@@ -268,7 +281,8 @@ func (w *transcriptWatcher) pollOnce() {
 	}
 	if size < w.offset {
 		w.offset = 0 // 截断/重建：从头重读；known 集合保证不重复上传
-		w.partial = ""
+		w.partial = nil
+		w.skipping = false
 	}
 	// 单轮读取上限：增量太大时分轮消化（offset 只按读到的字节推进，剩余留
 	// 到下一轮；行与行之间在字节层面切分，不会读出半条帧）。
@@ -282,20 +296,78 @@ func (w *transcriptWatcher) pollOnce() {
 		w.flushForeign(foreign)
 		return
 	}
-	lines, rest := splitTranscriptChunk(w.partial + newBytes)
+	w.offset += int64(len(newBytes))
+	// 票 54：上一轮开始的丢弃模式——只找换行、边丢边扫 uuid；行写完登记
+	// 身份，剩下的字节回到正常解析。
+	if w.skipping {
+		newBytes = w.consumeSkipped(sid, newBytes)
+		if len(newBytes) == 0 {
+			w.flushForeign(foreign)
+			return
+		}
+	}
+	lines, rest := splitTranscriptChunk(append(w.partial, newBytes...))
 	// 字节记账：本轮读到的文件字节全部计入已消费——半行尾也在这批字节里，
 	// 只是挪进 partial 缓冲等补齐，下一轮从新的 offset 续读，不会重读重拼。
-	w.offset += int64(len(newBytes))
-	if len(rest) > maxWatchPartialBytes {
-		// 半行缓冲超限（旧窗口写出了超长的单行）：与票 20 解析器的单行上限
-		// 同一取舍——该行本来就不可解析，滞留只会白占内存，弃行记日志。
-		m.cfg.Log.Warn("transcript watch dropped oversized partial line",
+	// 票 54：整行就超过上限的行同样丢弃（监视器不产截断消息——本机窗口写
+	// 入的超长行按票 54 待决问题 9 的口径只丢记日志），uuid 照样登记。
+	kept := lines[:0]
+	for _, line := range lines {
+		if len(line) > watchPartialCap {
+			m.cfg.Log.Warn("transcript watch skipped oversized line",
+				"row_id", w.sess.rowID, "bytes", len(line))
+			sc := uuidScanner{}
+			sc.feed(line)
+			w.registerSkippedUUID(sid, sc.value)
+			continue
+		}
+		kept = append(kept, line)
+	}
+	lines = kept
+	if len(rest) > watchPartialCap {
+		// 半行缓冲超限（单行超过上限）：转入丢弃模式——只找换行符、丢弃
+		// 字节并扫描 uuid（行写完登记身份，绝不误判成本机窗口写入或外来
+		// 行），记一次 Warn。
+		m.cfg.Log.Warn("transcript watch skipping oversized line",
 			"row_id", w.sess.rowID, "bytes", len(rest))
-		rest = ""
+		w.skipping = true
+		w.scan = uuidScanner{}
+		rest = nil
 	}
 	w.partial = rest
 	fallback := info.ModTime().UTC()
 	w.classify(sid, lines, fallback, foreign)
+}
+
+// consumeSkipped 在丢弃模式里消化一轮新字节：找换行符，行写完即登记 uuid
+// 并退出丢弃模式，返回换行之后的剩余字节（正常解析）；没有换行返回空。
+func (w *transcriptWatcher) consumeSkipped(sid string, chunk []byte) []byte {
+	idx := bytes.IndexByte(chunk, '\n')
+	if idx < 0 {
+		w.scan.feed(chunk)
+		return nil
+	}
+	w.scan.feed(chunk[:idx])
+	w.registerSkippedUUID(sid, w.scan.value)
+	w.skipping = false
+	w.scan = uuidScanner{}
+	return chunk[idx+1:]
+}
+
+// registerSkippedUUID 把丢弃的超限行 uuid 登记进 known 集合（自己子进程的
+// 行因此不被误判，外来行也不产生消息——超限行不进对话时间线）；空 uuid
+// 跳过。
+func (w *transcriptWatcher) registerSkippedUUID(_ string, uuid string) {
+	if uuid == "" {
+		return
+	}
+	m := w.mgr
+	m.mu.Lock()
+	if w.sess.known == nil {
+		w.sess.known = map[string]bool{}
+	}
+	w.sess.known[uuid] = true
+	m.mu.Unlock()
 }
 
 // settlePending 复核挂起中的行（票 40，spec 决策 48）：uuid 已进 known 的
@@ -334,10 +406,14 @@ func (w *transcriptWatcher) settlePending() []watchLine {
 }
 
 // flushForeign 把本轮复核浮出的外部行上传（票 40：提前返回的轮询出口也要
-// 浮出 pending；无浮出即空操作）。
+// 浮出 pending；无浮出即空操作）。sid 取会话当前键（监视目标文件）。
 func (w *transcriptWatcher) flushForeign(foreign []watchLine) {
 	if len(foreign) > 0 {
-		w.uploadForeign(foreign, w.mgr.cfg.Clock.Now())
+		m := w.mgr
+		m.mu.Lock()
+		sid := w.sess.claudeSID
+		m.mu.Unlock()
+		w.uploadForeign(foreign, w.mgr.cfg.Clock.Now(), sid)
 	}
 }
 
@@ -359,7 +435,7 @@ func (w *transcriptWatcher) dropPending() {
 // resetTarget 重置到当前目标的现状：偏移取当前文件大小（读不到按 0——新会
 // 话的文件还没创建，此后的全部写入都按增量处理）。
 func (w *transcriptWatcher) resetTarget() {
-	w.partial = ""
+	w.partial = nil
 	m := w.mgr
 	m.mu.Lock()
 	cwd, sid := w.sess.cwd, w.sess.claudeSID
@@ -376,43 +452,44 @@ func (w *transcriptWatcher) resetTarget() {
 }
 
 // readRange 读文件的 [off, off+n) 字节段。
-func (w *transcriptWatcher) readRange(path string, off, n int64) (string, error) {
+func (w *transcriptWatcher) readRange(path string, off, n int64) ([]byte, error) {
 	if n <= 0 {
-		return "", nil
+		return nil, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("open transcript for watch: %w", err)
 	}
 	defer f.Close()
 	seg := io.NewSectionReader(f, off, n)
 	data, err := io.ReadAll(seg)
 	if err != nil {
-		return "", err
+		return nil, fmt.Errorf("read transcript range for watch: %w", err)
 	}
-	return string(data), nil
+	return data, nil
 }
 
 // splitTranscriptChunk 把一段新增字节折成完整行（残缺尾行留在 rest，等下次
 // 轮询补齐）。空白行丢弃；行尾空白（\r）一并去掉（Windows 写入可能是 \r\n）。
-func splitTranscriptChunk(chunk string) (lines []string, rest string) {
-	if chunk == "" {
-		return nil, ""
+func splitTranscriptChunk(chunk []byte) (lines [][]byte, rest []byte) {
+	if len(chunk) == 0 {
+		return nil, nil
 	}
-	parts := strings.Split(chunk, "\n")
+	parts := bytes.Split(chunk, []byte("\n"))
 	rest = parts[len(parts)-1] // 最后一段没有换行符：半行
 	for _, line := range parts[:len(parts)-1] {
-		line = strings.TrimSpace(line)
-		if line != "" {
+		line = bytes.TrimSpace(line)
+		if len(line) != 0 {
 			lines = append(lines, line)
 		}
 	}
 	return lines, rest
 }
 
-// watchLine 是一行新增字节的判定材料。
+// watchLine 是一行新增字节的判定材料。raw 持整行字节（票 54 起可达 66MiB
+// ——仅在外部行上传与身份判定时短暂存在）。
 type watchLine struct {
-	raw      string
+	raw      []byte
 	identity string // uuid；行内无 uuid 时退化为整行哈希（跨轮询稳定）
 	isUser   bool   // user 行：文本可对“已发提示”匹配（票 38）
 	known    bool   // 判定时身份已在 known 集合（自己子进程的行/已处理过）
@@ -431,12 +508,12 @@ type watchLine struct {
 // 截断重读时不重复处理）；挂起中的行身份不入集合（自己的 stdout 事件晚到
 // 时仍能被看到）。settled 是本轮复核浮出的 pending 行，与本轮新增的外部行
 // 同批上传（transcript/firstSeen 顺序）。
-func (w *transcriptWatcher) classify(sid string, lines []string, fallback time.Time, settled []watchLine) {
+func (w *transcriptWatcher) classify(sid string, lines [][]byte, fallback time.Time, settled []watchLine) {
 	foreign := append([]watchLine(nil), settled...) // 票 40：pending 浮出与本轮新增同批上传
 	if len(lines) == 0 {
 		// 本轮没有新增完整行：pending 复核的浮出照常上传（票 40）。
 		if len(foreign) > 0 {
-			w.uploadForeign(foreign, fallback)
+			w.uploadForeign(foreign, fallback, sid)
 		}
 		return
 	}
@@ -452,7 +529,7 @@ func (w *transcriptWatcher) classify(sid string, lines []string, fallback time.T
 	}
 	for _, raw := range lines {
 		var head watchLineHead
-		if err := json.Unmarshal([]byte(raw), &head); err != nil {
+		if err := json.Unmarshal(raw, &head); err != nil {
 			// 损坏行：不可解析就不可上传，也不占身份——记日志跳过（半行已在
 			// 字节层面留到下次；这里的坏行是“整行但不合法 JSON”）。
 			m.cfg.Log.Warn("transcript watch skipped corrupt line",
@@ -540,31 +617,31 @@ func (w *transcriptWatcher) classify(sid string, lines []string, fallback time.T
 		m.mu.Unlock()
 	}
 	if len(foreign) > 0 {
-		w.uploadForeign(foreign, fallback)
+		w.uploadForeign(foreign, fallback, sid)
 	}
 }
 
 // watchLineIdentity 计算行的身份键：uuid 优先（自己事件的注册键与之同源）；
-// 行内无 uuid 时退化为整行 SHA-256（跨轮询稳定，去重仍成立）。
-func watchLineIdentity(raw, uuid string) string {
+// 行内无 uuid 时退化为整行 SHA-256（跨轮询稳定，去重仍成立）。raw 持行字节
+// （票 54 审查：哈希直吃 []byte，不为身份键复制整行）。
+func watchLineIdentity(raw []byte, uuid string) string {
 	if uuid != "" {
 		return uuid
 	}
-	sum := sha256.Sum256([]byte(raw))
+	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
 // transcriptUserTexts 用与上传同一套解析器（票 20）取一行 transcript 的
 // user 文本（票 38）：监视器的“已发提示”匹配与外部行上传看的是同一个文
 // 本视图，两处解析漂移会让认领失真。返回各 text 块的 TrimSpace 结果（空
-// 文本跳过——空白文本不登记也不认领）；user 行里的 tool_result 折出的摘
-// 要（“工具结果：…”）也在其中——它永远不可能等于已发提示，匹配自然落
-// 空，无副作用。
-func transcriptUserTexts(raw string) []string {
-	msgs, _ := parseTranscriptMessages(strings.NewReader(raw), time.Time{})
+// 文本跳过——空白文本不登记也不认领）。票 54：只看 ContentType=="text"，
+// 占位与摘要不进认领材料（决策 64 起工具摘要已不上传，材料里本就不该有）。
+func transcriptUserTexts(raw []byte) []string {
+	msgs, _ := parseTranscriptMessages(bytes.NewReader(raw), time.Time{}, "")
 	var texts []string
 	for _, msg := range msgs {
-		if msg.Role != "user" {
+		if msg.Role != "user" || msg.ContentType != "text" {
 			continue
 		}
 		if t := strings.TrimSpace(msg.Text); t != "" {
@@ -588,11 +665,11 @@ var transcriptOnlyAssistantTexts = map[string]bool{
 
 // transcriptAssistantTexts 取一行 transcript 的 assistant 文本（与上传同一
 // 套解析器；TrimSpace、空文本跳过）——transcript-only 合成行的识别材料。
-func transcriptAssistantTexts(raw string) []string {
-	msgs, _ := parseTranscriptMessages(strings.NewReader(raw), time.Time{})
+func transcriptAssistantTexts(raw []byte) []string {
+	msgs, _ := parseTranscriptMessages(bytes.NewReader(raw), time.Time{}, "")
 	var texts []string
 	for _, msg := range msgs {
-		if msg.Role != "assistant" {
+		if msg.Role != "assistant" || msg.ContentType != "text" {
 			continue
 		}
 		if t := strings.TrimSpace(msg.Text); t != "" {
@@ -605,7 +682,7 @@ func transcriptAssistantTexts(raw string) []string {
 // isTranscriptOnlyAssistantLine 报告一行 assistant 是否是“只写 transcript、
 // 从不上 stdout”的 CLI 合成行：正文（同一套解析器，TrimSpace）命中已知清
 // 单即真。
-func isTranscriptOnlyAssistantLine(raw string) bool {
+func isTranscriptOnlyAssistantLine(raw []byte) bool {
 	for _, text := range transcriptAssistantTexts(raw) {
 		if transcriptOnlyAssistantTexts[text] {
 			return true
@@ -615,23 +692,24 @@ func isTranscriptOnlyAssistantLine(raw string) bool {
 }
 
 // uploadForeign 把一批外部行按票 20 的解析规则折算上传：只取 user/assistant
-// 文本（thinking/内部结构跳过、tool 折摘要，与回填同一套），role 随行、原
-// timestamp，逐条带 origin=local_window；首个批次先插一条 role=system 分叉
-// 提示（每会话一次），并落一条 watch.foreign_write 审计。
-func (w *transcriptWatcher) uploadForeign(lines []watchLine, fallback time.Time) {
+// 文本与图片占位（thinking/内部结构跳过、tool 折摘要，与回填同一套），role
+// 随行、原 timestamp，逐条带 origin=local_window（图片占位同样标注本机窗口
+// 来源）；首个批次先插一条 role=system 分叉提示（每会话一次），并落一条
+// watch.foreign_write 审计。sid 是本次轮询的目标文件键（占位定位材料）。
+func (w *transcriptWatcher) uploadForeign(lines []watchLine, fallback time.Time, sid string) {
 	m := w.mgr
 	// 复用票 20 的解析器：坏行/空行/非文本内容在解析器内跳过（与回填同一
 	// 取舍：解析出错保留已解析部分）。
-	joined := make([]string, 0, len(lines))
+	joined := make([][]byte, 0, len(lines))
 	for _, line := range lines {
 		joined = append(joined, line.raw)
 	}
-	msgs, parseErr := parseTranscriptMessages(strings.NewReader(strings.Join(joined, "\n")), fallback)
+	msgs, parseErr := parseTranscriptMessages(bytes.NewReader(bytes.Join(joined, []byte("\n"))), fallback, sid)
 	if parseErr != nil {
 		m.cfg.Log.Warn("transcript watch batch truncated", "row_id", w.sess.rowID, "err", parseErr)
 	}
 	if len(msgs) == 0 {
-		return // 没有可上传文本（thinking-only 等）：不出帧
+		return // 没有可上传内容（thinking-only 等）：不出帧
 	}
 	m.mu.Lock()
 	sendNote := !w.notified
@@ -650,7 +728,7 @@ func (w *transcriptWatcher) uploadForeign(lines []watchLine, fallback time.Time)
 		m.msgSeqCounter++
 		batch = append(batch, agentserver.IncomingMessage{
 			Role:        msg.Role,
-			ContentType: "text",
+			ContentType: msg.ContentType,
 			Text:        msg.Text,
 			Seq:         m.msgSeqCounter,
 			CreatedAt:   uploadTime(msg.CreatedAt),

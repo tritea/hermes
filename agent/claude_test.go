@@ -16,16 +16,16 @@ import (
 // 字符串/块数组/错误）、result（成功/错误）。
 func TestParseClaudeLine(t *testing.T) {
 	t.Run("system init 记会话键", func(t *testing.T) {
-		ev := parseClaudeLine(`{"type":"system","subtype":"init","session_id":"s-1","claude_code_version":"2.1.91"}`)
+		ev := parseClaudeLine([]byte(`{"type":"system","subtype":"init","session_id":"s-1","claude_code_version":"2.1.91"}`))
 		assert.Equal(t, "system", ev.Type)
 		assert.Equal(t, "init", ev.Subtype)
 		assert.Equal(t, "s-1", ev.SessionID)
 	})
 
 	t.Run("assistant 文本与工具块", func(t *testing.T) {
-		ev := parseClaudeLine(`{"type":"assistant","session_id":"s-1","message":{"role":"assistant","content":[
+		ev := parseClaudeLine([]byte(`{"type":"assistant","session_id":"s-1","message":{"role":"assistant","content":[
 			{"type":"text","text":"回答文本"},
-			{"type":"tool_use","id":"call_1","name":"Bash","input":{"command":"sleep 8 && echo MID1","timeout":8000}}]}}`)
+			{"type":"tool_use","id":"call_1","name":"Bash","input":{"command":"sleep 8 && echo MID1","timeout":8000}}]}}`))
 		require.Len(t, ev.Blocks, 2)
 		assert.Equal(t, "text", ev.Blocks[0].Kind)
 		assert.Equal(t, "回答文本", ev.Blocks[0].Text)
@@ -35,7 +35,7 @@ func TestParseClaudeLine(t *testing.T) {
 	})
 
 	t.Run("user 回显带 isReplay", func(t *testing.T) {
-		ev := parseClaudeLine(`{"type":"user","isReplay":true,"session_id":"s-1","message":{"role":"user","content":[{"type":"text","text":"第一条"}]}}`)
+		ev := parseClaudeLine([]byte(`{"type":"user","isReplay":true,"session_id":"s-1","message":{"role":"user","content":[{"type":"text","text":"第一条"}]}}`))
 		assert.Equal(t, "user", ev.Type)
 		assert.True(t, ev.IsReplay)
 		require.Len(t, ev.Blocks, 1)
@@ -43,22 +43,22 @@ func TestParseClaudeLine(t *testing.T) {
 	})
 
 	t.Run("tool_result 字符串与块数组", func(t *testing.T) {
-		ev := parseClaudeLine(`{"type":"user","session_id":"s-1","message":{"content":[
-			{"type":"tool_result","tool_use_id":"call_1","content":"MID1"}]}}`)
+		ev := parseClaudeLine([]byte(`{"type":"user","session_id":"s-1","message":{"content":[
+			{"type":"tool_result","tool_use_id":"call_1","content":"MID1"}]}}`))
 		require.Len(t, ev.Blocks, 1)
 		assert.Equal(t, "tool_result", ev.Blocks[0].Kind)
 		assert.Equal(t, "MID1", ev.Blocks[0].Text)
 
-		ev = parseClaudeLine(`{"type":"user","session_id":"s-1","message":{"content":[
-			{"type":"tool_result","tool_use_id":"call_2","is_error":true,"content":[{"type":"text","text":"Exit code 137\n[Request interrupted by user for tool use]"}]}]}}`)
+		ev = parseClaudeLine([]byte(`{"type":"user","session_id":"s-1","message":{"content":[
+			{"type":"tool_result","tool_use_id":"call_2","is_error":true,"content":[{"type":"text","text":"Exit code 137\n[Request interrupted by user for tool use]"}]}]}}`))
 		require.Len(t, ev.Blocks, 1)
 		assert.True(t, ev.Blocks[0].IsError)
 		assert.Contains(t, ev.Blocks[0].Text, "Exit code 137")
 	})
 
 	t.Run("result 成功与错误", func(t *testing.T) {
-		ev := parseClaudeLine(`{"type":"result","subtype":"success","session_id":"s-1","is_error":false,
-			"duration_ms":3300,"num_turns":2,"result":"最终文本","stop_reason":"end_turn"}`)
+		ev := parseClaudeLine([]byte(`{"type":"result","subtype":"success","session_id":"s-1","is_error":false,
+			"duration_ms":3300,"num_turns":2,"result":"最终文本","stop_reason":"end_turn"}`))
 		assert.Equal(t, "result", ev.Type)
 		assert.Equal(t, "success", ev.Subtype)
 		assert.False(t, ev.IsError)
@@ -66,16 +66,16 @@ func TestParseClaudeLine(t *testing.T) {
 		assert.Equal(t, int64(3300), ev.DurationMS)
 		assert.Equal(t, "最终文本", ev.ResultText)
 
-		ev = parseClaudeLine(`{"type":"result","subtype":"error_during_execution","session_id":"s-1","is_error":true,
-			"num_turns":0,"errors":["No conversation found with session ID: x"]}`)
+		ev = parseClaudeLine([]byte(`{"type":"result","subtype":"error_during_execution","session_id":"s-1","is_error":true,
+			"num_turns":0,"errors":["No conversation found with session ID: x"]}`))
 		assert.True(t, ev.IsError)
 		require.Len(t, ev.Errors, 1)
 	})
 
 	t.Run("未知类型与畸形行不崩溃", func(t *testing.T) {
-		ev := parseClaudeLine(`{"type":"stream_event","session_id":"s-1","event":{"type":"message_start"}}`)
+		ev := parseClaudeLine([]byte(`{"type":"stream_event","session_id":"s-1","event":{"type":"message_start"}}`))
 		assert.Equal(t, "stream_event", ev.Type)
-		ev = parseClaudeLine(`这不是 JSON`)
+		ev = parseClaudeLine([]byte(`这不是 JSON`))
 		assert.Empty(t, ev.Type)
 	})
 }
@@ -84,8 +84,8 @@ func TestParseClaudeLine(t *testing.T) {
 // 54 B）——参数可能是整段代码/命令/大文件内容，完整 input 永远留在本机。
 func TestNormalizeEvent_ToolUseNameOnly(t *testing.T) {
 	long := strings.Repeat("长", 300)
-	ev := parseClaudeLine(`{"type":"assistant","session_id":"s-1","message":{"content":[
-		{"type":"tool_use","name":"Write","input":{"file_path":"C:/secret/x.md","content":"` + long + `","opts":{"a":1}}}]}}`)
+	ev := parseClaudeLine([]byte(`{"type":"assistant","session_id":"s-1","message":{"content":[
+		{"type":"tool_use","name":"Write","input":{"file_path":"C:/secret/x.md","content":"` + long + `","opts":{"a":1}}}]}}`))
 	msgs, _ := normalizeEvent(ev)
 	require.Len(t, msgs, 1)
 	assert.Equal(t, "assistant", msgs[0].Role)
@@ -97,9 +97,9 @@ func TestNormalizeEvent_ToolUseNameOnly(t *testing.T) {
 
 // 归一化：thinking 块不上传（内部推理不出代理）。
 func TestNormalizeEvent_ThinkingSkipped(t *testing.T) {
-	ev := parseClaudeLine(`{"type":"assistant","session_id":"s-1","message":{"content":[
+	ev := parseClaudeLine([]byte(`{"type":"assistant","session_id":"s-1","message":{"content":[
 		{"type":"thinking","thinking":"内部推理内容","signature":"sig"},
-		{"type":"text","text":"可见回答"}]}}`)
+		{"type":"text","text":"可见回答"}]}}`))
 	msgs, _ := normalizeEvent(ev)
 	require.Len(t, msgs, 1)
 	assert.Equal(t, "可见回答", msgs[0].Text)

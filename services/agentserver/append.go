@@ -43,6 +43,10 @@ func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame,
 	case FrameFoldersReport:
 		// 目录索引的回报（票 43 增补）：与其余报告同一投递/清理模式。
 		return s.handleFoldersReport(tok, frame, watermark)
+	case FrameImageChunk:
+		// 实时图片块（票 54）：投递给等待中的取图请求；未知/已结束的
+		// request_id 记日志丢弃（水位照常推进）。
+		return s.handleImageChunk(tok, frame, watermark)
 	case FramePairResult:
 		// 配对回执（票 24）：投递给等待中的配对端点；迟到/未知丢弃（水
 		// 位照常推进）。
@@ -111,6 +115,16 @@ func (s *Service) handleAppend(ctx context.Context, tok model.APIToken, frame Fr
 		// 收（与 role/content_type 同一校验口径——封闭词汇只增不改）。
 		if !model.IsValidAgentMessageOrigin(m.Origin) {
 			return s.invalidFrame(frame)
+		}
+		// 票 54（ADR-0015）：content_type=image 的消息只允许携带占位 JSON
+		// （≤ ImagePlaceholderMaxBytes 且能严格解析）——图片字节永远不进
+		// 服务器，防有 bug 的代理把 base64 塞进来。
+		if m.ContentType == model.AgentMessageContentTypeImage {
+			if err := validateImagePlaceholderText(m.Text); err != nil {
+				s.log.Warn("rejected invalid image placeholder",
+					"token_id", tok.ID, "session_id", frame.ClaudeSessionID, "err", err)
+				return s.invalidFrame(frame)
+			}
 		}
 		msgs = append(msgs, model.AgentMessage{
 			Role:        m.Role,

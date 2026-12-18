@@ -5,6 +5,7 @@ package session_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,10 +19,18 @@ func (h *harness) seedToken(t *testing.T, userID, purpose string) string {
 	t.Helper()
 	id := newID()
 	require.NoError(t, h.DB.Create(&model.APIToken{
-		ID: id, UserID: userID, Name: purpose, PublicID: newID()[:16],
+		ID: id, UserID: userID, Name: purpose, PublicID: publicID(),
 		SecretHash: []byte("hash"), Purpose: purpose, CreatedAt: h.Clock.Now(),
 	}).Error)
 	return id
+}
+
+// publicID 生成 16 字符的 public_id：先去掉 UUID 的连字符再截——
+// 直接截 UUIDv7 字符串的前 16 位只含 1 个随机十六进制位（其余是时间戳
+// 与版本位），同一毫秒内连建几个 Token 会有约 1/16 的概率撞唯一索引，
+// 让测试随机失败。
+func publicID() string {
+	return strings.ReplaceAll(newID(), "-", "")[:16]
 }
 
 // seedSessionKey 落一条带 claude 会话键的会话行。

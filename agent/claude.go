@@ -4,7 +4,7 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -84,6 +84,9 @@ type claudeEvent struct {
 	// Permission 非 nil 时这是一条 can_use_tool 权限请求控制帧（票 03）：
 	// 会话循环据此转发服务器并等待决策回执。
 	Permission *permissionAsk
+	// Raw 是 line_skipped 事件的超限行头（票 54）：截断消息从头部折出；
+	// 正常事件不填（正文经 Blocks 视图）。
+	Raw []byte
 	// 以下为 stream_event 行折算的实时增量字段（票 07）。
 	// StreamKind 是内嵌事件的 type（message_start/content_block_delta/...）。
 	StreamKind string
@@ -100,13 +103,17 @@ type claudeEvent struct {
 	StreamID string
 }
 
-// claudeBlock 是 message.content 里的一个块（research 第 2 节）。
+// claudeBlock 是 message.content 里的一个块（research 第 2 节）。票 54 起
+// 图片块一并带出：Image 是顶层 image 块，Images 是 tool_result.content[]
+// 里的嵌套图片块（文档顺序）；占位上传在 upload.go 折算。
 type claudeBlock struct {
-	Kind      string         // text / tool_use / tool_result / thinking
+	Kind      string         // text / tool_use / tool_result / thinking / image
 	Text      string         // text 与 tool_result 的文本
 	ToolName  string         // tool_use 的工具名
 	ToolInput map[string]any // tool_use 的 input（只做摘要，不上传完整值）
 	IsError   bool           // tool_result 的 is_error
+	Image     *imageBlock    // 顶层 image 块（票 54）
+	Images    []imageBlock   // tool_result 的嵌套图片块（票 54，文档顺序）
 }
 
 // claudeStdoutLine 是 stdout 逐行 JSON 的原始形态（只声明用到的字段）。
@@ -127,7 +134,8 @@ type claudeStdoutLine struct {
 		Input     json.RawMessage `json:"input"`
 		ToolUseID string          `json:"tool_use_id"`
 	} `json:"request"`
-	// Message 是 assistant/user 的消息体。
+	// Message 是 assistant/user 的消息体。块视图带 Source（票 54）：image
+	// 块的 base64 source 以 RawMessage 承接（不二次复制 base64 字符串）。
 	Message struct {
 		Content []struct {
 			Type    string          `json:"type"`
@@ -136,6 +144,7 @@ type claudeStdoutLine struct {
 			Input   map[string]any  `json:"input"`
 			IsError bool            `json:"is_error"`
 			Content json.RawMessage `json:"content"` // tool_result 的字符串或块数组
+			Source  json.RawMessage `json:"source"`  // image 块的 base64 source（票 54）
 		} `json:"content"`
 	} `json:"message"`
 	// Event 是 stream_event 的内嵌事件体（--include-partial-messages，票 07）：
@@ -159,10 +168,12 @@ type claudeStdoutLine struct {
 }
 
 // parseClaudeLine 把 stdout 的一行 JSON 解析成代理视图；解析失败的行按
-// 空事件处理（CLI 升级可能新增事件类型，代理不因未知行崩溃）。
-func parseClaudeLine(line string) claudeEvent {
+// 空事件处理（CLI 升级可能新增事件类型，代理不因未知行崩溃）。入参持行
+// 字节（票 54 审查：超长行可达 66MiB，string 转换是整行副本——json 直解
+// []byte，全程不复制）。
+func parseClaudeLine(line []byte) claudeEvent {
 	var raw claudeStdoutLine
-	if err := json.Unmarshal([]byte(line), &raw); err != nil {
+	if err := json.Unmarshal(line, &raw); err != nil {
 		return claudeEvent{}
 	}
 	ev := claudeEvent{
@@ -206,6 +217,22 @@ func parseClaudeLine(line string) claudeEvent {
 		block := claudeBlock{Kind: b.Type, Text: b.Text, ToolName: b.Name, ToolInput: b.Input, IsError: b.IsError}
 		if b.Type == "tool_result" && b.Text == "" && len(b.Content) > 0 {
 			block.Text = toolResultText(b.Content)
+		}
+		// 票 54：图片块按同一枚举规则带出（顶层 image / tool_result 嵌套）；
+		// 占位的折算在 upload.go。
+		if b.Type == "image" && len(b.Source) > 0 {
+			var src imageSource
+			if err := json.Unmarshal(b.Source, &src); err == nil {
+				// 只认 base64 source（与枚举口径一致，审查发现）。
+				if img, ok := imageBlockOfSource(&src); ok {
+					block.Image = &img
+				}
+			}
+		}
+		if b.Type == "tool_result" && len(b.Content) > 0 {
+			if imgs, ok := contentImages(b.Content); ok {
+				block.Images = imgs
+			}
 		}
 		ev.Blocks = append(ev.Blocks, block)
 	}
@@ -397,24 +424,61 @@ func claudeArgs(kind string, sessionID string) []string {
 	return nil
 }
 
+// liveMaxLineBytes 是 stdout 单行的读取上限（票 54 的测试缝）：生产取
+// maxTranscriptLineBytes（72MiB，装得下一张上限原图的单行）；超限行折成
+// line_skipped 事件（uuid 从丢弃流里扫描登记），读取继续——旧的 Scanner
+// 一超即停摆，一行大图会让之后的事件全部丢失。
+var liveMaxLineBytes = maxTranscriptLineBytes
+
+// eventLineSkipped 是“超限行被跳过”的代理内部事件类型（票 54，不进
+// agentserver 的封闭词汇；会话层据它登记行身份并折一条截断消息）。
+const eventLineSkipped = "line_skipped"
+
 // readEvents 逐行读 stdout 并解析；行事件进 Events。退出后关闭 Events。
-// WHY 用大缓冲 Scanner：tool_result 的行可以非常大，默认 64KiB 会把
-// 长结果行截断成两半，解析失败等于丢事件。
+// WHY lineReader 而不是 Scanner（票 54）：Scanner 超限即停——一张大图之后
+// 的权限请求、result 全部读不到。超限行折成 line_skipped（带扫描出的
+// uuid），后续行照常。
 func (p *claudeProcess) readEvents(stdout io.Reader) {
+	p.readEventsFrom(stdout, liveMaxLineBytes)
+}
+
+// readEventsFrom 是 readEvents 的可注入形态（上限作参数，测试收窄跑超限
+// 用例）。
+func (p *claudeProcess) readEventsFrom(stdout io.Reader, maxLineBytes int) {
 	defer close(p.events)
 	defer func() {
 		if p.readerDone != nil {
 			close(p.readerDone)
 		}
 	}()
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 1024*1024), 16*1024*1024)
+	lr := newLineReader(stdout, maxLineBytes)
 	// “当前流 id”是 readEvents 的行间状态（票 07）：放在这里而不是解析
 	// 函数里，保持 parseClaudeLine 与 streamFolder 都是纯函数可测。
 	folder := &streamFolder{}
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.TrimSpace(line) == "" {
+	for {
+		line, info, err := lr.Next()
+		if err != nil {
+			if err != io.EOF {
+				// 读错误不能静默截流：记一条 Warn 便于排障。事件流语义不变
+				// ——Events 仍由 defer 关闭，会话循环按进程退出/收尾路径处理。
+				slog.Default().Warn("claude stdout read stopped", "err", err)
+			}
+			return
+		}
+		if info.TooLong {
+			// 超限行（票 54）：折成 line_skipped 事件——uuid 从丢弃流里扫
+			// 出（行头里没有它），会话层据此登记身份并上传一条截断消息；
+			// 后面的行照常读。Raw 是保留的行头（截断消息的材料）。
+			slog.Default().Warn("claude stdout line over limit, skipped", "bytes", len(line), "uuid", info.UUID)
+			folded, emit := folder.fold(claudeEvent{
+				Type: eventLineSkipped,
+				UUID: info.UUID,
+				Raw:  line,
+			})
+			p.deliver(folded, emit)
+			continue
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		ev := parseClaudeLine(line)
@@ -422,29 +486,27 @@ func (p *claudeProcess) readEvents(stdout io.Reader) {
 			continue // 未知/畸形行：不进事件流（诊断靠日志，不在协议里）
 		}
 		folded, emit := folder.fold(ev)
-		if !emit || folded.Type == "" {
-			continue // 折算后不上传的流事件
-		}
-		// 票 42 Fix A：先做一次非阻塞投递——done 关闭后缓冲仍可能有空位，
-		// 旧实现里 select 两分支同就绪、每轮 50% 概率放弃这条行（它的
-		// uuid 就永远不注册）。缓冲满时才退到带 done 的阻塞等待；票 41 的
-		// 排空保证退出后仍有消费者至少 2 秒。
-		select {
-		case p.events <- folded:
-			continue
-		default:
-		}
-		select {
-		case p.events <- folded:
-		case <-p.done:
-			return
-		}
+		p.deliver(folded, emit)
 	}
-	// 超长行（超过 16MiB 缓冲）或读错误会让 Scan 提前结束：不能静默截流，
-	// 记一条 Warn 便于排障。事件流语义不变——Events 仍由 defer 关闭，
-	// 会话循环按进程退出/收尾路径处理。
-	if err := scanner.Err(); err != nil {
-		slog.Default().Warn("claude stdout read stopped", "err", err)
+}
+
+// deliver 折算后投递一条事件（票 42 Fix A 的投递语义原样保留）。
+func (p *claudeProcess) deliver(folded claudeEvent, emit bool) {
+	if !emit || folded.Type == "" {
+		return // 折算后不上传的流事件
+	}
+	// 先做一次非阻塞投递——done 关闭后缓冲仍可能有空位，旧实现里 select
+	// 两分支同就绪、每轮 50% 概率放弃这条行（它的 uuid 就永远不注册）。
+	// 缓冲满时才退到带 done 的阻塞等待；票 41 的排空保证退出后仍有消费者
+	// 至少 2 秒。
+	select {
+	case p.events <- folded:
+		return
+	default:
+	}
+	select {
+	case p.events <- folded:
+	case <-p.done:
 	}
 }
 

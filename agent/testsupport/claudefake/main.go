@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -59,6 +60,14 @@ type config struct {
 	// 窗口的 replay 抑制断言（真实 2.1.91 实测 resume 不回放历史，见
 	// session.go 的 WHY 注释）。
 	replayHist []string
+	// toolImage 非空时（FAKE_CLAUDE_TOOL_IMAGE=<path>）：权限 allow 后的
+	// tool_result content 改成 image 块（plan §1(a) 实测形态）——票 54 的
+	// 占位与取图用例靠它得到确定性的图片结果。
+	toolImage string
+	// longLineBytes 非零时（FAKE_CLAUDE_LONG_LINE_BYTES=<n>）：init 之后先
+	// 输出一条约 n 字节的 user 文本事件（带 uuid）——子进程级的“超限行之
+	// 后权限请求仍能读到”用例（票 54，测试把 stdout 单行上限缝调小）。
+	longLineBytes int
 }
 
 func envConfig() config {
@@ -145,7 +154,41 @@ func envConfig() config {
 	if v := os.Getenv("FAKE_CLAUDE_STDIN_LOG"); v != "" {
 		c.stdinLog = v
 	}
+	if v := os.Getenv("FAKE_CLAUDE_TOOL_IMAGE"); v != "" {
+		c.toolImage = v
+	}
+	if v := os.Getenv("FAKE_CLAUDE_LONG_LINE_BYTES"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			c.longLineBytes = n
+		}
+	}
 	return c
+}
+
+// imageMediaTypeOf 按扩展名折媒体类型（png/jpg/jpeg/gif；其它原样透传）。
+func imageMediaTypeOf(path string) string {
+	switch {
+	case strings.HasSuffix(strings.ToLower(path), ".png"):
+		return "image/png"
+	case strings.HasSuffix(strings.ToLower(path), ".jpg"), strings.HasSuffix(strings.ToLower(path), ".jpeg"):
+		return "image/jpeg"
+	case strings.HasSuffix(strings.ToLower(path), ".gif"):
+		return "image/gif"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+// writeLongUserLine 输出一条约 n 字节的 user 文本事件（带 uuid）：键序按
+// 真实 CLI 手拼（type 在前——行级 type 必须是行头里第一个 "type"，截断消
+// 息的宽松扫描靠它），正文折成 text 块（截断消息才有可读的字面量）。
+func writeLongUserLine(sid string, n int) {
+	body := strings.Repeat("超", (n/3)+4)
+	line := `{"type":"user","session_id":"` + sid + `","message":{"role":"user","content":[{"type":"text","text":"` + body + `"}]}}`
+	for len(line) < n {
+		line += " " // 填充到目标长度（JSON 语义不变）
+	}
+	writeLineRaw(line)
 }
 
 // logStdinFrame 把一行 stdin 帧的类别追加进 FAKE_CLAUDE_STDIN_LOG 文件（票
@@ -263,6 +306,12 @@ func main() {
 	// 历史用户消息的 CLI 行为。
 	emitInit := func(sid string, texts []string) {
 		writeLine(map[string]any{"type": "system", "subtype": "init", "session_id": sid})
+		// 票 54：超限行用例——init 之后先输出一条超大 user 事件（带 uuid），
+		// 测试把代理的 stdout 单行上限缝调小后，断言读取继续、后续的权限
+		// 请求仍能转发、超限行的 uuid 仍被登记（不误判成本机窗口写入）。
+		if cfg.longLineBytes > 0 {
+			writeLongUserLine(sid, cfg.longLineBytes)
+		}
 		for _, h := range cfg.replayHist {
 			writeLine(replayUser(h))
 		}
@@ -293,9 +342,39 @@ func main() {
 				decision = map[string]any{"behavior": "deny", "message": "审批超时"}
 			}
 			if decision["behavior"] == "allow" {
-				writeLine(map[string]any{"type": "user", "session_id": sid, "message": map[string]any{
-					"role": "user", "content": []map[string]any{{"type": "tool_result", "tool_use_id": cfg.toolUseID, "content": "ok"}},
-				}})
+				if cfg.toolImage != "" {
+					// 票 54：FAKE_CLAUDE_TOOL_IMAGE——allow 后的 tool_result
+					// content 折成 image 块（plan §1(a) 的实测形态；base64
+					// 逐字节取自文件，取图用例据此与记录文件对拍）。
+					if raw, err := os.ReadFile(cfg.toolImage); err == nil {
+						imageBlock := map[string]any{
+							"type": "image",
+							"source": map[string]any{
+								"type":       "base64",
+								"media_type": imageMediaTypeOf(cfg.toolImage),
+								"data":       base64.StdEncoding.EncodeToString(raw),
+							},
+						}
+						result := map[string]any{
+							"type":        "tool_result",
+							"tool_use_id": cfg.toolUseID,
+							"content":     []map[string]any{imageBlock},
+						}
+						writeLine(map[string]any{
+							"type": "user", "session_id": sid,
+							"message": map[string]any{
+								"role":    "user",
+								"content": []map[string]any{result},
+							},
+						})
+					} else {
+						fmt.Fprintf(os.Stderr, "claudefake: tool image unreadable: %v\n", err)
+					}
+				} else {
+					writeLine(map[string]any{"type": "user", "session_id": sid, "message": map[string]any{
+						"role": "user", "content": []map[string]any{{"type": "tool_result", "tool_use_id": cfg.toolUseID, "content": "ok"}},
+					}})
+				}
 				marker = "PERM_ALLOWED"
 			} else {
 				msg, _ := decision["message"].(string)
@@ -663,6 +742,18 @@ func writeLine(v map[string]any) {
 		return
 	}
 	fmt.Println(string(raw))
+}
+
+// writeLineRaw 输出一条已序列化的行（不重排键序、可预置长度——票 54 的超
+// 限行用例靠它写出足够大的 user 事件）。
+func writeLineRaw(line string) {
+	if lineUUID != "" && !strings.Contains(line, `"uuid":`) {
+		// 在首个顶层键后插 uuid（宽松处理：超限行用例不需要严格键序）。
+		if at := strings.Index(line, "{"); at >= 0 {
+			line = line[:at+1] + `"uuid":"` + lineUUID + `",` + line[at+1:]
+		}
+	}
+	fmt.Println(line)
 }
 
 // dumpEnv 把收到的完整环境逐行写入目标文件（票 23 的环境净化断言用）。

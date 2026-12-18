@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -50,11 +51,16 @@ type ClientConfig struct {
 	// PingInterval 是代理侧应用层保活的周期（0 用默认，负数禁用）：
 	// 服务器对 ping 静默受理，流量本身用于探测死连接。
 	PingInterval time.Duration
-	// OnFrame 收到入站业务帧（已过服务器 seq 幂等）。
+	// OnFrame 收到入站业务帧（已过服务器 seq 幂等）。票 54 的 image.fetch/
+	// ack/cancel 同样从这里进来（帧字段在 agentserver.Frame 上，单一契约）。
 	OnFrame func(agentserver.Frame)
 	// OnConnected 认证通过（重连后同样触发，用于白名单与会话状态重报）。
 	OnConnected func()
 }
+
+// ErrAgentOffline 是“当前没有在线连接”的哨兵错误（票 54）：SendLive 的取
+// 图分块不进出站队列，离线即失败、不补发。
+var ErrAgentOffline = errors.New("agent offline")
 
 // Client 是代理通道客户端。
 type Client struct {
@@ -64,6 +70,55 @@ type Client struct {
 	//（服务器水位按连接重置，见 connection.go 的 serverSeq 注释）。
 	// 队列是客户端级生命周期：连接更替不清空，只在 Close 后拒绝入队。
 	queue outboundQueue
+	// live 是当前连接的直写器（票 54）：nil = 离线。image.chunk 经它直写
+	// 当前连接（与写循环共用一把锁盖 seq），不进出站队列——断线即失败，
+	// 不补发（plan §3.2 的取消/重连语义）。
+	live atomic.Pointer[liveWriter]
+}
+
+// liveWriter 是一条在线连接的出站直写器：队列帧与 image.chunk 共用同一把
+// 锁盖 seq——服务器按严格水位收帧（ADR-0013），seq 乱序会让服务端永久错
+// 位丢帧（plan §风险）。锁内“盖 seq＋写”是硬要求。
+type liveWriter struct {
+	conn *websocket.Conn
+	mu   sync.Mutex
+	seq  int64
+}
+
+// queuedWriteTimeout/ liveWriteTimeout 是两路写帧的写超时（审查发现，票 54）：
+// 队列帧维持 10 秒；取图分块是 512KiB 的 base64（代理侧切片步长 384KiB，
+// 见 imagefetch.go），慢上行下 10 秒写超时会让 coder/websocket 的
+// timeoutLoop 拆掉整条代理连接（所有会话跟着重报）——live 帧给 30 秒（仍
+// 在取图 90 秒总预算之内）。
+const (
+	queuedWriteTimeout = 10 * time.Second
+	liveWriteTimeout   = 30 * time.Second
+)
+
+// write 在锁内盖客户端 seq 后直写一帧（写循环与 SendLive 共用的唯一入口
+// ——队列帧与取图分块严格同序，ADR-0013 的水位契约）；timeout 是本次写
+// 的超时预算。
+func (lw *liveWriter) write(ctx context.Context, frame agentserver.Frame, timeout time.Duration) error {
+	lw.mu.Lock()
+	defer lw.mu.Unlock()
+	lw.seq++
+	frame.Seq = lw.seq
+	wctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := wsjson.Write(wctx, lw.conn, frame); err != nil {
+		return fmt.Errorf("failed to write agent frame: %w", err)
+	}
+	return nil
+}
+
+// SendLive 直写一帧（票 54）：不进出站队列、断线即失败、不补发。离线返回
+// ErrAgentOffline。取图分块经它与写循环共用同一把锁盖 seq。
+func (c *Client) SendLive(ctx context.Context, frame agentserver.Frame) error {
+	lw := c.live.Load()
+	if lw == nil {
+		return ErrAgentOffline
+	}
+	return lw.write(ctx, frame, liveWriteTimeout)
 }
 
 // outboundQueue 是无界出站队列（本地代理，量级为对话消息；无界胜过丢弃）。
@@ -215,9 +270,14 @@ func (c *Client) connectOnce(ctx context.Context) (authed bool, err error) {
 	}
 	c.log.Info("agent connected", "agent_id", hello.AgentID)
 
+	// 票 54：认证通过后创建本连接的直写器；函数返回（断线/退出）前清掉——
+	// SendLive 的取图分块只写当前连接，绝不写给下一条连接。
+	lw := &liveWriter{conn: conn}
+	c.live.Store(lw)
+	defer c.live.CompareAndSwap(lw, nil)
+
 	// 每连接重置序号：服务器水位按连接重置（watermark 从 0 起），两侧
-	// 一致地重新编号才能对上。
-	clientSeq := int64(0)
+	// 一致地重新编号才能对上。序号迁进 liveWriter（队列帧与直写帧共用）。
 	lastServerSeq := int64(0)
 
 	// 认证通过后的第一件事：白名单与会话状态重报（OnConnected）。
@@ -234,12 +294,7 @@ func (c *Client) connectOnce(ctx context.Context) (authed bool, err error) {
 		for {
 			frames, _ := c.queue.take()
 			for _, frame := range frames {
-				clientSeq++
-				frame.Seq = clientSeq
-				wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				err := wsjson.Write(wctx, conn, frame)
-				cancel()
-				if err != nil {
+				if err := lw.write(ctx, frame, queuedWriteTimeout); err != nil {
 					c.log.Warn("failed to write agent frame", "type", frame.Type, "err", err)
 					return
 				}

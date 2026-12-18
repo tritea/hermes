@@ -58,36 +58,34 @@ func TestParseTranscriptMessages(t *testing.T) {
 			},
 		},
 		{
-			name:    "tool_use 折摘要行，thinking 不上传",
+			name:    "tool_use 折摘要行（不带参数），thinking 不上传",
 			content: "",
 			lines: []string{
 				lineOf("assistant", "2026-12-13T01:00:00Z", "assistant",
 					`[{"type":"thinking","thinking":"内部推理"},{"type":"tool_use","name":"Bash","input":{"command":"echo hi"}}]`),
 			},
 			want: []transcriptMessage{
-				{Role: "assistant", Text: "调用工具 Bash：command=echo hi", CreatedAt: early},
+				{Role: "assistant", ContentType: "text", Text: "调用工具 Bash", CreatedAt: early},
 			},
 		},
 		{
-			name:    "user 行的 tool_result 折一行摘要",
+			name:    "成功的 tool_result 不上传（票 48/决策 64 口径）",
 			content: "",
 			lines: []string{
 				lineOf("user", "2026-12-13T01:00:00Z", "user",
 					`[{"type":"tool_result","content":"line1\nline2"}]`),
 			},
-			want: []transcriptMessage{
-				{Role: "user", Text: "工具结果：line1 line2", CreatedAt: early},
-			},
+			want: nil,
 		},
 		{
-			name:    "tool_result 出错标 prefix",
+			name:    "tool_result 出错只留固定文案",
 			content: "",
 			lines: []string{
 				lineOf("user", "2026-12-13T01:00:00Z", "user",
 					`[{"type":"tool_result","is_error":true,"content":"boom"}]`),
 			},
 			want: []transcriptMessage{
-				{Role: "user", Text: "工具出错：boom", CreatedAt: early},
+				{Role: "user", ContentType: "text", Text: "工具出错：", CreatedAt: early},
 			},
 		},
 		{
@@ -107,7 +105,7 @@ func TestParseTranscriptMessages(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := strings.Join(tc.lines, "\n")
-			got, err := parseTranscriptMessages(strings.NewReader(raw), fallback)
+			got, err := parseTranscriptMessages(strings.NewReader(raw), fallback, "")
 			require.NoError(t, err)
 			require.Len(t, got, len(tc.want))
 			for i := range tc.want {
@@ -127,7 +125,7 @@ func TestParseTranscriptMessages_EdgeCases(t *testing.T) {
 			lineOf("user", "", "user", `"没有时间戳"`),
 			lineOf("assistant", "2026-12-13T03:00:00Z", "assistant", `[{"type":"text","text":"后者"}]`),
 		}, "\n")
-		got, err := parseTranscriptMessages(strings.NewReader(raw), fallback)
+		got, err := parseTranscriptMessages(strings.NewReader(raw), fallback, "")
 		require.NoError(t, err)
 		require.Len(t, got, 2)
 		assert.True(t, got[0].CreatedAt.Equal(fallback), "首条缺失回退 fallback")
@@ -141,7 +139,7 @@ func TestParseTranscriptMessages_EdgeCases(t *testing.T) {
 			``,
 			lineOf("user", "2026-12-13T01:00:00Z", "user", `"正文"`),
 		}, "\n")
-		got, err := parseTranscriptMessages(strings.NewReader(raw), fallback)
+		got, err := parseTranscriptMessages(strings.NewReader(raw), fallback, "")
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Equal(t, "正文", got[0].Text)
@@ -149,14 +147,14 @@ func TestParseTranscriptMessages_EdgeCases(t *testing.T) {
 
 	t.Run("只有内部结构的行不产出消息", func(t *testing.T) {
 		raw := lineOf("assistant", "2026-12-13T01:00:00Z", "assistant", `[{"type":"thinking","thinking":"..."}]`)
-		got, err := parseTranscriptMessages(strings.NewReader(raw), fallback)
+		got, err := parseTranscriptMessages(strings.NewReader(raw), fallback, "")
 		require.NoError(t, err)
 		assert.Empty(t, got, "thinking 不上传")
 	})
 
 	t.Run("行数上限防炸", func(t *testing.T) {
 		raw := strings.Repeat(lineOf("user", "2026-12-13T01:00:00Z", "user", `"x"`)+"\n", 6000)
-		got, err := parseTranscriptMessages(strings.NewReader(raw), fallback)
+		got, err := parseTranscriptMessages(strings.NewReader(raw), fallback, "")
 		require.NoError(t, err)
 		assert.LessOrEqual(t, len(got), maxTranscriptLines, "扫描行数不超过防炸上限")
 	})

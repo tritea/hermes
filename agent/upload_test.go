@@ -95,8 +95,8 @@ func TestToolResultSummary_ErrorPrefixKept(t *testing.T) {
 // 整段代码、整条命令或大文件内容，对读对话的人没有价值且最容易变大。前端
 // 按“调用工具 ”前缀识别（冒号可有可无；无冒号时整段是工具名）。
 func TestAssistantMessages_ToolUseNameOnly(t *testing.T) {
-	ev := parseClaudeLine(`{"type":"assistant","session_id":"s-1","message":{"content":[
-		{"type":"tool_use","name":"Bash","input":{"command":"echo hi"}}]}}`)
+	ev := parseClaudeLine([]byte(`{"type":"assistant","session_id":"s-1","message":{"content":[
+		{"type":"tool_use","name":"Bash","input":{"command":"echo hi"}}]}}`))
 	msgs := assistantMessages(ev)
 	require.Len(t, msgs, 1)
 	assert.Equal(t, "调用工具 Bash", msgs[0].Text, "纯工具名，无冒号与参数")
@@ -105,8 +105,8 @@ func TestAssistantMessages_ToolUseNameOnly(t *testing.T) {
 
 // MCP 工具同样只留剥过前缀的短名（名字本身仍展示）。
 func TestAssistantMessages_MCPNameOnly(t *testing.T) {
-	ev := parseClaudeLine(`{"type":"assistant","session_id":"s-1","message":{"content":[
-		{"type":"tool_use","name":"mcp__web-search-prime__web_search_prime","input":{"search_query":"今日新闻","location":"cn"}}]}}`)
+	ev := parseClaudeLine([]byte(`{"type":"assistant","session_id":"s-1","message":{"content":[
+		{"type":"tool_use","name":"mcp__web-search-prime__web_search_prime","input":{"search_query":"今日新闻","location":"cn"}}]}}`))
 	msgs := assistantMessages(ev)
 	require.Len(t, msgs, 1)
 	assert.Equal(t, "调用工具 web_search_prime", msgs[0].Text, "MCP 前缀剥掉、参数不上传")

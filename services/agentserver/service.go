@@ -59,6 +59,13 @@ type Config struct {
 	// invalid_signature / invalid_approval 错误帧时尽力而为地发一条提醒；
 	// 缺省（nil）只记日志。
 	SecurityAlerts SecurityAlertWriter
+	// 票 54 实时图片：Images 是占位消息的读取能力（agentmessage.Store）；
+	// 四个超时 0 用默认（15s/15s/5min/30s）——测试注入更小的值。
+	Images                 ImageStore
+	ImageFirstChunkTimeout time.Duration
+	ImageChunkIdleTimeout  time.Duration
+	ImageMaxDuration       time.Duration
+	ImageChunkWriteTimeout time.Duration
 }
 
 // SecurityAlertWriter 是安全提醒的创建能力（票 24，接口定义在使用方），
@@ -153,6 +160,17 @@ type Service struct {
 	// 未认证”的连接：认证后的连接不占未认证名额，对端断开即释放。
 	unauth   map[string]int
 	unauthMu sync.Mutex
+	// 票 54：取图等待表（request_id → waiter）与并发名额池。超时、网页断
+	// 开、代理下线与投递四条路径都要清理，否则 map 泄漏。
+	images        ImageStore
+	imageMu       sync.Mutex
+	pendingImages map[string]*imageWaiter
+	imageLimits   *imageLimits
+	// 票 54 的四个取图超时（末位是单块写出的截止，审查 #3）。
+	imageFirstChunkTimeout time.Duration
+	imageChunkIdleTimeout  time.Duration
+	imageMaxDuration       time.Duration
+	imageChunkWriteTimeout time.Duration
 }
 
 // New 按配置构造服务。AuthTimeout/MaxUnauthPerIP 非正数时取默认值。
@@ -204,6 +222,21 @@ func New(cfg Config) *Service {
 		pendingPair:      map[string]chan Frame{},
 		deviceReports:    map[string][]PairedDeviceView{},
 		securityAlerts:   cfg.SecurityAlerts,
+		images:           cfg.Images,
+		pendingImages:    map[string]*imageWaiter{},
+		imageLimits:      newImageLimits(),
+	}
+	if svc.imageFirstChunkTimeout = cfg.ImageFirstChunkTimeout; svc.imageFirstChunkTimeout <= 0 {
+		svc.imageFirstChunkTimeout = ImageFirstChunkTimeout
+	}
+	if svc.imageChunkIdleTimeout = cfg.ImageChunkIdleTimeout; svc.imageChunkIdleTimeout <= 0 {
+		svc.imageChunkIdleTimeout = ImageChunkIdleTimeout
+	}
+	if svc.imageMaxDuration = cfg.ImageMaxDuration; svc.imageMaxDuration <= 0 {
+		svc.imageMaxDuration = ImageMaxDuration
+	}
+	if svc.imageChunkWriteTimeout = cfg.ImageChunkWriteTimeout; svc.imageChunkWriteTimeout <= 0 {
+		svc.imageChunkWriteTimeout = ImageChunkWriteTimeout
 	}
 	if svc.pairTimeout <= 0 {
 		svc.pairTimeout = DefaultPairTimeout
@@ -253,6 +286,9 @@ func (s *Service) reconcileActiveSessions(tokenID string) {
 // 不影响已完成的写库。
 func (s *Service) onOffline(tokenID string) {
 	s.markOffline(tokenID)
+	// 票 54：取图请求不等超时——该 Token 名下未结束的取图立即失败
+	// （409），表项清理。放在最前：states 处理有提前 return 的路径。
+	s.failPendingImages(tokenID)
 	if s.states != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

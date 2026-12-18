@@ -64,6 +64,17 @@ type agentFrame struct {
 	FolderInfos []agentFolderInfo `json:"folder_infos,omitempty"`
 	// 票 12 的子目录列举字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
 	Dirs []agentDir `json:"dirs,omitempty"`
+	// 票 54 的实时图片字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
+	LineID             string `json:"line_id,omitempty"`
+	ImageIndex         int    `json:"image_index,omitempty"`
+	AltClaudeSessionID string `json:"alt_claude_session_id,omitempty"`
+	Variant            string `json:"variant,omitempty"`
+	Window             int    `json:"window,omitempty"`
+	Index              int    `json:"index,omitempty"`
+	Data               string `json:"data,omitempty"`
+	MediaType          string `json:"media_type,omitempty"`
+	TotalBytes         int    `json:"total_bytes,omitempty"`
+	Last               bool   `json:"last,omitempty"`
 	// 票 23 的安全字段（黑盒视角）：指令帧的来源 IP 透传。
 	ClientIP    string   `json:"client_ip,omitempty"`
 	Risk        string   `json:"risk,omitempty"`

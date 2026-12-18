@@ -28,6 +28,9 @@ func registerClaudeSessionRoutes(api gin.IRouter, deps Deps) {
 	g.GET("/sessions/:id", h.detail)
 	g.GET("/sessions/:id/events", h.events)
 	g.GET("/sessions/:id/messages", h.messages)
+	// 票 54：实时图片端点（requireAuth＋requireStepUpGate 组内，处理器内再
+	// requireStepUp，与 detail/messages 同款）。
+	g.GET("/sessions/:id/messages/:message_id/image", h.image)
 	// 票 23 C0：发消息是"发起动作"，挂每用户限流；打断是安全操作，不限流。
 	g.POST("/sessions/:id/messages", limit, h.sendMessage)
 	g.POST("/sessions/:id/interrupt", h.interruptSession)

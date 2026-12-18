@@ -77,20 +77,23 @@ func TestSessionResume_BackfillsHistoryAndSuppressesDupReplay(t *testing.T) {
 	require.Equal(t, agentserver.FrameMessagesAppend, frames[1].Type, "回填先于一切事件上传")
 	assert.Equal(t, "row-h", frames[1].ClaudeSessionID, "回填挂目标行 ID（票 01 契约）")
 
-	// 回填内容：原顺序、原时间戳、折算规则与实况同一套。
-	require.Len(t, frames[1].Messages, 4)
+	// 回填内容：原顺序、原时间戳、折算规则与实况同一套。票 54（决策 64）
+	// 起：历史 tool_use 去参数、成功的 tool_result 不上传——批量为 3 条。
+	require.Len(t, frames[1].Messages, 3)
 	backfill := frames[1].Messages
 	assert.Equal(t, "user", backfill[0].Role)
 	assert.Equal(t, "历史问题", backfill[0].Text)
 	assert.Equal(t, "2026-12-13T01:00:00Z", backfill[0].CreatedAt, "时间戳用 transcript 原值")
 	assert.Equal(t, "assistant", backfill[1].Role)
-	assert.Equal(t, "调用工具 Bash：command=echo hi", backfill[1].Text, "tool_use 折摘要行")
+	assert.Equal(t, "调用工具 Bash", backfill[1].Text, "tool_use 折摘要行（不带参数）")
 	assert.Equal(t, "2026-12-13T01:00:10Z", backfill[1].CreatedAt)
-	assert.Equal(t, "user", backfill[2].Role)
-	assert.Equal(t, "工具结果：line1 line2", backfill[2].Text, "tool_result 折一行摘要")
-	assert.Equal(t, "assistant", backfill[3].Role)
-	assert.Equal(t, "历史回答", backfill[3].Text)
-	assert.Equal(t, "2026-12-13T01:00:30Z", backfill[3].CreatedAt)
+	assert.Equal(t, "assistant", backfill[2].Role)
+	assert.Equal(t, "历史回答", backfill[2].Text)
+	assert.Equal(t, "2026-12-13T01:00:30Z", backfill[2].CreatedAt)
+	// 成功的工具结果不在回填里。
+	for _, msg := range backfill {
+		assert.NotContains(t, msg.Text, "工具结果：", "成功的工具结果不上传（决策 64）")
+	}
 	// thinking 不在回填里。
 	for _, msg := range backfill {
 		assert.NotContains(t, msg.Text, "内部推理", "thinking 不上传")

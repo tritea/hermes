@@ -671,14 +671,14 @@ func TestWatch_TranscriptOnlySyntheticLineSkipped(t *testing.T) {
 // uuid 用行哈希且跨轮询稳定）与整行/半行切分。
 func TestWatch_Table_LineIdentityAndSplit(t *testing.T) {
 	t.Run("identity prefers uuid", func(t *testing.T) {
-		line := `{"type":"user","uuid":"u-1"}`
+		line := []byte(`{"type":"user","uuid":"u-1"}`)
 		assert.Equal(t, "u-1", watchLineIdentity(line, "u-1"))
 	})
 	t.Run("hash fallback is stable", func(t *testing.T) {
-		line := `{"type":"user","sessionId":"s"}`
+		line := []byte(`{"type":"user","sessionId":"s"}`)
 		assert.Equal(t, watchLineIdentity(line, ""), watchLineIdentity(line, ""))
-		assert.NotEqual(t, watchLineIdentity(line, ""), watchLineIdentity(line+" ", ""))
-		assert.NotEqual(t, watchLineIdentity(line, ""), line, "哈希身份不得与原文相同")
+		assert.NotEqual(t, watchLineIdentity(line, ""), watchLineIdentity(append(line, ' '), ""), "")
+		assert.NotEqual(t, watchLineIdentity(line, ""), string(line), "哈希身份不得与原文相同")
 	})
 	t.Run("split complete and partial", func(t *testing.T) {
 		cases := []struct {
@@ -696,9 +696,16 @@ func TestWatch_Table_LineIdentityAndSplit(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				lines, rest := splitTranscriptChunk(tc.chunk)
-				assert.Equal(t, tc.wantLines, lines)
-				assert.Equal(t, tc.wantRest, rest)
+				lines, rest := splitTranscriptChunk([]byte(tc.chunk))
+				var gotLines []string
+				if lines != nil {
+					gotLines = make([]string, len(lines))
+					for i, line := range lines {
+						gotLines[i] = string(line)
+					}
+				}
+				assert.Equal(t, tc.wantLines, gotLines)
+				assert.Equal(t, tc.wantRest, string(rest))
 			})
 		}
 	})
