@@ -6,16 +6,27 @@
 // 藏进长按菜单，运行中的行直接给图标按钮。纯展示：数据与动作由侧栏提供
 // （open/stop 只上抛）。行根元素用 div role=button（行内要放停止按钮，
 // 按钮不能嵌按钮——与既有列表行同一先例）。
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { SidebarRowView } from '@/components/chatSidebarModel'
 
-const props = defineProps<{
-  row: SidebarRowView
-  // current 当前打开的会话（已知行才有意义）——浅色底高亮。
-  current: boolean
-  // stopping 该行的停止请求在途（busy 态）。
-  stopping: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    row: SidebarRowView
+    // depth 行所在层级（文件夹展开第几层，从 1 起）：深层的次要元信息让位
+    // 给标题（票 55 修复）。
+    depth?: number
+    // current 当前打开的会话（已知行才有意义）——浅色底高亮。
+    current: boolean
+    // stopping 该行的停止请求在途（busy 态）。
+    stopping: boolean
+  }>(),
+  { depth: 0 },
+)
+
+// isDeep 三层及以下不再展示时间/“仅电脑”这类占宽的次要信息：缩进封顶后
+// 标题仍需完整可读（完整标题另有 title 提示）。
+const isDeep = computed(() => props.depth >= 3)
 
 const emit = defineEmits<{ open: []; stop: [] }>()
 
@@ -27,8 +38,9 @@ const { t } = useI18n({ useScope: 'global' })
     role="button"
     tabindex="0"
     class="chat-row"
-    :class="{ 'chat-row--active': props.current }"
+    :class="{ 'chat-row--active': props.current, 'chat-row--deep': isDeep }"
     :data-kind="props.row.kind"
+    :data-depth="props.depth"
     :data-session-id="props.row.id"
     :data-active="props.current ? 'true' : 'false'"
     :data-running="props.row.active ? 'true' : 'false'"
@@ -46,7 +58,7 @@ const { t } = useI18n({ useScope: 'global' })
       data-testid="chat-row-dot"
       aria-hidden="true"
     ></span>
-    <span class="chat-row__title" data-testid="chat-row-name">{{ props.row.title }}</span>
+    <span class="chat-row__title" :title="props.row.title" data-testid="chat-row-name">{{ props.row.title }}</span>
     <!-- 短标识只在同名会话旁显示（票 55）：标题撞名时用于分辨谁是谁。 -->
     <span v-if="props.row.showKey" class="chat-row__key tabular" data-testid="chat-row-key">{{ props.row.shortKey }}</span>
     <!-- 仅电脑：只在电脑上有记录、还没被网页接手的对话（点开弹接管/复制）。 -->
@@ -165,6 +177,16 @@ const { t } = useI18n({ useScope: 'global' })
     white-space: nowrap;
   }
 
+  // 深嵌套（≥3 层）：缩进已封顶，但窄侧栏里时间与“仅电脑”仍会把标题挤到
+  // 只剩几个字——让位给标题本身（完整标题见 title 提示）。短标识保留：
+  // 它用于分辨同名会话。
+  &--deep {
+    .chat-row__time,
+    .chat-row__computer {
+      display: none;
+    }
+  }
+
   // 停止图标（票 55）：安静的图标钮，悬停转警示红——止损入口不再藏在
   // 长按菜单里。透明点击扩展区（审查⑧）：26px 图标钮扩到触屏尺寸，
   // 点偏一点不会误触发行导航。
@@ -208,6 +230,14 @@ const { t } = useI18n({ useScope: 'global' })
       opacity: 0.5;
       cursor: default;
     }
+  }
+}
+
+// 窄侧栏（桌面固定 300px、手机抽屉）：时间先让位，标题保持可读；时间仍
+// 在 timeTitle 提示里。容器宽度由树/助手列表声明（container-type）。
+@container (max-width: 360px) {
+  .chat-row__time {
+    display: none;
   }
 }
 

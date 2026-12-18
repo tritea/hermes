@@ -1,12 +1,11 @@
 <script setup lang="ts">
 // 对话工作台（remote-agent 票 08 + 票 15；票 45 起侧栏即聊天工具的唯一
-// 列表；票 55 起桌面 ≥1280px 三栏）。桌面（≥900px）双栏——左栏是聊天侧
-// 栏（ChatSidebar：页签、助手条、文件夹树、懒加载、动作面板），右栏是
-// 全高聊天主区（SessionChatPanel）；≥1280px 时侧栏内部再分“助手列 |
-// 树列”（props.desktop），未选助手时自动选记住的助手（默认第一个，auto
-// Agent 走 replace 不叠历史）；900–1279px 维持两层钻取；窄屏单栏两态
-// （/chat 是侧栏占满，/chat/:id 只显示对话，返回键回 /chat；对话页可拉
-// 出抽屉，票 53 的编排拆在 useChatDrawer）。
+// 列表）。桌面（≥900px）双栏——左栏是聊天侧栏（ChatSidebar：页签、助手
+// 列表、文件夹树、懒加载、动作面板），右栏是全高聊天主区
+// （SessionChatPanel）。票 55 修订：桌面不再有“助手列 | 树列”三栏，侧栏
+// 内部与手机完全同构的两层钻取（助手列表 → 该助手的树，返回键回列表）；
+// 窄屏单栏两态（/chat 是侧栏占满，/chat/:id 只显示对话，返回键回 /chat；
+// 对话页可拉出抽屉，票 53 的编排拆在 useChatDrawer）。
 //
 // 页内没有任何层级状态：列表与对话只由路由决定（agent 查询参数 + 会话
 // ID）。会话详情只在选中时拉一次 getClaudeSession——面板需要 running/
@@ -34,13 +33,10 @@ import { commandAuth, findProxyByTokenName, proxySigningStateOf, UNSIGNED_STATE 
 import type { ProxySigningState } from '@/security/sessionSigning'
 import { SIGN_ACTION_RESUME } from '@/security/signing'
 import { useChatDrawer } from '@/views/useChatDrawer'
-import { rememberAgent } from '@/views/chatAgentMemory'
 import { useRealtimeStore } from '@/stores/realtime'
 
 // WIDE_QUERY 桌面双栏断点：≥900px 双栏，窄屏单栏两态（票 45）。
 const WIDE_QUERY = '(min-width: 900px)'
-// DESKTOP_QUERY 桌面三栏断点（票 55）：≥1280px 侧栏内分“助手列 | 树列”。
-const DESKTOP_QUERY = '(min-width: 1280px)'
 
 const { t } = useI18n({ useScope: 'global' })
 const route = useRoute()
@@ -56,19 +52,10 @@ const sessionID = computed(() => (typeof route.params.id === 'string' ? route.pa
 const agentID = computed(() => (typeof route.query.agent === 'string' ? route.query.agent : ''))
 
 // openAgent 进入某助手的会话树（第二层）：在当前位置加 agent 参数（push，
-// 系统返回键因此回到第一层）；选中写进记忆（票 55）。
+// 系统返回键因此回到第一层）。
 function openAgent(id: string): void {
   if (id === '') return
-  rememberAgent(id)
   void router.push({ query: { ...route.query, agent: id } })
-}
-
-// onAutoAgent 桌面三栏的默认选中（票 55）：replace 进路由——不叠历史
-// 条目（这是默认值，不是用户动作）。
-function onAutoAgent(id: string): void {
-  if (id === '' || id === agentID.value) return
-  rememberAgent(id)
-  void router.replace({ query: { ...route.query, agent: id } })
 }
 
 // backAgents 回到助手列表：去掉 agent 参数（replace——应用内返回不与
@@ -92,11 +79,9 @@ const session = ref<SessionDetail | null>(null)
 const sessionMissing = ref(false)
 const sessionLoadFailed = ref(false)
 
-// —— 宽窄断点（两个 matchMedia：≥900 双栏、≥1280 三栏）——
+// —— 宽窄断点（一个 matchMedia：≥900 双栏，窄屏单栏两态）——
 const isWide = ref(false)
-const isDesktop = ref(false)
 let wideList: MediaQueryList | null = null
-let desktopList: MediaQueryList | null = null
 
 function bindList(query: string, set: (v: boolean) => void): MediaQueryList | null {
   if (typeof window.matchMedia !== 'function') return null
@@ -117,26 +102,17 @@ function unbindList(list: MediaQueryList | null, apply: () => void): void {
 const applyWide = (): void => {
   isWide.value = wideList?.matches === true
 }
-const applyDesktop = (): void => {
-  isDesktop.value = desktopList?.matches === true
-}
 
 function watchMedia(): void {
   wideList = bindList(WIDE_QUERY, (v) => {
     isWide.value = v
   })
-  desktopList = bindList(DESKTOP_QUERY, (v) => {
-    isDesktop.value = v
-  })
   applyWide()
-  applyDesktop()
 }
 
 function unwatchMedia(): void {
   unbindList(wideList, applyWide)
-  unbindList(desktopList, applyDesktop)
   wideList = null
-  desktopList = null
 }
 
 // 双栏/两态的显示条件：桌面两栏都在；窄屏按是否选中会话二选一。
@@ -437,19 +413,16 @@ watch(
     :class="{ 'chat-workspace--list': !isWide && sessionID === '' }"
     data-testid="chat-workspace"
   >
-    <!-- 左栏：聊天侧栏（票 45）。桌面常驻（≥1280px 三栏：助手列 | 树列，
-         props.desktop）；窄屏只在未选中会话（列表态，即 /chat）时显示。
-         侧栏自己管数据与懒加载，工作台只把当前行、助手选择与刷新计数传
-         进去、接收“打开某条对话”。 -->
+    <!-- 左栏：聊天侧栏（票 45）。桌面常驻；窄屏只在未选中会话（列表态，
+         即 /chat）时显示。侧栏内部是两层钻取（助手列表 → 树），工作台只把
+         当前行、助手选择与刷新计数传进去、接收“打开某条对话”。 -->
     <ChatSidebar
       v-if="showSide"
       :current-id="sessionID"
       :refresh-token="listVersion"
       :agentID="agentID"
-      :desktop="isDesktop"
       @open="openConversation"
       @select-agent="openAgent"
-      @auto-agent="onAutoAgent"
       @back-agents="backAgents"
     />
 
@@ -528,8 +501,8 @@ watch(
       </div>
     </section>
 
-    <!-- 窄屏对话页的侧栏抽屉（票 53）：同一个 ChatSidebar（不传 desktop
-         ——抽屉形态永远是两层钻取），首次打开才挂载，关闭只隐藏。 -->
+    <!-- 窄屏对话页的侧栏抽屉（票 53）：同一个 ChatSidebar（两层钻取），
+         首次打开才挂载，关闭只隐藏。 -->
     <div
       v-if="!isWide && sessionID !== '' && drawer.sidebarMounted.value"
       v-show="drawer.sidebarOpen.value"
@@ -691,9 +664,10 @@ watch(
       padding: var(--sp-2) var(--sp-3) 0;
     }
 
-    // 列表态（/chat）底部有全局标签栏：让出它的高度。
+    // 列表态（/chat）底部有全局标签栏：让出它的高度（共享 token，含
+    // 栏高与呼吸空间——侧栏滚动列表的 padding-bottom 也从这里取）。
     &--list {
-      height: calc(100dvh - 50px);
+      height: calc(100dvh - var(--tabbar-height));
     }
   }
 }

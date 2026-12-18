@@ -12,13 +12,67 @@ function read(rel: string): string {
 }
 
 describe('票 55 审查样式契约', () => {
-  it('审查①：桌面三栏是固定基准宽（520px），不再与主区对半分', () => {
+  it('票 55 修订：桌面是单列两级钻取（固定 300px），不再有三栏 grid', () => {
     const src = read('components/ChatSidebar.vue')
-    const block = src.match(/&--columns\s*\{([^}]*)\}/)?.[1] ?? ''
-    expect(block).toContain('width: 520px')
-    expect(block).toContain('flex: 0 0 auto')
-    expect(block).not.toContain('flex: 1')
-    expect(block).toContain('grid-template-columns: minmax(208px, 232px) minmax(0, 1fr)')
+    expect(src).not.toContain('chat-sidebar--columns')
+    expect(src).not.toContain('grid-template-columns: minmax(208px, 232px)')
+    expect(src).not.toContain('width: 520px')
+    const block = src.match(/@media \(min-width: 900px\)\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(block).toContain('flex: 0 0 300px')
+    expect(block).toContain('width: 300px')
+
+    // 工作台不再按 1280 切三栏、也不再自动选助手。
+    const ws = read('views/ChatWorkspaceView.vue')
+    expect(ws).not.toContain('1280')
+    expect(ws).not.toContain('autoAgent')
+    expect(ws).not.toContain('desktop')
+  })
+
+  it('票 55 修复：滚动列表给手机标签栏让位（共享 --tabbar-height）', () => {
+    const tokens = read('styles/tokens.scss')
+    expect(tokens).toMatch(/--tabbar-height:\s*60px/)
+    for (const rel of ['components/ChatSidebarTree.vue', 'components/ChatAgentList.vue']) {
+      const src = read(rel)
+      expect(src, rel).toContain('calc(var(--tabbar-height) + var(--sp-3))')
+    }
+    expect(read('views/ChatWorkspaceView.vue')).toContain('calc(100dvh - var(--tabbar-height))')
+  })
+
+  it('票 55 修复：树与助手列表有可见的细滚动条（与消息流同口径）', () => {
+    for (const rel of ['components/ChatSidebarTree.vue', 'components/ChatAgentList.vue']) {
+      const src = read(rel)
+      expect(src, rel).toContain('scrollbar-width: thin')
+      expect(src, rel).toContain('scrollbar-color: var(--border-strong) transparent')
+      expect(src, rel).toContain('&::-webkit-scrollbar')
+      expect(src, rel).toContain('width: 6px')
+    }
+  })
+
+  it('票 55 修复：深层缩进封顶（≈64px），标题省略号截断、计数不被挤掉', () => {
+    const folder = read('components/ChatFolderNode.vue')
+    // 一层仍是 16+20；第二层收窄；第三层起不再累积。
+    expect(folder).toContain('.chat-folder__branch .chat-folder__branch {')
+    expect(folder).toContain('margin-left: 8px')
+    expect(folder).toContain('padding-left: 12px')
+    expect(folder).toContain('.chat-folder__branch .chat-folder__branch .chat-folder__branch {')
+    expect(folder).toContain('padding-left: 8px')
+    expect(folder).toContain(
+      '.chat-folder__branch .chat-folder__branch .chat-folder__branch .chat-folder__branch {',
+    )
+    expect(folder).toContain('padding-left: 0')
+
+    const label = folder.match(/&__label\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(label).toContain('text-overflow: ellipsis')
+    const count = folder.match(/&__count\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(count).toContain('flex: none')
+
+    // 窄侧栏（桌面 300px）里时间让位给标题；容器由树/助手列表声明。
+    const row = read('components/ChatSidebarRow.vue')
+    expect(row).toContain('@container (max-width: 360px)')
+    expect(row).toContain('.chat-row__time')
+    for (const rel of ['components/ChatSidebarTree.vue', 'components/ChatAgentList.vue']) {
+      expect(read(rel), rel).toContain('container-type: inline-size')
+    }
   })
 
   it('审查③：流式气泡的正文版式留在面板（scoped 一致，流式不再退回浏览器默认字号）', () => {

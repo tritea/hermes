@@ -189,11 +189,10 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(replaceMock).toHaveBeenCalledWith({ query: {} })
   })
 
-  // 票 55：桌面 ≥1280px 三栏——助手列表常驻成第三栏（助手列 | 树列），
-  // 未选助手时自动选记住的助手（默认第一个），replace 进路由不叠历史；
-  // 900–1279px 维持两层钻取（其余用例的 stubWide(true) 即该档）。
-  it('桌面三栏：助手列与树列并存，未选助手时自动 replace 记住的助手', async () => {
-    stubWide(true, true)
+  // 票 55 修订：桌面不再三栏——侧栏内部与手机一样是两层钻取（助手列表 →
+  // 该助手的树，带返回）。宽屏不会自动选助手、也不会 replace 路由。
+  it('桌面也是两级钻取：助手列表层不自动进树，点行后树层带返回', async () => {
+    stubWide(true)
     listAgentProxies.mockResolvedValue([
       proxyRow({ agent_id: 'agent-1', name: '工作机' }),
       proxyRow({ agent_id: 'agent-2', name: '备用机' }),
@@ -203,27 +202,20 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     const wrapper = mountWorkspace()
     await flush()
 
-    // 记住的助手被自动选中：replace（不是 push，不叠历史）。
-    expect(replaceMock).toHaveBeenCalledWith({ query: { agent: 'agent-2' } })
-    expect(pushMock).not.toHaveBeenCalled()
+    // 宽屏停在第一层：不自动选中、不 replace 路由。
+    expect(replaceMock).not.toHaveBeenCalled()
+    expect(wrapper.findAll('[data-testid="chat-agent-row"]')).toHaveLength(2)
+    expect(wrapper.find('[data-testid="chat-tree"]').exists()).toBe(false)
     window.localStorage.removeItem('hermes.chat.agent')
 
-    // 工作台把选中写进路由（这里换 query 模拟导航完成）：助手列与树列
-    // 并存；树列头部没有返回行（切助手在左列点）。
+    // 点行进入该助手的树（push 进路由）；助手列表退场，树层有返回行。
+    await wrapper.find('[data-testid="chat-agent-row"][data-agent-id="agent-2"]').trigger('click')
+    expect(pushMock).toHaveBeenCalledWith({ query: { agent: 'agent-2' } })
     routeQuery.value = { agent: 'agent-2' }
     await flush()
-    expect(wrapper.find('[data-testid="chat-agent-list"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-agent-list"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-tree"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-agent-back"]').exists()).toBe(false)
-  })
-
-  it('桌面三栏：没有记住的助手时默认第一个', async () => {
-    stubWide(true, true)
-    routeQuery.value = {}
-    window.localStorage.clear()
-    mountWorkspace()
-    await flush()
-    expect(replaceMock).toHaveBeenCalledWith({ query: { agent: 'agent-1' } })
+    expect(wrapper.find('[data-testid="chat-agent-back"]').exists()).toBe(true)
   })
 
   it('桌面双栏：聊天侧栏（标题、页签、树）与对话并排，当前会话高亮', async () => {

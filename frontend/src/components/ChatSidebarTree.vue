@@ -63,6 +63,7 @@ const { t } = useI18n({ useScope: 'global' })
         v-for="section in sections"
         :key="section.key"
         :section="section"
+        :depth="0"
         :current-id="currentId"
         :stopping-ids="stoppingIds"
         @toggle="(path: string) => emit('toggle', path)"
@@ -81,7 +82,33 @@ const { t } = useI18n({ useScope: 'global' })
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: var(--sp-2) var(--sp-2) var(--sp-3);
+  // 行按容器宽度取舍次要元信息（窄侧栏里标题优先，见 ChatSidebarRow）。
+  container-type: inline-size;
+  // 底部让位（票 55 修复）：最后一屏的行要能滚到手机标签栏上方（旧形态
+  // 就留了这段）；桌面没有标签栏，多出的留白同样不碍事。
+  padding: var(--sp-2) var(--sp-2) calc(var(--tabbar-height) + var(--sp-3));
+
+  // 可见的细滚动条（与消息流同口径）：桌面端能看出还有多少内容。
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: var(--border-strong);
+
+    &:hover {
+      background: var(--ink-3);
+    }
+  }
 
   // 骨架屏（票 55）：淡灰骨条，1.2s 呼吸；减少动态效果下静止。
   &__skeleton {

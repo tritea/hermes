@@ -19,13 +19,12 @@ export async function flush(times = 4): Promise<void> {
 }
 
 // stubWide 装 matchMedia 替身：jsdom 对媒体查询没有布局实现，宽窄由用例
-// 决定（true=桌面双栏，false=窄屏单栏）。票 55 起有两个断点——900（双栏）
-// 与 1280（三栏），替身按查询串区分：desktop 只作用于 1280 的那条。
-export function stubWide(matches: boolean, desktop = false): void {
+// 决定（true=桌面双栏，false=窄屏单栏）。票 55 修订后只有一个断点（900）。
+export function stubWide(matches: boolean): void {
   vi.stubGlobal(
     'matchMedia',
-    vi.fn().mockImplementation((query: string) => ({
-      matches: query.includes('1280') ? desktop : matches,
+    vi.fn().mockImplementation((_query: string) => ({
+      matches,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
       addListener: vi.fn(),

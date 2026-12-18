@@ -91,10 +91,35 @@ function activeCountOf(proxy: AgentProxy): number {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  // 与树同口径的容器查询：窄侧栏里行内标题优先。
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: var(--sp-2) var(--sp-2) var(--sp-4);
+  // 底部让位（票 55 修复）：最后一个助手能滚到手机标签栏上方。
+  padding: var(--sp-2) var(--sp-2) calc(var(--tabbar-height) + var(--sp-3));
+
+  // 可见的细滚动条（与消息流同口径）：助手多时能看出还能滚。
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: var(--border-strong);
+
+    &:hover {
+      background: var(--ink-3);
+    }
+  }
 
   &__row {
     display: flex;

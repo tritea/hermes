@@ -79,6 +79,10 @@
   // 数值与 .scratch/remote-agent/mockups 的四张已确认效果图同源；新颜色、
   // 间距、圆角只加在这里，便于日后推广到其它页面。
   --row-touch: 44px; // 触屏行的最小高度
+  // 底部标签栏让位高度（栏高 54–55px + 呼吸空间）：滚动列表的
+  // padding-bottom 与手机列表态的工作台高度都从这里取，避免最后一行
+  // 压在标签栏下面。
+  --tabbar-height: 60px;
   --scrim: rgba(23, 26, 43, 0.42); // 抽屉遮罩的压暗色
   --tree-guide: var(--border); // 树缩进的淡竖引导线颜色
   --bubble-user-bg: var(--accent-tint); // 用户消息的浅色气泡底（与选中行同源，语义分开便于日后分档）

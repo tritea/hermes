@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import ChatSidebar from '@/components/ChatSidebar.vue'
+import ChatFolderNode from '@/components/ChatFolderNode.vue'
+import ChatSidebarRow from '@/components/ChatSidebarRow.vue'
+import type { SidebarRowView, TreeSection } from '@/components/chatSidebarModel'
 import { resetChatSidebarCache } from '@/components/chatSidebarCache'
 import { mountWithApp } from '@/test-utils/mount'
 import type { AgentFolder, AgentProxy, ResumablePage, ResumableSession, SessionSummary } from '@/api/schema'
@@ -98,8 +101,8 @@ function pageOf(items: ResumableSession[], total = items.length, offset = 0): Re
 
 // mountSidebar 缺省落在第二层（agentID=ag-1）：观感用例都钉在“进入某个
 // 助手之后”。
-function mountSidebar(currentId = '', agentID = 'ag-1', desktop = false): VueWrapper {
-  return mountWithApp(ChatSidebar, { props: { currentId, agentID, desktop } }) as VueWrapper
+function mountSidebar(currentId = '', agentID = 'ag-1'): VueWrapper {
+  return mountWithApp(ChatSidebar, { props: { currentId, agentID } }) as VueWrapper
 }
 
 function folderOf(wrapper: VueWrapper, path: string): ReturnType<VueWrapper['find']> {
@@ -301,6 +304,71 @@ describe('会话行解剖与树观感（票 55）', () => {
     expect(empty.exists()).toBe(true)
     expect(empty.text()).toContain('本机')
     expect(empty.find('[data-testid="chat-empty-new"]').exists(), '本机页签不给新建远程入口').toBe(false)
+  })
+
+  // 票 55 修复：层级下传——递归的文件段每层 +1（根 0），行拿到自己的
+  // 层级；三层及以深的行加 chat-row--deep（次要元信息让位给标题）。
+  it('树层级下传：嵌套文件段与行都带 depth，深层行让元信息让位', () => {
+    const node = (path: string): TreeSection['node'] => ({
+      path,
+      label: path.split('/').pop() ?? path,
+      count: 1,
+      children: [],
+    })
+    const section = (path: string, children: TreeSection[] = []): TreeSection => ({
+      key: path,
+      node: node(path),
+      depth: 0,
+      expanded: true,
+      expandable: true,
+      badge: 1,
+      rows: [],
+      loading: false,
+      loaded: true,
+      hasMore: false,
+      children,
+    })
+    const nested = section('/x', [section('/x/a', [section('/x/a/b', [section('/x/a/b/c')])])])
+    const tree = mountWithApp(ChatFolderNode, {
+      props: { section: nested, currentId: '', stoppingIds: new Set<string>() },
+    })
+    expect(tree.findAll('[data-testid="chat-folder"]').map((n) => n.attributes('data-depth'))).toEqual([
+      '0',
+      '1',
+      '2',
+      '3',
+    ])
+
+    const row: SidebarRowView = {
+      key: 'r1',
+      kind: 'known',
+      id: 's1',
+      title: '很长的对话标题仍然完整',
+      summary: '',
+      shortKey: '',
+      showKey: false,
+      state: 'idle',
+      active: false,
+      remote: true,
+      onlyComputer: false,
+      onComputer: false,
+      cancellable: false,
+      time: '12-12 12:00',
+      timeTitle: '',
+      known: null,
+      resumable: null,
+    }
+    const deep = mountWithApp(ChatSidebarRow, {
+      props: { row, current: false, stopping: false, depth: 3 },
+    })
+    expect(deep.attributes('data-depth')).toBe('3')
+    expect(deep.classes()).toContain('chat-row--deep')
+    expect(deep.find('[data-testid="chat-row-name"]').attributes('title')).toBe('很长的对话标题仍然完整')
+
+    const shallow = mountWithApp(ChatSidebarRow, {
+      props: { row, current: false, stopping: false, depth: 2 },
+    })
+    expect(shallow.classes()).not.toContain('chat-row--deep')
   })
 
   // 票 55：底部“加载更多”显式一行（滚动到底也会自动续页）。

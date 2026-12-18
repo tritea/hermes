@@ -8,13 +8,19 @@ import { useI18n } from 'vue-i18n'
 import type { SidebarRowView, TreeSection } from '@/components/chatSidebarModel'
 import ChatSidebarRow from '@/components/ChatSidebarRow.vue'
 
-defineProps<{
-  section: TreeSection
-  // currentId 当前打开的会话行 ID（已知行高亮），层层下传。
-  currentId: string
-  // stoppingIds 停止在途/已落定的行 ID 集合，层层下传。
-  stoppingIds: ReadonlySet<string>
-}>()
+withDefaults(
+  defineProps<{
+    section: TreeSection
+    // depth 本段所在层级（根段 0，展开一层 +1）：行与子目录据此标深度，
+    // 缩进在深层收窄（票 55 修复：不让缩进把标题吃没）。
+    depth?: number
+    // currentId 当前打开的会话行 ID（已知行高亮），层层下传。
+    currentId: string
+    // stoppingIds 停止在途/已落定的行 ID 集合，层层下传。
+    stoppingIds: ReadonlySet<string>
+  }>(),
+  { depth: 0 },
+)
 
 const emit = defineEmits<{
   toggle: [path: string]
@@ -34,6 +40,7 @@ defineOptions({ name: 'ChatFolderNode' })
   <section
     class="chat-folder"
     :data-folder="section.node.path"
+    :data-depth="depth"
     :data-expanded="section.expanded ? 'true' : 'false'"
     :data-expandable="section.expandable ? 'true' : 'false'"
     data-testid="chat-folder"
@@ -92,6 +99,7 @@ defineOptions({ name: 'ChatFolderNode' })
         v-for="row in section.rows"
         :key="row.key"
         :row="row"
+        :depth="depth + 1"
         :current="row.kind === 'known' && row.id === currentId"
         :stopping="stoppingIds.has(row.id)"
         @open="emit('open', row, section.node.path)"
@@ -109,6 +117,7 @@ defineOptions({ name: 'ChatFolderNode' })
         v-for="child in section.children"
         :key="child.key"
         :section="child"
+        :depth="depth + 1"
         :current-id="currentId"
         :stopping-ids="stoppingIds"
         @toggle="(path: string) => emit('toggle', path)"
@@ -251,5 +260,23 @@ defineOptions({ name: 'ChatFolderNode' })
       border-radius: var(--radius-sm);
     }
   }
+}
+
+// 缩进封顶（票 55 修复）：每层 16px margin + 20px padding 会在三四层后
+// 把标题挤到只剩两三个字。第二层收窄、第三层起不再累积——累计约 64px，
+// 引导线仍逐层左移；行高（--row-touch）不变。
+.chat-folder__branch .chat-folder__branch {
+  margin-left: 8px;
+  padding-left: 12px;
+}
+
+.chat-folder__branch .chat-folder__branch .chat-folder__branch {
+  margin-left: 0;
+  padding-left: 8px;
+}
+
+.chat-folder__branch .chat-folder__branch .chat-folder__branch .chat-folder__branch {
+  margin-left: 0;
+  padding-left: 0;
 }
 </style>

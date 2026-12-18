@@ -5,10 +5,9 @@
 // 菜单，停止全部收进菜单）。**选中的助手在路由里**（`agent` 查询参数，
 // 由工作台传入/上抛）：返回就是去掉参数，系统返回键、刷新、深链都对得上。
 //
-// 桌面 ≥1280px（props.desktop）三栏：助手列表常驻成独立一列，旁边是树
-// 列——此时没选助手就自动选“记住的助手（默认第一个）”并上抛 autoAgent
-// （工作台 replace 路由，不叠历史）；900–1279px 维持两层钻取；窄屏抽屉
-// （工作台负责）。树/分页的装配在 useChatSidebarTree，行级动作与停止在
+// 票 55 修订：桌面不再三栏，侧栏内部与手机同构——单列两层钻取（助手下钻
+// 到树、返回回列表）；桌面 ≥900px 时侧栏固定 300px 在左，窄屏抽屉由工作台
+// 负责。树/分页的装配在 useChatSidebarTree，行级动作与停止在
 // useChatSidebarActions；懒加载三层与小缓存（60 秒 / 200 条）语义不变。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -29,10 +28,9 @@ import {
   hookSessionKeys,
   sessionsForTab,
 } from '@/components/chatSidebarModel'
-import { recallAgent } from '@/views/chatAgentMemory'
 import { useChatSidebarTree } from '@/components/useChatSidebarTree'
 import { useChatSidebarActions } from '@/components/useChatSidebarActions'
-import { folderOptions, onlineAgents, proxyDisplayName } from '@/components/agentPanelModel'
+import { onlineAgents, proxyDisplayName } from '@/components/agentPanelModel'
 import { isFullscreenSupported, toggleFullscreen } from '@/utils/fullscreen'
 
 const props = defineProps<{
@@ -43,18 +41,12 @@ const props = defineProps<{
   // agentID 路由里选中的助手（`/chat?agent=<agent_id>`）；空串 = 助手
   // 列表层。层级只由这个值决定（票 52 修订）。
   agentID?: string
-  // desktop 桌面三栏（票 55，≥1280px 由工作台传入）：助手列表常驻成独立
-  // 一列；未选助手时自动选记住的助手（默认第一个）。
-  desktop?: boolean
 }>()
 
 const emit = defineEmits<{
   open: [id: string]
   selectAgent: [id: string]
   backAgents: []
-  // autoAgent 桌面三栏下的默认选中（记住的助手/第一个）：工作台 replace
-  // 路由并记住，不叠历史条目。
-  autoAgent: [id: string]
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
@@ -86,11 +78,6 @@ const selectedProxy = computed(() => agentList.value.find((proxy) => proxy.agent
 // level 聊天页签的层级：assistant = 该助手的会话树；list = 助手列表。
 const level = computed<'list' | 'assistant'>(() =>
   tab.value === 'chat' && selectedProxy.value !== undefined ? 'assistant' : 'list',
-)
-// isColumns 桌面三栏（票 55）：助手列 + 树列并排；旧服务端（proxies=null）
-// 或加载中退回单列。
-const isColumns = computed(
-  () => props.desktop === true && tab.value === 'chat' && proxiesLoaded.value && proxies.value !== null,
 )
 // showTreeCol 树列：本机页签照常；聊天页签在第二层；旧服务端回落旧形态。
 const showTreeCol = computed(
@@ -315,21 +302,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onDocKeydown)
 })
 
-// —— 桌面三栏的默认选中（票 55）——
-// 记住上次选中的助手（默认第一个）：localStorage 记 agent_id，选不中（下线/
-// 删除）就落第一个。未选时才触发；工作台收到 autoAgent 后 replace 路由。
-watch(
-  () => [props.desktop === true, proxiesLoaded.value, props.agentID ?? ''] as const,
-  ([desktop, loaded, current]) => {
-    if (!desktop || !loaded || current !== '' || tab.value !== 'chat') return
-    const agents = agentList.value
-    if (agents.length === 0 || proxies.value === null) return
-    const stored = recallAgent()
-    const remembered = agents.some((proxy) => proxy.agent_id === stored) ? stored : ''
-    emit('autoAgent', remembered !== '' ? remembered : agents[0]!.agent_id)
-  },
-)
-
 // 抽屉/主区里点开一条对话（currentId 变化）或切页签时，菜单一并收起
 //（审查⑪：抽屉关闭后不留开着的浮层）。
 watch(() => props.currentId, () => {
@@ -354,13 +326,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <aside
-    class="chat-sidebar"
-    :class="{ 'chat-sidebar--columns': isColumns }"
-    data-testid="chat-side"
-  >
-    <!-- 助手列（票 55）：标题栏（对话/全屏/刷新/新对话）+ 页签 + 助手列表。
-         桌面三栏时常驻成独立一列；单列时自上而下。 -->
+  <aside class="chat-sidebar" data-testid="chat-side">
+    <!-- 助手列（票 55）：标题栏（对话/全屏/刷新/新对话）+ 页签 + 助手列表
+         （只在第一层渲染；进入助手后由树列接管）。 -->
     <div class="chat-sidebar__col chat-sidebar__col--agents">
       <header class="chat-sidebar__head">
         <h1 class="chat-sidebar__title" data-testid="chat-sidebar-title">{{ t('chatSidebar.title') }}</h1>
@@ -411,10 +379,10 @@ onMounted(() => {
       </div>
 
       <!-- 第一层（票 52/55）：助手列表——在线点 + 名称 + “N 个对话 · M 个
-           进行中”（离线写“离线”）；单列只在第一层出现，桌面三栏时常驻。
+           进行中”（离线写“离线”）；只在第一层出现（桌面与手机同构）。
            没有助手时空态引导去接入码页。 -->
       <ChatAgentList
-        v-if="tab === 'chat' && proxiesLoaded && proxies !== null && (level === 'list' || isColumns)"
+        v-if="tab === 'chat' && proxiesLoaded && proxies !== null && level === 'list'"
         :proxies="noAgents ? [] : agentList"
         :counts="agentCounts"
         :active-counts="activeCounts"
@@ -433,7 +401,6 @@ onMounted(() => {
         data-testid="chat-agent-header"
       >
         <button
-          v-if="!isColumns"
           type="button"
           class="chat-sidebar__back"
           :aria-label="t('common.back')"
@@ -524,8 +491,8 @@ onMounted(() => {
 </template>
 
 <style lang="scss" scoped>
-// 侧栏（票 55）：窄屏占满整幅；≥900px 由工作台放进左栏；桌面三栏时内部
-// 再分“助手列 | 树列”两栏（grid）。
+// 侧栏（票 55 修订）：窄屏占满整幅；≥900px 由工作台放进左栏，固定 300px。
+// 内部始终是一列两层钻取（助手列表 ↔ 树），不再并排三栏。
 .chat-sidebar {
   flex: 1;
   min-width: 0;
@@ -540,16 +507,6 @@ onMounted(() => {
     border-right: 1px solid var(--border);
   }
 
-  // 桌面三栏（票 55）：固定基准宽 520px（助手列 232 + 树列 288，与效果
-  // 图同源）——不再与主区对半分，跨过 1280px 时也不会从 300px 跳到 50%
-  //（审查①）。助手列吃固定轨，树列吃余下宽度，两列各自滚动。
-  &--columns {
-    flex: 0 0 auto;
-    width: 520px;
-    display: grid;
-    grid-template-columns: minmax(208px, 232px) minmax(0, 1fr);
-  }
-
   &__col {
     display: flex;
     flex-direction: column;
@@ -558,11 +515,6 @@ onMounted(() => {
 
     &--tree {
       flex: 1;
-    }
-
-    // 三栏时树列在右；单列（本机页签）时它自然排在标题栏之下。
-    .chat-sidebar--columns &--agents {
-      border-right: 1px solid var(--border);
     }
   }
 

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import ChatSidebar from '@/components/ChatSidebar.vue'
+import ChatAgentList from '@/components/ChatAgentList.vue'
 import { resetChatSidebarCache } from '@/components/chatSidebarCache'
 import { mountWithApp } from '@/test-utils/mount'
 import { ApiError } from '@/api/client'
@@ -104,9 +105,8 @@ function pageOf(items: ResumableSession[], total = items.length, offset = 0): Re
 
 // mountSidebar 缺省落在第二层（agentID=ag-1）：树/动作的用例都钉在
 // “进入某个助手之后”；第一层用例显式传 agentID=''（票 52 修订）。
-// desktop=true 挂桌面三栏形态（票 55）。
-function mountSidebar(currentId = '', agentID = 'ag-1', desktop = false): VueWrapper {
-  return mountWithApp(ChatSidebar, { props: { currentId, agentID, desktop } }) as VueWrapper
+function mountSidebar(currentId = '', agentID = 'ag-1'): VueWrapper {
+  return mountWithApp(ChatSidebar, { props: { currentId, agentID } }) as VueWrapper
 }
 
 function folderOf(wrapper: VueWrapper, path: string): ReturnType<VueWrapper['find']> {
@@ -537,15 +537,17 @@ describe('全屏与两层助手列表（票 45 ⑧；票 52 修订）', () => {
     expect(wrapper.emitted('selectAgent')?.[0]).toEqual(['ag-1'])
   })
 
-  // 票 55：选中助手浅色底（平面行，不再是描边卡片）。桌面三栏形态下助手
-  // 列表常驻，选中态直接可见。
+  // 票 55：助手行是平面行，选中项浅色底（不再是描边卡片）。票 55 修订后
+  // 两级钻取不会同时显示列表与树，选中态直接钉在列表组件上。
   it('选中的助手行带浅色底（平面行解剖）', async () => {
-    listAgentProxies.mockResolvedValue([
-      proxyRow({ agent_id: 'ag-1', name: '工作机' }),
-      proxyRow({ agent_id: 'ag-2', name: '备用机' }),
-    ])
-    const wrapper = mountSidebar('', 'ag-2', true)
-    await flush()
+    const wrapper = mountWithApp(ChatAgentList, {
+      props: {
+        proxies: [proxyRow({ agent_id: 'ag-1', name: '工作机' }), proxyRow({ agent_id: 'ag-2', name: '备用机' })],
+        counts: {},
+        activeCounts: {},
+        selectedId: 'ag-2',
+      },
+    }) as VueWrapper
     const selected = wrapper.find('[data-testid="chat-agent-row"][data-agent-id="ag-2"]')
     expect(selected.classes()).toContain('chat-agent-list__row--selected')
     expect(wrapper.find('[data-testid="chat-agent-row"][data-agent-id="ag-1"]').classes()).not.toContain('chat-agent-list__row--selected')
@@ -572,34 +574,17 @@ describe('全屏与两层助手列表（票 45 ⑧；票 52 修订）', () => {
     expect(wrapper.emitted('backAgents')).toHaveLength(1)
   })
 
-  // 票 55：桌面 ≥1280px 三栏——助手列表常驻成独立一列，旁边是树列；此时
-  // 不再有返回行（切助手就在左列里点）；未选助手时自动选记住的助手
-  // （默认第一个），上抛 autoAgent 由工作台 replace 路由。
-  it('桌面三栏：助手列与树列并存；未选助手时自动上抛 autoAgent', async () => {
-    listAgentProxies.mockResolvedValue([
-      proxyRow({ agent_id: 'ag-1', name: '工作机' }),
-      proxyRow({ agent_id: 'ag-2', name: '备用机' }),
-    ])
-    window.localStorage.setItem('hermes.chat.agent', 'ag-2')
-    const wrapper = mountSidebar('', '', true)
+  // 票 55 修订 ⑨：宽屏也是两级钻取——树层不常驻助手列表，返回行把用户
+  // 送回第一层（切助手要回列表，不再有并排三栏）。
+  it('树层不常驻助手列表：返回回第一层', async () => {
+    const wrapper = mountSidebar('', 'ag-1')
     await flush()
+    expect(wrapper.find('[data-testid="chat-agent-list"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-agent-back"]').exists()).toBe(true)
 
-    // 记住的助手被自动选中（autoAgent 由工作台 replace 进路由）。
-    expect(wrapper.emitted('autoAgent')?.[0]).toEqual(['ag-2'])
-    window.localStorage.removeItem('hermes.chat.agent')
-
-    // 工作台把选中写进路由（这里用 setProps 模拟）：助手列与树列并存；
-    // 树列头部没有返回行（切助手在左列点）。
-    await wrapper.setProps({ agentID: 'ag-2' })
-    await flush()
-    expect(wrapper.find('[data-testid="chat-agent-list"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-tree"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-agent-back"]').exists()).toBe(false)
-
-    // 没有记住的助手：默认第一个。
-    const second = mountSidebar('', '', true)
-    await flush()
-    expect(second.emitted('autoAgent')?.[0]).toEqual(['ag-1'])
+    await wrapper.find('[data-testid="chat-agent-back"]').trigger('click')
+    expect(wrapper.emitted('backAgents')).toHaveLength(1)
+    expect(wrapper.emitted('selectAgent')).toBeUndefined()
   })
 
   // 票 52 修订 ③：两个助手各有同名文件夹——分别进入后行集合与节点数
