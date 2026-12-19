@@ -523,10 +523,10 @@ watch(
         <!-- 限宽列（票 55）：消息流的最大宽度与放宽的行高都在这一层。 -->
         <div class="session-chat__col">
           <template v-for="entry in groupedTimeline" :key="entry.key">
-            <!-- 工具步骤组（票 55）：默认收起的紧凑条，点开看每一步。 -->
+            <!-- 过程组（票 62）：默认收起的紧凑条，点开看每句叙述与每一步。 -->
             <ChatToolStepsBlock
               v-if="entry.kind === 'group'"
-              :items="entry.items"
+              :group="entry"
               :expanded="expandedGroups.has(entry.key)"
               :expanded-results="expandedResults"
               @toggle="toggleGroup(entry.key)"

@@ -12,8 +12,13 @@ import { groupToolSteps, isNarrationItem, toolToolsOf } from '@/components/chatT
 import type { GroupedTimelineItem, ToolGroupItem } from '@/components/chatToolGroups'
 
 // created_at 按 seq 递增（buildTimelineItems 用 RFC3339 文本比较排审批项）。
-function msg(seq: number, text: string, role: 'user' | 'assistant' | 'system' = 'assistant'): AgentMessage {
-  return { seq, role, content_type: 'text', text, created_at: `2026-01-02T00:00:0${seq}Z` }
+function msg(
+  seq: number,
+  text: string,
+  role: 'user' | 'assistant' | 'system' = 'assistant',
+  contentType: 'text' | 'image' = 'text',
+): AgentMessage {
+  return { seq, role, content_type: contentType, text, created_at: `2026-01-02T00:00:0${seq}Z` }
 }
 
 function timelineOf(messages: AgentMessage[]): TimelineItem[] {
@@ -241,3 +246,49 @@ describe('groupToolSteps（票 62 过程组）', () => {
     expect(toolToolsOf([])).toEqual([])
   })
 })
+
+  it('审批卡排在过程起点之前时不打断组：卡按原位出现，组条锚在第一条成员上', () => {
+    // 卡 → 解释句 → 步骤 → 回答：卡原位（组条之前）单独出现，解释句与
+    // 卡之后的步骤合成同一条组，回答留在外面。
+    const grouped = groupToolSteps(
+      buildTimelineItems(
+        [
+          msg(1, '我需要删掉临时目录'),
+          msg(2, '调用工具 Bash：rm -rf tmp'),
+          msg(3, '工具结果：已删除', 'user'),
+          msg(4, '临时目录已清理干净'),
+        ],
+        [],
+        [cardOf('req-1', '2026-01-02T00:00:01Z')],
+        [],
+      ),
+    )
+    expect(grouped.map((item) => item.kind)).toEqual(['card', 'group', 'message'])
+    expect(groupsOf(grouped)[0]!.items.map((item) => (item.kind === 'message' ? item.msg.seq : -1))).toEqual([1, 2, 3])
+    expect(seqOf(grouped[2]!)).toBe(4)
+  })
+
+  it('非轮末的系统行与图片占位都把一轮拆成两条过程组（隔断项原样通过）', () => {
+    const turn = (middle: AgentMessage): AgentMessage[] => [
+      msg(1, '先做第一件事'),
+      msg(2, '调用工具 Bash：ls'),
+      msg(3, '工具结果：done', 'user'),
+      middle,
+      msg(5, '接着做第二件事'),
+      msg(6, '调用工具 Glob：*.md'),
+      msg(7, '两件事都做完了'),
+    ]
+    const placeholder = JSON.stringify({
+      v: 1, sid: 'abc', line: '01234567-89ab-cdef-0123-456789abcdef', n: 0,
+      w: 640, h: 480, bytes: 2048, type: 'image/png', sha256: 'a'.repeat(64),
+    })
+    for (const middle of [msg(4, '本机安全策略已拒绝：Bash（deny 规则）', 'system'), msg(4, placeholder, 'user', 'image')]) {
+      const grouped = groupToolSteps(timelineOf(turn(middle)))
+      // 前段收组、隔断项原样通过、后段另起组、最后的回答留在外面。
+      expect(grouped.map((item) => item.kind)).toEqual(['group', 'message', 'group', 'message'])
+      expect(groupsOf(grouped)[0]!.items.map((item) => (item.kind === 'message' ? item.msg.seq : -1))).toEqual([1, 2, 3])
+      expect(groupsOf(grouped)[1]!.items.map((item) => (item.kind === 'message' ? item.msg.seq : -1))).toEqual([5, 6])
+      expect(seqOf(grouped[1]!)).toBe(4)
+      expect(seqOf(grouped[3]!)).toBe(7)
+    }
+  })

@@ -9,13 +9,15 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TimelineItem } from '@/components/chatTimeline'
 import { isNarrationItem } from '@/components/chatToolGroups'
+import type { ToolGroupItem } from '@/components/chatToolGroups'
 import { toolStepOfMessage } from '@/components/chatToolSteps'
 import type { ToolStep } from '@/components/chatToolSteps'
 import MarkdownBody from '@/components/MarkdownBody.vue'
 
 const props = defineProps<{
-  // items 组内的过程成员（工具步骤或过程叙述的 message 项，原顺序）。
-  items: readonly TimelineItem[]
+  // group 是 chatToolGroups 合成出的整组：items 是过程成员（原顺序），
+  // count/tools/narrations 是摘要口径（只在这里读，不在组内重算）。
+  group: ToolGroupItem
   // expanded 组条是否展开（面板按 key 记忆）。
   expanded: boolean
   // expandedResults 已展开的工具结果行（按 seq，组内结果行的二级折叠）。
@@ -57,22 +59,17 @@ function textOf(item: TimelineItem): string {
   return item.kind === 'message' ? item.msg.text : ''
 }
 
-// narrationCount 组内过程叙述的条数（票 62）：决定摘要条文案与展开态的
-// 提示行——0 表示只有步骤的旧形态。
-const narrationCount = computed(() => props.items.filter((item) => isNarrationItem(item)).length)
-
 // summary 摘要条的文案：只有步骤时保持票 55 的“已执行 N 步 · 工具名、
 // 工具名”；带过程叙述的组换“过程 · 执行了 N 步 · 工具名”（票 62）。
-// N 只数调用（审查⑤：一次调用 + 它的结果是一步）；连接符按语言取
-//（审查⑭：中文顿号、英文逗号）。
+// N（count）只数调用（审查⑤：一次调用 + 它的结果是一步）、narrations
+// 是叙述条数、tools 是去重保序的工具名——口径只在 chatToolGroups 一处，
+// 组件直接读组的字段，不在组内重算；连接符按语言取（审查⑭）。
 const summary = computed(() => {
-  const tools = props.items
-    .map((item) => stepCallOf(item)?.toolName ?? '')
-    .filter((name) => name !== '')
-    .filter((name, index, all) => all.indexOf(name) === index)
-  const calls = props.items.filter((item) => stepCallOf(item) !== null).length
-  const key = narrationCount.value > 0 ? 'chatProcess.bar' : 'sessions.chatStepsSummary'
-  return t(key, { n: calls, tools: tools.join(t('sessions.chatStepsSeparator')) })
+  const key = props.group.narrations > 0 ? 'chatProcess.bar' : 'sessions.chatStepsSummary'
+  return t(key, {
+    n: props.group.count,
+    tools: props.group.tools.join(t('sessions.chatStepsSeparator')),
+  })
 })
 </script>
 
@@ -109,10 +106,10 @@ const summary = computed(() => {
     <!-- 展开态：组内成员按原顺序渲染——过程叙述整句进消毒通道，步骤行
          照旧（调用行 / 可折叠的结果行）；带叙述时顶部给一句提示。 -->
     <template v-if="props.expanded">
-      <div v-if="narrationCount > 0" class="chat-steps__hintline" data-testid="chat-process-hint">
+      <div v-if="props.group.narrations > 0" class="chat-steps__hintline" data-testid="chat-process-hint">
         {{ t('chatProcess.expandedHint') }}
       </div>
-      <template v-for="item in props.items" :key="seqOf(item)">
+      <template v-for="item in props.group.items" :key="seqOf(item)">
         <!-- 过程叙述行（票 62）：完整消息文本经 MarkdownBody（renderMarkdown
              消毒通道）渲染；只在组展开时出现——折叠态不进消毒通道，XSS 面
              不变。 -->
