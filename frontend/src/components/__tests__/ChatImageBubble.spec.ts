@@ -7,6 +7,7 @@ import { flushPromises } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import ChatImageBubble from '@/components/ChatImageBubble.vue'
+import ChatTimelineRow from '@/components/ChatTimelineRow.vue'
 import { mountWithApp } from '@/test-utils/mount'
 import * as images from '@/api/images'
 import { ApiError } from '@/api/client'
@@ -185,5 +186,20 @@ describe('ChatImageBubble（票 56 图片气泡）', () => {
     mountWithApp(ChatImageBubble, { props: { sessionID: 'sess-1', message: imageMessage() } })
     await flushPromises()
     expect(fetchChatImage).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ChatTimelineRow 的图片分支（票 56 审查）', () => {
+  it('缺会话 ID 时不渲染图片气泡（避免请求 /sessions//…），走占位卡', () => {
+    const wrapper = mountWithApp(ChatTimelineRow, {
+      props: {
+        item: { kind: 'message', key: 'msg-7', msg: imageMessage() },
+        denyOnTimeout: false,
+        sessionID: '',
+        agentOnline: true,
+      },
+    })
+    expect(wrapper.find('[data-testid="chat-image-bubble"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-unsupported"]').exists()).toBe(true)
   })
 })

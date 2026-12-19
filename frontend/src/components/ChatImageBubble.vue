@@ -20,7 +20,9 @@ const props = withDefaults(
   { agentOnline: true },
 )
 
-const emit = defineEmits<{ expand: [] }>()
+// expand 带上已取到的预览 URL：全屏看图在原图取不到时用它垫底（票 56
+// 审查），用户至少还能看预览。
+const emit = defineEmits<{ expand: [previewUrl: string | null] }>()
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -61,7 +63,7 @@ const noteText = computed(() => {
       :aria-label="t('chatImage.expand')"
       :title="t('chatImage.expand')"
       data-testid="chat-image-expand"
-      @click="emit('expand')"
+      @click="emit('expand', url)"
     >
       <img
         class="chat-image__img"

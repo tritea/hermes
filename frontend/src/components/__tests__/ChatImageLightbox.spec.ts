@@ -43,12 +43,14 @@ function imageMessage(): AgentMessage {
 }
 
 // pointerEvent 派发一个带坐标的指针事件（jsdom 用 MouseEvent 兜底，监听
-// 端读 clientX/clientY 与 pointerId 兜底）。
-function pointerEvent(type: string, x: number, y: number): MouseEvent {
-  return new MouseEvent(type, { clientX: x, clientY: y, bubbles: true })
+// 端读 clientX/clientY 与 pointerId 兜底）。pointerId 缺省 0（单指场景）。
+function pointerEvent(type: string, x: number, y: number, pointerId = 0): MouseEvent {
+  const ev = new MouseEvent(type, { clientX: x, clientY: y, bubbles: true })
+  Object.defineProperty(ev, 'pointerId', { value: pointerId })
+  return ev
 }
 
-function mountLightbox(props: Partial<{ agentOnline: boolean }> = {}): VueWrapper {
+function mountLightbox(props: Partial<{ agentOnline: boolean; previewUrl: string }> = {}): VueWrapper {
   return mountWithApp(ChatImageLightbox, {
     props: { sessionID: 'sess-1', message: imageMessage(), ...props },
     attachTo: document.body,
@@ -187,6 +189,64 @@ describe('ChatImageLightbox（票 56 全屏看图）', () => {
     window.dispatchEvent(pointerEvent('pointerup', 100, 380))
     await flushPromises()
     expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('原图取不到时停在预览图上并提示（气泡已取到的预览垫底）', async () => {
+    fetchChatImage.mockRejectedValue(new ApiError(504, 'agent_offline', '远程助手未响应'))
+    const wrapper = mountLightbox({ previewUrl: 'blob:preview-9' })
+    await flushPromises()
+    const base = document.body.querySelector('[data-testid="chat-image-preview-base"]')
+    expect(base).not.toBeNull()
+    expect(base?.getAttribute('src')).toBe('blob:preview-9')
+    expect(document.body.querySelector('[data-testid="chat-image-note"]')).not.toBeNull()
+    wrapper.unmount()
+  })
+
+  it('捏合放大后抬一指继续拖动，缩放不塌（余一指切成拖动）', async () => {
+    fetchChatImage.mockResolvedValue(new Blob(['x']))
+    const wrapper = mountLightbox()
+    await flushPromises()
+    const stage = document.body.querySelector('[data-testid="chat-image-stage"]') as HTMLElement
+    // 双指从 100px 捏到 200px：缩放 2 倍。
+    stage.dispatchEvent(pointerEvent('pointerdown', 300, 400, 1))
+    stage.dispatchEvent(pointerEvent('pointerdown', 400, 400, 2))
+    window.dispatchEvent(pointerEvent('pointermove', 500, 400, 2))
+    await flushPromises()
+    let img = document.body.querySelector('[data-testid="chat-image-original"]') as HTMLElement
+    expect(img.style.transform).toContain('scale(2)')
+    // 抬起第二根手指后，第一根继续拖：缩放保持，位移跟手。
+    window.dispatchEvent(pointerEvent('pointerup', 500, 400, 2))
+    window.dispatchEvent(pointerEvent('pointermove', 310, 410, 1))
+    await flushPromises()
+    img = document.body.querySelector('[data-testid="chat-image-original"]') as HTMLElement
+    expect(img.style.transform).toContain('scale(2)')
+    expect(img.style.transform).not.toContain('scale(1)')
+    wrapper.unmount()
+  })
+
+  it('双击按元素中心换算平移：正中双击不位移，靠边双击偏移量有限', async () => {
+    fetchChatImage.mockResolvedValue(new Blob(['x']))
+    const wrapper = mountLightbox()
+    await flushPromises()
+    const stage = document.body.querySelector('[data-testid="chat-image-stage"]') as HTMLElement
+    // 舞台中心 (200,200)：element 从 (100,100) 到 (300,300)。
+    stage.getBoundingClientRect = () =>
+      ({ left: 100, top: 100, width: 200, height: 200, right: 300, bottom: 300, x: 100, y: 100, toJSON: () => ({}) }) as DOMRect
+    stage.dispatchEvent(new MouseEvent('dblclick', { clientX: 200, clientY: 200, bubbles: true }))
+    await flushPromises()
+    let img = document.body.querySelector('[data-testid="chat-image-original"]') as HTMLElement
+    // 浏览器会把两个 0 归一成 translate(0px)，两种写法都算“不位移”。
+    expect(img.style.transform).toMatch(/translate\(0px(?:, 0px)?\)/)
+    expect(img.style.transform).toContain('scale(2.5)')
+    // 还原后再在左上方向双击：平移按 (点-中心)*(1-2.5) = (75,75)，而不是
+    // 按 0,0 原点算出的 -225。
+    stage.dispatchEvent(new MouseEvent('dblclick', { clientX: 200, clientY: 200, bubbles: true }))
+    await flushPromises()
+    stage.dispatchEvent(new MouseEvent('dblclick', { clientX: 150, clientY: 150, bubbles: true }))
+    await flushPromises()
+    img = document.body.querySelector('[data-testid="chat-image-original"]') as HTMLElement
+    expect(img.style.transform).toContain('translate(75px, 75px)')
     wrapper.unmount()
   })
 })

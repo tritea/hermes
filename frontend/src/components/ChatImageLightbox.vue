@@ -15,8 +15,11 @@ const props = withDefaults(
     sessionID: string
     message: AgentMessage
     agentOnline?: boolean
+    // previewUrl 是图片气泡已取到的预览 blob URL（票 56 审查）：原图取不到
+    // 时垫在下面，用户至少还能看预览；没有预览才只显示提示。
+    previewUrl?: string | null
   }>(),
-  { agentOnline: true },
+  { agentOnline: true, previewUrl: null },
 )
 
 const emit = defineEmits<{ close: [] }>()
@@ -62,12 +65,34 @@ const pointers = new Map<number, { x: number; y: number }>()
 let gesture: 'none' | 'drag' | 'pan' | 'pinch' = 'none'
 let pinchStartDist = 0
 let pinchStartScale = MIN_SCALE
+// 捏合按两指中点算：记录起始中点、起始位移与舞台中心（transform-origin
+// 是元素中心，缩放要围绕中心换算，图才不会从指下滑走）。
+let pinchStartMid = { x: 0, y: 0 }
+let pinchStartTx = 0
+let pinchStartTy = 0
+let stageOrigin = { x: 0, y: 0 }
 let panStart = { x: 0, y: 0, tx: 0, ty: 0 }
 
 function distanceOf(points: Iterable<{ x: number; y: number }>): number {
   const [a, b] = [...points]
   if (a === undefined || b === undefined) return 0
   return Math.hypot(a.x - b.x, a.y - b.y)
+}
+
+// midpointOf 取两指中点（只有一指时就是它自己，供余一指切 pan 时重设）。
+function midpointOf(points: Iterable<{ x: number; y: number }>): { x: number; y: number } {
+  const [a, b] = [...points]
+  if (a === undefined) return { x: 0, y: 0 }
+  if (b === undefined) return { x: a.x, y: a.y }
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+}
+
+// originOf 取舞台中心的页面坐标（jsdom 没有布局时退化为 0,0）。
+function originOf(): { x: number; y: number } {
+  const el = stage.value
+  if (el === null || typeof el.getBoundingClientRect !== 'function') return { x: 0, y: 0 }
+  const rect = el.getBoundingClientRect()
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -92,6 +117,10 @@ function onPointerDown(ev: PointerEvent): void {
     gesture = 'pinch'
     pinchStartDist = distanceOf(pointers.values())
     pinchStartScale = scale.value
+    pinchStartMid = midpointOf(pointers.values())
+    pinchStartTx = tx.value
+    pinchStartTy = ty.value
+    stageOrigin = originOf()
   }
 }
 
@@ -101,7 +130,13 @@ function onWindowMove(ev: PointerEvent): void {
   pointers.set(id, { x: ev.clientX, y: ev.clientY })
   if (gesture === 'pinch') {
     if (pinchStartDist <= 0) return
-    scale.value = clamp((pinchStartScale * distanceOf(pointers.values())) / pinchStartDist, MIN_SCALE, MAX_SCALE)
+    const next = clamp((pinchStartScale * distanceOf(pointers.values())) / pinchStartDist, MIN_SCALE, MAX_SCALE)
+    // 保持“起始中点下的图内点”不动：t = m' - (s/s0)·(m0' - t0)。
+    const mid = midpointOf(pointers.values())
+    const ratio = next / pinchStartScale
+    tx.value = mid.x - stageOrigin.x - ratio * (pinchStartMid.x - stageOrigin.x - pinchStartTx)
+    ty.value = mid.y - stageOrigin.y - ratio * (pinchStartMid.y - stageOrigin.y - pinchStartTy)
+    scale.value = next
     return
   }
   const dx = ev.clientX - panStart.x
@@ -118,6 +153,17 @@ function onWindowMove(ev: PointerEvent): void {
 
 function onWindowUp(ev: PointerEvent): void {
   pointers.delete(ev.pointerId ?? 0)
+  // 捏合中抬起一指：手势切成拖动并按剩余指位重设起点，缩放保持——否则
+  // 下一动只剩一个点、距离算成 0，缩放会被钳回 1（票 56 审查）。
+  if (gesture === 'pinch' && pointers.size === 1) {
+    const [remaining] = [...pointers.values()]
+    if (remaining !== undefined) {
+      gesture = scale.value > MIN_SCALE ? 'pan' : 'drag'
+      panStart = { x: remaining.x, y: remaining.y, tx: tx.value, ty: ty.value }
+      settled.value = false
+      return
+    }
+  }
   if (pointers.size > 0) return
   window.removeEventListener('pointermove', onWindowMove)
   window.removeEventListener('pointerup', onWindowUp)
@@ -156,9 +202,14 @@ function onDoubleClick(ev: MouseEvent): void {
     ty.value = 0
     return
   }
+  // transform-origin 在元素中心：平移按“双击点相对中心”的坐标换算，
+  // 否则会整体偏 (1-倍率)×中心距，靠边双击把图甩出屏幕（票 56 审查）。
+  const origin = originOf()
   const ratio = DOUBLE_TAP_SCALE / scale.value
-  tx.value = ev.clientX - (ev.clientX - tx.value) * ratio
-  ty.value = ev.clientY - (ev.clientY - ty.value) * ratio
+  const mx = ev.clientX - origin.x
+  const my = ev.clientY - origin.y
+  tx.value = mx - ratio * (mx - tx.value)
+  ty.value = my - ratio * (my - ty.value)
   scale.value = DOUBLE_TAP_SCALE
 }
 
@@ -185,10 +236,20 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <div class="chat-lightbox" data-testid="chat-image-lightbox" role="dialog" aria-modal="true" :aria-label="t('chatImage.expand')">
-      <!-- 背景：随下滑变淡（跟手），单独一层吃点击关闭。 -->
-      <div class="chat-lightbox__backdrop" :style="{ opacity: fading }" @click="emit('close')"></div>
+      <!-- 背景：随下滑变淡（跟手）。舞台铺满整层、在上方接手势，背景收
+           不到点击，关闭走按钮 / Esc / 下滑三条路。 -->
+      <div class="chat-lightbox__backdrop" :style="{ opacity: fading }" aria-hidden="true"></div>
       <!-- 舞台：手势与原图都在这层。 -->
       <div ref="stage" class="chat-lightbox__stage" data-testid="chat-image-stage" @pointerdown="onPointerDown" @dblclick="onDoubleClick">
+        <!-- 预览垫底（票 56 审查）：原图还在取或取不到时，用户至少能看预览。 -->
+        <img
+          v-if="props.previewUrl !== null && props.previewUrl !== ''"
+          class="chat-lightbox__img chat-lightbox__preview"
+          :src="props.previewUrl"
+          :alt="t('chatImage.alt')"
+          data-testid="chat-image-preview-base"
+          draggable="false"
+        />
         <img
           v-if="state === 'ready' && url !== null"
           class="chat-lightbox__img"
@@ -259,6 +320,14 @@ onBeforeUnmount(() => {
   &--settled {
     transition: transform 180ms var(--ease);
   }
+}
+
+// 预览垫底：绝对定位居中，原图（或进度/提示）叠在它上面。
+.chat-lightbox__preview {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  opacity: 0.85;
 }
 
 .chat-lightbox__loading {

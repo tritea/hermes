@@ -300,9 +300,11 @@ const groupedTimeline = computed(() => groupToolSteps(timelineItems.value))
 // —— 实时图片（票 56，ADR-0015）——
 // agentOnline 给图片气泡/全屏看图做在线判定（agentOffline 取反；未知按
 // 在线处理，取图自己用 409 收敛）。lightboxMessage 是全屏看图正在展示的
-// 占位消息（null = 关闭）；原图只在组件存活期持有，关闭即释放。
+// 占位消息（null = 关闭）；lightboxPreviewUrl 是气泡已取到的预览垫底
+// 图（原图取不到时仍能看）。原图只在组件存活期持有，关闭即释放。
 const agentOnline = computed(() => props.agentOffline !== true)
 const lightboxMessage = ref<AgentMessage | null>(null)
+const lightboxPreviewUrl = ref<string | null>(null)
 
 // expandedGroups 已展开的过程组（默认全收起）；expandedResults 组内
 // 结果行的二级折叠（按 seq，票 11 语义随迁）。全程新 Set（不可变约定）。
@@ -553,7 +555,7 @@ watch(
               @resend="(entry) => resendEcho(entry.echo)"
               @dismiss="(entry) => dismissEcho(entry.echo)"
               @decide="(item, body) => decidePerm(item.card, body)"
-              @expand-image="(message) => { lightboxMessage = message }"
+              @expand-image="(message, previewUrl) => { lightboxMessage = message; lightboxPreviewUrl = previewUrl }"
             />
           </template>
 
@@ -588,7 +590,8 @@ watch(
         :sessionID="props.sessionID"
         :message="lightboxMessage"
         :agentOnline="agentOnline"
-        @close="lightboxMessage = null"
+        :previewUrl="lightboxPreviewUrl"
+        @close="lightboxMessage = null; lightboxPreviewUrl = null"
       />
     </div>
 

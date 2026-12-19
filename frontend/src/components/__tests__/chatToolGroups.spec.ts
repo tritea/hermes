@@ -245,7 +245,6 @@ describe('groupToolSteps（票 62 过程组）', () => {
     expect(toolToolsOf(items)).toEqual(['Glob'])
     expect(toolToolsOf([])).toEqual([])
   })
-})
 
   it('审批卡排在过程起点之前时不打断组：卡按原位出现，组条锚在第一条成员上', () => {
     // 卡 → 解释句 → 步骤 → 回答：卡原位（组条之前）单独出现，解释句与
@@ -292,3 +291,4 @@ describe('groupToolSteps（票 62 过程组）', () => {
       expect(seqOf(grouped[3]!)).toBe(7)
     }
   })
+})

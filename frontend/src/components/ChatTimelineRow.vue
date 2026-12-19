@@ -31,11 +31,22 @@ const emit = defineEmits<{
   resend: [echo: Extract<TimelineItem, { kind: 'echo' }>]
   dismiss: [echo: Extract<TimelineItem, { kind: 'echo' }>]
   decide: [card: Extract<TimelineItem, { kind: 'card' }>, body: DecisionBody]
-  // expandImage 点开图片气泡的全屏看图（面板持有一份打开状态）。
-  expandImage: [message: AgentMessage]
+  // expandImage 点开图片气泡的全屏看图（面板持有一份打开状态与预览 URL）。
+  expandImage: [message: AgentMessage, previewUrl: string | null]
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
+
+// hasSessionID 缺会话 ID 时取图路径会拼成 /sessions//…：这种消息不渲染
+// 图片分支，降级成占位卡（票 56 审查）。
+const hasSessionID = computed(() => (props.sessionID ?? '') !== '')
+
+// onImageExpand 把气泡的展开事件转给面板（带预览 URL）。判别联合在模板
+// 的内联箭头里收窄不了，这里显式收窄一次。
+function onImageExpand(previewUrl: string | null): void {
+  if (props.item.kind !== 'message') return
+  emit('expandImage', props.item.msg, previewUrl)
+}
 
 // rejectReasonText 原因码 → 白话文案（i18n；code 是代理侧封闭词汇）。
 function rejectReasonText(code: string): string {
@@ -124,13 +135,14 @@ function onDecide(body: DecisionBody): void {
   <template v-else>
     <!-- 实时图片（票 56，ADR-0015）：content_type=image 的占位消息渲染成
          图片气泡（滚到可见才取图），点开进全屏看图；占位解析不出的旧
-         数据/坏占位降级到下方“暂不支持”卡（schema.ts 头注的同一约定）。 -->
+         数据/坏占位、以及缺会话 ID（拼不出取图路径）的消息降级到下方
+         “暂不支持”卡（schema.ts 头注的同一约定）。 -->
     <ChatImageBubble
-      v-if="isImageMessage(props.item.msg)"
+      v-if="isImageMessage(props.item.msg) && hasSessionID"
       :sessionID="props.sessionID ?? ''"
       :message="props.item.msg"
       :agentOnline="props.agentOnline"
-      @expand="emit('expandImage', props.item.msg)"
+      @expand="onImageExpand"
     />
     <!-- 未知内容类型：占位卡。 -->
     <div v-else-if="props.item.msg.content_type !== 'text'" class="session-chat__unsupported" data-testid="chat-unsupported">

@@ -321,3 +321,53 @@ describe('fetchBlob（票 56 起的通用二进制入口）', () => {
     expect((err as ApiError).code).toBe('payload_too_large')
   })
 })
+
+describe('fetchBlob 的邮箱安全验证（票 56 审查：与 request() 同一条链路）', () => {
+  it('403 step_up_required 验证通过后自动重试一次', async () => {
+    let calls = 0
+    stubFetch((call) => {
+      if (call.url.endsWith('/files/blob')) {
+        calls += 1
+        if (calls === 1) return jsonResponse(403, errEnvelope('step_up_required', '请先完成邮箱安全验证'))
+        return new Response(new Uint8Array([1]), { status: 200, headers: { 'Content-Type': 'image/png' } })
+      }
+      throw new Error(`unexpected ${call.url}`)
+    })
+    const storage = await import('@/api/storage')
+    storage.setTokens('a1', 'r1')
+    const { fetchBlob } = await freshClient()
+    const gate = await import('@/api/stepUpGate')
+    const resolver = vi.fn(async () => true)
+    gate.setStepUpResolver(resolver)
+
+    const blob = await fetchBlob('/files/blob')
+
+    expect(resolver).toHaveBeenCalledTimes(1)
+    expect(calls).toBe(2)
+    expect(blob.size).toBe(1)
+  })
+
+  it('取消验证：以友好消息失败，不重试', async () => {
+    let calls = 0
+    stubFetch((call) => {
+      if (call.url.endsWith('/files/blob')) {
+        calls += 1
+        return jsonResponse(403, errEnvelope('step_up_required', '请先完成邮箱安全验证'))
+      }
+      throw new Error(`unexpected ${call.url}`)
+    })
+    const storage = await import('@/api/storage')
+    storage.setTokens('a1', 'r1')
+    const { fetchBlob } = await freshClient()
+    const gate = await import('@/api/stepUpGate')
+    gate.setStepUpResolver(vi.fn(async () => false))
+
+    // catch 返回联合类型（Blob | ApiError）：显式收窄成 ApiError 再断言。
+    const err = (await fetchBlob('/files/blob').catch((e: unknown) => e)) as ApiError
+
+    expect(err.code).toBe('step_up_required')
+    // 用户能看懂的说明与取消通道（不把后端原文弹出来）。
+    expect(err.message).toBe('需要先完成邮箱安全验证才能继续')
+    expect(calls).toBe(1)
+  })
+})

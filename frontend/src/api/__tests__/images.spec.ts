@@ -197,4 +197,17 @@ describe('fetchChatImage（按消息 id 取图，缺 id 才兜底定位）', () 
     fetchMock.mockResolvedValueOnce(binaryResponse([1], 'image/svg+xml'))
     await expect(fetchChatImage('sess-1', { id: 'm-6', seq: 6 }, 'preview')).rejects.toMatchObject({ code: 'unsupported_media_type' })
   })
+
+  it('媒体类型走白名单：octet-stream 与缺失类型一律拒收，png/jpeg 等放行', async () => {
+    fetchMock.mockResolvedValueOnce(binaryResponse([1], 'application/octet-stream'))
+    await expect(fetchChatImage('sess-1', { id: 'm-8', seq: 8 }, 'preview')).rejects.toMatchObject({ code: 'unsupported_media_type' })
+
+    // 服务端对非白名单类型回 octet-stream；响应头缺失时 fetchBlob 同样按
+    // octet-stream 收——两条路都不能绕过。
+    fetchMock.mockResolvedValueOnce(binaryResponse([1], ''))
+    await expect(fetchChatImage('sess-1', { id: 'm-9', seq: 9 }, 'preview')).rejects.toMatchObject({ code: 'unsupported_media_type' })
+
+    fetchMock.mockResolvedValueOnce(binaryResponse([1], 'image/jpeg'))
+    await expect(fetchChatImage('sess-1', { id: 'm-10', seq: 10 }, 'preview')).resolves.toBeInstanceOf(Blob)
+  })
 })

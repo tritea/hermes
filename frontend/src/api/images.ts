@@ -8,7 +8,6 @@
 // no-store，不进浏览器磁盘缓存与 PWA 缓存；离开对话即随组件卸载释放。
 import { z } from 'zod'
 import { ApiError, fetchBlob, request } from '@/api/client'
-import { envelopeSchema } from '@/api/schema'
 import type { AgentMessage } from '@/api/schema'
 
 // ImagePlaceholder 是 content_type=image 消息里的占位视图（plan §2.1）：
@@ -110,6 +109,18 @@ async function resolveImageMessageID(sessionID: string, seq: number): Promise<st
 // 异常响应）：超限中止读取，不把无界字节读进内存。
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024
 
+// IMAGE_CONTENT_TYPES 是网页侧可渲染的媒体类型白名单（与服务端
+// session_image.go 的白名单同口径，不含 svg）：只看 Content-Type 会把
+// 缺失类型与服务端兜底回的 octet-stream 放进来——不在名单里一律拒收。
+const IMAGE_CONTENT_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+])
+
 // fetchChatImage 取一张实时图片：优先用消息自带的 id（服务端回应本来就
 // 带），缺失（旧服务端）才按 seq 兜底定位一次；之后按变体取字节。进度
 // 由 client.fetchBlob 的流式读取上报（全屏看图的原图进度条用）。
@@ -128,9 +139,9 @@ export async function fetchChatImage(
     onProgress,
     maxBytes: MAX_IMAGE_BYTES,
   })
-  // script 类媒体类型拒收（服务端白名单同样不放行，网页侧双保险）：
-  // 不进图片渲染通道。
-  if (blob.type.toLowerCase().includes('svg')) {
+  // 媒体类型走白名单（票 56 审查）：svg、octet-stream 与缺失类型都不能
+  // 进图片渲染通道。服务端已清洗过一遍，这里是网页侧的双保险。
+  if (!IMAGE_CONTENT_TYPES.has(blob.type.toLowerCase())) {
     throw new ApiError(0, 'unsupported_media_type', '这类图片不能显示')
   }
   return blob

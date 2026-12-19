@@ -125,9 +125,22 @@ export interface FetchBlobOptions {
   maxBytes?: number
 }
 
+// blobErrorOf 把一次失败回应折成 ApiError：错误回应是包络 JSON，取稳定
+// 错误码与说明；解析不出按 internal。
+async function blobErrorOf(res: Response): Promise<ApiError> {
+  const env = envelopeSchema.safeParse(await res.json().catch(() => null))
+  const code = env.success && env.data.error !== null ? env.data.error.code : 'internal'
+  const message =
+    env.success && env.data.error !== null && env.data.error.message !== ''
+      ? env.data.error.message
+      : '服务端错误'
+  return new ApiError(res.status, code, message)
+}
+
 // fetchBlob 拉一个二进制资源为 blob（票 56 起为通用入口）：带 Authorization
-// 头，401 时按 request() 同一条链路续期一次再重试；错误回应是包络 JSON，
-// 取稳定错误码抛 ApiError（非 JSON 回应按 internal）。
+// 头，401 按 request() 同一条链路续期一次再重试，403 step_up_required /
+// 429 step_up_locked 交验证弹窗、通过后重试一次（与 request() 同一语义）；
+// 其余失败抛 ApiError，页面按稳定错误码分支。
 export async function fetchBlob(path: string, options: FetchBlobOptions = {}): Promise<Blob> {
   const { accept = '*/*', onProgress, maxBytes } = options
   const fetchOnce = async (): Promise<Response> => {
@@ -136,27 +149,33 @@ export async function fetchBlob(path: string, options: FetchBlobOptions = {}): P
     if (token !== null) headers.Authorization = `Bearer ${token}`
     return fetch(`${API_BASE}${path}`, { method: 'GET', headers })
   }
-  let res = await fetchOnce().catch(() => null)
-  if (res === null) throw new ApiError(0, 'network_error', '网络不可用，请稍后重试')
-  if (res.status === 401) {
+  const fetchWithRefresh = async (): Promise<Response> => {
+    const first = await fetchOnce().catch(() => null)
+    if (first === null) throw new ApiError(0, 'network_error', '网络不可用，请稍后重试')
+    if (first.status !== 401) return first
     const recovered = await refreshOnce()
     if (!recovered) {
       clearTokens()
       emitAuthLost()
-      throw new ApiError(res.status, 'unauthorized', '登录已过期，请重新登录')
+      throw new ApiError(first.status, 'unauthorized', '登录已过期，请重新登录')
     }
-    res = await fetchOnce().catch(() => null)
-    if (res === null) throw new ApiError(0, 'network_error', '网络不可用，请稍后重试')
+    const retried = await fetchOnce().catch(() => null)
+    if (retried === null) throw new ApiError(0, 'network_error', '网络不可用，请稍后重试')
+    return retried
   }
+  let res = await fetchWithRefresh()
   if (!res.ok) {
-    // 错误回应是包络 JSON：取稳定错误码与说明；解析不出按 internal。
-    const env = envelopeSchema.safeParse(await res.json().catch(() => null))
-    const code = env.success && env.data.error !== null ? env.data.error.code : 'internal'
-    const message =
-      env.success && env.data.error !== null && env.data.error.message !== ''
-        ? env.data.error.message
-        : '服务端错误'
-    throw new ApiError(res.status, code, message)
+    const error = await blobErrorOf(res)
+    // 与 request() 相同：验证接口自身等路径不拦截（shouldInterceptStepUp），
+    // 验证通过后重试一次原请求，用户取消/失败给出友好说明。
+    if (isStepUpError(error) && shouldInterceptStepUp(path, undefined)) {
+      const unlocked = await resolveStepUp(error)
+      if (!unlocked) throw stepUpCancelled(error)
+      res = await fetchWithRefresh()
+      if (!res.ok) throw await blobErrorOf(res)
+    } else {
+      throw error
+    }
   }
   const lengthHeader = res.headers.get('Content-Length')
   const total = lengthHeader !== null && lengthHeader !== '' ? Number(lengthHeader) : null
