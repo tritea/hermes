@@ -11,6 +11,14 @@ import enUS from '@/i18n/locales/en-US'
 import enUSModel from '@/i18n/locales/en-US.model'
 import zhCN from '@/i18n/locales/zh-CN'
 import zhCNModel from '@/i18n/locales/zh-CN.model'
+import enUSEnd from '@/i18n/locales/en-US.end'
+import enUSFullscreen from '@/i18n/locales/en-US.fullscreen'
+import enUSImage from '@/i18n/locales/en-US.image'
+import enUSProcess from '@/i18n/locales/en-US.process'
+import zhCNEnd from '@/i18n/locales/zh-CN.end'
+import zhCNFullscreen from '@/i18n/locales/zh-CN.fullscreen'
+import zhCNImage from '@/i18n/locales/zh-CN.image'
+import zhCNProcess from '@/i18n/locales/zh-CN.process'
 
 // CJK 术语按子串匹配；拉丁词按整词边界匹配（避免误伤 consequence、
 // seconds 之类无关词）。pattern 命中即违规，why 说明白话替代词。
@@ -91,5 +99,24 @@ describe('主流程文案术语清零（票 18，spec 决策 27）', () => {
     expect(values.length).toBeGreaterThan(10)
     expect(violationsOf(zhCNModel)).toEqual([])
     expect(violationsOf(enUSModel)).toEqual([])
+  })
+
+  // 票 56/60/61/62：新文案各在独立文件里，守卫逐个模块扫——不让新文件成为
+  // 术语漏网处。文件名随断言一起报出，方便定位到是哪张票的文案。
+  const extraModules: ReadonlyArray<readonly [string, unknown]> = [
+    ['zh-CN.end', zhCNEnd],
+    ['en-US.end', enUSEnd],
+    ['zh-CN.fullscreen', zhCNFullscreen],
+    ['en-US.fullscreen', enUSFullscreen],
+    ['zh-CN.process', zhCNProcess],
+    ['en-US.process', enUSProcess],
+    ['zh-CN.image', zhCNImage],
+    ['en-US.image', enUSImage],
+  ]
+
+  it('分票文案模块（票 56/60/61/62 的新文件）同样不含术语词', () => {
+    for (const [name, messages] of extraModules) {
+      expect(violationsOf(messages), name).toEqual([])
+    }
   })
 })

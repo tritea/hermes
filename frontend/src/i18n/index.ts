@@ -5,14 +5,21 @@ import zhCN from '@/i18n/locales/zh-CN'
 import enUS from '@/i18n/locales/en-US'
 import zhCNModel from '@/i18n/locales/zh-CN.model'
 import enUSModel from '@/i18n/locales/en-US.model'
+import zhCNEnd from '@/i18n/locales/zh-CN.end'
+import enUSEnd from '@/i18n/locales/en-US.end'
+import zhCNFullscreen from '@/i18n/locales/zh-CN.fullscreen'
+import enUSFullscreen from '@/i18n/locales/en-US.fullscreen'
+import zhCNProcess from '@/i18n/locales/zh-CN.process'
+import enUSProcess from '@/i18n/locales/en-US.process'
+import zhCNImage from '@/i18n/locales/zh-CN.image'
+import enUSImage from '@/i18n/locales/en-US.image'
 
 export type Locale = 'zh-CN' | 'en-US'
 export const locales: Locale[] = ['zh-CN', 'en-US']
 const localeKey = 'hermes.locale'
 
-// mergeLocale 深合并一层命名空间：票 58 的模型/推理强度文案在新文件里，
-// sessions 段只覆盖新增的拒绝原因，旧的 sessions 键保持不变（不可变：
-// 两份输入都不被改动）。
+// mergeLocale 深合并一层命名空间：分票的文案模块（票 58 起）在新文件里，
+// 只覆盖新增的键，旧词条文件的键保持不变（不可变：两份输入都不被改动）。
 function mergeLocale(base: Record<string, unknown>, extra: Record<string, unknown>): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...base }
   for (const [namespace, value] of Object.entries(extra)) {
@@ -35,9 +42,27 @@ function mergeLocale(base: Record<string, unknown>, extra: Record<string, unknow
 // 避免测试里漏掉新命名空间。
 // 类型收窄到 vue-i18n 认识的“命名空间 → 键 → 文案”形态（合并结果的形状
 // 是运行时构造的，无法用精确字面量类型表达）。
+// extraModules 是分票的文案模块：旧词条文件（zh-CN.ts / en-US.ts）已到
+// 800 行上限，此后的新文案各归各的文件，按数组顺序依次深合并，每张票只
+// 写自己新增的键。两个语言列表的顺序必须一致。
+const zhCNExtras: readonly Record<string, unknown>[] = [
+  zhCNModel,
+  zhCNEnd,
+  zhCNFullscreen,
+  zhCNProcess,
+  zhCNImage,
+] as unknown as Record<string, unknown>[]
+const enUSExtras: readonly Record<string, unknown>[] = [
+  enUSModel,
+  enUSEnd,
+  enUSFullscreen,
+  enUSProcess,
+  enUSImage,
+] as unknown as Record<string, unknown>[]
+
 export const localeMessages = {
-  'zh-CN': mergeLocale(zhCN as unknown as Record<string, unknown>, zhCNModel as unknown as Record<string, unknown>),
-  'en-US': mergeLocale(enUS as unknown as Record<string, unknown>, enUSModel as unknown as Record<string, unknown>),
+  'zh-CN': zhCNExtras.reduce(mergeLocale, zhCN as unknown as Record<string, unknown>),
+  'en-US': enUSExtras.reduce(mergeLocale, enUS as unknown as Record<string, unknown>),
 } as unknown as Record<Locale, Record<string, Record<string, string>>>
 
 function storedLocale(): Locale {
