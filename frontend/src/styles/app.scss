@@ -32,18 +32,22 @@ body {
   min-height: 100dvh;
   max-width: 768px;
   margin: 0 auto;
+  // 刘海屏（viewport-fit=cover）横屏时的左右安全区：竖屏为 0，不影响现有
+  // 布局；桌面端同样为 0。
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
 @media (min-width: 1024px) {
   .app-shell {
     max-width: none;
-    padding-left: 220px; // 与侧栏同宽
+    padding-left: calc(220px + env(safe-area-inset-left, 0px)); // 与侧栏同宽
   }
 
   // 认证页整页居中不受侧栏让位影响：未登录时没有侧栏，壳的让位内边距
   // 会把居中卡推到视口中线偏右。让认证页自己占满视口居中。
   .app-shell:has(> .auth-page) {
-    padding-left: 0;
+    padding-left: env(safe-area-inset-left, 0px);
   }
 }
 
@@ -61,6 +65,9 @@ body {
   left: 50%;
   transform: translateX(-50%);
   border-top: 1px solid var(--border);
+  // 底部安全区（viewport-fit=cover）：栏高已含安全区，内容靠上、把最后
+  // 一段留给手势条/下巴。
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 
   .van-tabbar-item {
     transition: color var(--dur) var(--ease);

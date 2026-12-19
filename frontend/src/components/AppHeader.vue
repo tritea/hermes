@@ -41,6 +41,9 @@ const { t } = useI18n({ useScope: 'global' })
   background: rgba(245, 246, 249, 0.92);
   backdrop-filter: blur(6px);
   border-bottom: 1px solid var(--border);
+  // 顶部安全区（viewport-fit=cover）：刘海与状态栏占的那一条由页头自己
+  // 让出来，背景照样铺满屏顶，不出现一条露底的缝。
+  padding-top: env(safe-area-inset-top, 0px);
 
   // 内容列对齐：桌面端头部内容与 640px 页面列同宽居中，手机端自然满宽。
   &__inner {

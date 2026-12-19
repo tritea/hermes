@@ -9,7 +9,10 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: var(--sp-6) var(--sp-4);
+  // 竖屏让出刘海底边的两条安全区（viewport-fit=cover）：登录卡居中，
+  // 屏幕矮时也不会压到刘海或手势条。
+  padding: calc(var(--sp-6) + env(safe-area-inset-top, 0px)) var(--sp-4)
+    calc(var(--sp-6) + env(safe-area-inset-bottom, 0px));
   box-sizing: border-box;
   background:
     radial-gradient(560px 280px at 50% -120px, var(--accent-ring), transparent 70%),

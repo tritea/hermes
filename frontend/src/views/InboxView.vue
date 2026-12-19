@@ -282,6 +282,9 @@ function readNotice(item: NoticesEntry): void {
 
 .inbox-hero {
   padding: var(--sp-4) var(--sp-4) var(--sp-2);
+  // 顶部安全区（viewport-fit=cover，刘海屏）：收件箱不走 AppHeader，
+  // 头部自己让出刘海那一条。
+  padding-top: calc(var(--sp-4) + env(safe-area-inset-top, 0px));
   max-width: var(--col-max);
   margin: 0 auto;
   width: 100%;

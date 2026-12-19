@@ -30,7 +30,8 @@ describe('票 55 审查样式契约', () => {
 
   it('票 55 修复：滚动列表给手机标签栏让位（共享 --tabbar-height）', () => {
     const tokens = read('styles/tokens.scss')
-    expect(tokens).toMatch(/--tabbar-height:\s*60px/)
+    // 2026-12-19 起含底部安全区（viewport-fit=cover 刘海屏）。
+    expect(tokens).toMatch(/--tabbar-height:\s*calc\(60px \+ env\(safe-area-inset-bottom, 0px\)\)/)
     for (const rel of ['components/ChatSidebarTree.vue', 'components/ChatAgentList.vue']) {
       const src = read(rel)
       expect(src, rel).toContain('calc(var(--tabbar-height) + var(--sp-3))')

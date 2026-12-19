@@ -573,9 +573,11 @@ onMounted(() => {
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
-    height: 52px;
+    // 顶部安全区（viewport-fit=cover）：侧栏头部是聊天页最顶上的一条，
+    // 让出刘海/状态栏，背景照样铺满屏顶。
+    height: calc(52px + env(safe-area-inset-top, 0px));
     flex: none;
-    padding: 0 var(--sp-3);
+    padding: env(safe-area-inset-top, 0px) var(--sp-3) 0;
     border-bottom: 1px solid var(--border);
   }
 
@@ -662,9 +664,10 @@ onMounted(() => {
     display: flex;
     align-items: center;
     gap: var(--sp-1);
-    height: 52px;
+    // 与标题栏同口径：第二层头部出现在列表顶层时同样要避开刘海。
+    height: calc(52px + env(safe-area-inset-top, 0px));
     flex: none;
-    padding: 0 var(--sp-2);
+    padding: env(safe-area-inset-top, 0px) var(--sp-2) 0;
     border-bottom: 1px solid var(--border);
   }
 

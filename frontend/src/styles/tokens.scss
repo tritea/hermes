@@ -81,8 +81,9 @@
   --row-touch: 44px; // 触屏行的最小高度
   // 底部标签栏让位高度（栏高 54–55px + 呼吸空间）：滚动列表的
   // padding-bottom 与手机列表态的工作台高度都从这里取，避免最后一行
-  // 压在标签栏下面。
-  --tabbar-height: 60px;
+  // 压在标签栏下面。viewport-fit=cover 起（刘海屏全屏）还要加上底部
+  // 安全区：全面屏的手势条与刘海屏的下巴都占实际高度。
+  --tabbar-height: calc(60px + env(safe-area-inset-bottom, 0px));
   --scrim: rgba(23, 26, 43, 0.42); // 抽屉遮罩的压暗色
   --tree-guide: var(--border); // 树缩进的淡竖引导线颜色
   --bubble-user-bg: var(--accent-tint); // 用户消息的浅色气泡底（与选中行同源，语义分开便于日后分档）
@@ -157,9 +158,10 @@
   --van-nav-bar-icon-color: var(--ink-2);
   --van-nav-bar-text-color: var(--accent);
 
-  // 标签栏
+  // 标签栏（高度含底部安全区：占位元素与栏本体共用这个变量，
+  // viewport-fit=cover 下两者必须一起长高，否则最后一屏被手势条盖住）
   --van-tabbar-background: var(--surface);
-  --van-tabbar-height: 54px;
+  --van-tabbar-height: calc(54px + env(safe-area-inset-bottom, 0px));
   --van-tabbar-item-text-color: var(--ink-3);
   --van-tabbar-item-active-color: var(--accent);
   --van-tabbar-item-active-background: transparent;
