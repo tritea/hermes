@@ -25,7 +25,7 @@ func TestSecurityHeaders_OnAllRoutes(t *testing.T) {
 		require.NoError(t, err, path)
 		defer resp.Body.Close()
 		h := resp.Header
-		assert.Equal(t, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+		assert.Equal(t, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
 			h.Get("Content-Security-Policy"), path)
 		assert.Equal(t, "nosniff", h.Get("X-Content-Type-Options"), path)
 		assert.Equal(t, "DENY", h.Get("X-Frame-Options"), path)
@@ -33,6 +33,19 @@ func TestSecurityHeaders_OnAllRoutes(t *testing.T) {
 		assert.Equal(t, "camera=(), microphone=(), geolocation=()", h.Get("Permissions-Policy"), path)
 		assert.Equal(t, "max-age=31536000", h.Get("Strict-Transport-Security"), path)
 	}
+}
+
+// TestSecurityHeaders_CSPAllowsBlobImages 票 56：实时图片用
+// URL.createObjectURL 交给 <img>，img-src 必须放行 blob:，否则浏览器
+// 以 CSP 违规拒载（浏览器实测：破图 + console 报 img-src 违规）。
+func TestSecurityHeaders_CSPAllowsBlobImages(t *testing.T) {
+	k := testkit.New(t)
+	resp, err := k.Client.Get(k.Base + "/readyz")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	csp := resp.Header.Get("Content-Security-Policy")
+	assert.Contains(t, csp, "img-src 'self' data: blob:")
+	assert.Contains(t, csp, "connect-src 'self'")
 }
 
 // TestSecurityHeaders_CSPNoInlineScript CSP 的 script-src 不允许内联。

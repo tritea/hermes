@@ -7,11 +7,14 @@ import "github.com/gin-gonic/gin"
 
 // contentSecurityPolicy 是静态站点的严格 CSP。font-src 含 data:
 // 是因为 Vant 的图标字体以内联 data URI 打进构建产物（无独立字体文件）；
-// img-src 同理已放行 data:。
+// img-src 同理已放行 data:。票 56 起 img-src 还放行 blob:——实时图片
+// 只放在网页内存里（ADR-0015），页面用 URL.createObjectURL 把取到的
+// blob 交给 <img> 显示；不放行 blob: 的话浏览器会以 CSP 违规拒载，图片
+// 气泡只剩破图。blob: 只在页面自己的内存里产生，不扩大可加载的外部来源。
 const contentSecurityPolicy = "default-src 'self'; " +
 	"script-src 'self'; " +
 	"style-src 'self' 'unsafe-inline'; " +
-	"img-src 'self' data:; " +
+	"img-src 'self' data: blob:; " +
 	"font-src 'self' data:; " +
 	"connect-src 'self'; " +
 	"manifest-src 'self'; " +
