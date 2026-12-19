@@ -13,6 +13,7 @@ import { showToast, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
 import type { DecisionBody } from '@/api/endpoints'
 import InboxGroupCard from '@/components/InboxGroupCard.vue'
+import ChatFullscreenButton from '@/components/ChatFullscreenButton.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import NoticeRow from '@/components/NoticeRow.vue'
 import ShortcutHelp from '@/components/ShortcutHelp.vue'
@@ -147,6 +148,8 @@ function readNotice(item: NoticesEntry): void {
       <div class="inbox-hero__row">
         <h1 class="inbox-hero__title">{{ t('inbox.title') }}</h1>
         <ShortcutHelp class="inbox-hero__help" />
+        <!-- 全屏入口（票 61）：收件箱不走 AppHeader，头部自放一个。 -->
+        <ChatFullscreenButton testid="inbox-fullscreen" />
         <button type="button" class="inbox-hero__refresh" :disabled="requests.loading" data-testid="inbox-refresh" :aria-label="t('common.refresh')" @click="refresh">
           <van-icon name="replay" :class="{ 'inbox-hero__spin': requests.loading }" />
         </button>

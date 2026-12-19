@@ -656,33 +656,35 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
 
   })
 
-// —— 对话页头部的全屏按钮（竖屏全屏）：只支持 Fullscreen API 的环境渲染，
-//    点击切换，全屏中转“退出”；短编号/状态徽标等既有要素不被挤掉。 ——
-describe('对话页头部全屏按钮', () => {
+// —— 对话页的全屏入口（票 61）：页头按钮改由 AppHeader 默认提供
+//    （testid=app-fullscreen），旧页头自带的 chat-toggle-fullscreen 退场；
+//    桌面双栏侧栏常驻、头部按钮关掉，同屏恰好一个可见的全屏钮。按钮不再
+//    随环境隐藏：不支持时照样渲染、点击出白话说明；图标必须是真画出来的
+//    内联 SVG。短编号/状态徽标等既有要素不被挤掉。 ——
+describe('对话页全屏入口（AppHeader 提供，票 61）', () => {
   // 与侧栏用例同口径：jsdom 缺省不带全屏能力（fullscreenEnabled 删除后为假）。
   afterEach(() => {
     delete (document as unknown as Record<string, unknown>).fullscreenEnabled
     delete (document as unknown as Record<string, unknown>).fullscreenElement
+    delete (document.documentElement as unknown as Record<string, unknown>).requestFullscreen
   })
 
-  it('不支持全屏：头部不渲染全屏钮；支持时渲染并可切换，既有要素保留', async () => {
-    stubWide(true)
-    let wrapper = mountWorkspace()
-    await flush()
-    expect(wrapper.find('[data-testid="chat-toggle-fullscreen"]').exists()).toBe(false)
-    wrapper.unmount()
-
+  it('窄屏对话态：页头 app-fullscreen 在场且 SVG 在场，点击请求全屏', async () => {
+    stubWide(false)
     const request = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true })
     Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
     Object.defineProperty(document.documentElement, 'requestFullscreen', { value: request, configurable: true })
-    wrapper = mountWorkspace()
+    const wrapper = mountWorkspace()
     await flush()
 
-    const button = wrapper.find('[data-testid="chat-toggle-fullscreen"]')
+    const button = wrapper.find('[data-testid="app-fullscreen"]')
     expect(button.exists()).toBe(true)
+    expect(button.element.querySelector('svg'), '图标真的画出来').not.toBeNull()
     expect(button.attributes('aria-pressed')).toBe('false')
     expect(button.attributes('aria-label')).toBe('全屏')
+    // 旧页头自带的按钮退场，避免同屏两个。
+    expect(wrapper.find('[data-testid="chat-toggle-fullscreen"]').exists()).toBe(false)
     // 既有要素不被挤掉：短编号 meta 小字与状态徽标照常在场。
     expect(wrapper.find('[data-testid="chat-main-key"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-main-state"]').exists()).toBe(true)
@@ -691,18 +693,46 @@ describe('对话页头部全屏按钮', () => {
     expect(request).toHaveBeenCalledTimes(1)
   })
 
-  it('全屏中：按钮转“退出全屏”（aria-pressed 与文案随 fullscreenchange 翻转）', async () => {
-    stubWide(true)
+  it('不支持全屏的环境：按钮仍渲染且 SVG 在场，点击给白话说明，不产生全屏请求', async () => {
+    stubWide(false)
+    const request = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(document.documentElement, 'requestFullscreen', { value: request, configurable: true })
+    // fullscreenEnabled 缺省为假：即不支持环境（iOS Safari 同口径）。
+    const wrapper = mountWorkspace()
+    await flush()
+
+    const button = wrapper.find('[data-testid="app-fullscreen"]')
+    expect(button.exists(), '按钮照常渲染（不再隐藏）').toBe(true)
+    expect(button.element.querySelector('svg')).not.toBeNull()
+    await button.trigger('click')
+    expect(showToastMock, '点击给一句白话说明，不静默').toHaveBeenCalledTimes(1)
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('全屏中：页头按钮转“退出全屏”（aria-pressed 与文案随状态）', async () => {
+    stubWide(false)
     Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true })
     Object.defineProperty(document.documentElement, 'requestFullscreen', { value: vi.fn().mockResolvedValue(undefined), configurable: true })
     Object.defineProperty(document, 'fullscreenElement', { value: document.body, configurable: true })
     const wrapper = mountWorkspace()
     await flush()
 
-    const button = wrapper.find('[data-testid="chat-toggle-fullscreen"]')
+    const button = wrapper.find('[data-testid="app-fullscreen"]')
     expect(button.exists()).toBe(true)
     expect(button.attributes('aria-pressed')).toBe('true')
     expect(button.attributes('aria-label')).toBe('退出全屏')
     expect(button.attributes('title')).toBe('退出全屏')
+  })
+
+  it('桌面双栏：页头不带全屏钮，侧栏树层自带的一个在场（同屏恰好一个）', async () => {
+    stubWide(true)
+    Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true })
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    Object.defineProperty(document.documentElement, 'requestFullscreen', { value: vi.fn().mockResolvedValue(undefined), configurable: true })
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('[data-testid="app-fullscreen"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-tree-fullscreen"]').exists()).toBe(true)
   })
 })

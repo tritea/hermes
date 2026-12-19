@@ -1,7 +1,9 @@
-// 共享全屏按钮用例：环境不支持整个不渲染（不摆点了没反应的控件）；支持
-// 时 aria-pressed/文案随全屏状态切换、点击走 useFullscreen（→ utils 的
-// toggleFullscreen）；fullscreenchange 到来原地翻转不重挂。另两条集成用
-// 例钉侧栏两处头部的落位（第一层标题栏、第二层“⋯”菜单之前）。
+// 共享全屏按钮用例（票 61 起不再按环境隐藏：不支持时照样渲染，点击给一
+// 句白话说明；Vant 4.10.2 的图标字体里没有 fullscreen 字形，van-icon 渲
+// 染成透明空白——所以用例必须断言 SVG 真的渲染出来，不能只看 testid）。
+// 支持时 aria-pressed/文案随全屏状态切换、点击走 useFullscreen（→ utils
+// 的 toggleFullscreen）；fullscreenchange 到来原地翻转不重挂。另两条集成
+// 用例钉侧栏两处头部的落位（第一层标题栏、第二层“⋯”菜单之前）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -11,6 +13,15 @@ import { resetChatSidebarCache } from '@/components/chatSidebarCache'
 import { mountWithApp } from '@/test-utils/mount'
 import type { AgentProxy, ResumablePage, ResumableSession, SessionSummary } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
+
+const showToastMock = vi.hoisted(() => vi.fn())
+
+// vant 只替身 showToast（jsdom 里 toast 异步挂载，节点断言不稳）：不支持
+// 环境的点击说明断言落在调用上，组件其余 UI 照常装配。
+vi.mock('vant', async () => {
+  const actual = await vi.importActual<typeof import('vant')>('vant')
+  return { ...actual, showToast: showToastMock }
+})
 
 const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: pushMock }) }))
@@ -96,6 +107,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   resetChatSidebarCache()
   pushMock.mockReset()
+  showToastMock.mockReset()
   listAgentProxies.mockReset()
   listClaudeSessions.mockReset()
   listAgentFolders.mockReset()
@@ -109,34 +121,46 @@ beforeEach(() => {
 afterEach(() => {
   delete (document as unknown as Record<string, unknown>).fullscreenEnabled
   delete (document as unknown as Record<string, unknown>).fullscreenElement
+  delete (document.documentElement as unknown as Record<string, unknown>).requestFullscreen
 })
 
-describe('ChatFullscreenButton（共享按钮）', () => {
-  it('不支持全屏的环境：按钮整个不渲染', () => {
-    stubFullscreen({ supported: false })
-    expect(mountButton().find('button').exists()).toBe(false)
+describe('ChatFullscreenButton（共享按钮；票 61 起不随环境隐藏）', () => {
+  it('不支持全屏的环境：按钮仍渲染且图标是内联 SVG；点击给白话说明，不请求全屏', async () => {
+    const request = stubFullscreen({ supported: false })
+    const wrapper = mountButton('chat-fullscreen')
+    const button = wrapper.find('[data-testid="chat-fullscreen"]')
+    expect(button.exists(), '按钮照常渲染（不再 v-if 隐藏）').toBe(true)
+    // 关键契约：图标真的画出来（SVG 节点在场），不是透明空白。
+    expect(button.element.querySelector('svg')).not.toBeNull()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    await button.trigger('click')
+    expect(showToastMock, '点击给一句白话说明，不静默').toHaveBeenCalledTimes(1)
+    expect(showToastMock).toHaveBeenCalledWith('这个浏览器不支持全屏：换 Chrome 打开，或添加到主屏幕使用。')
+    expect(request, '不支持时不产生全屏请求').not.toHaveBeenCalled()
   })
 
-  it('支持时渲染：aria-pressed=false、文案“全屏”；点击请求全屏', async () => {
+  it('支持时渲染：SVG 在场，aria-pressed=false、文案“全屏”；点击请求全屏', async () => {
     const request = stubFullscreen({ supported: true })
     const wrapper = mountButton('chat-toggle-fullscreen')
     const button = wrapper.find('[data-testid="chat-toggle-fullscreen"]')
     expect(button.exists()).toBe(true)
+    expect(button.element.querySelector('svg'), '图标真的画出来').not.toBeNull()
     expect(button.attributes('aria-pressed')).toBe('false')
     expect(button.attributes('aria-label')).toBe('全屏')
     expect(button.attributes('title')).toBe('全屏')
     await button.trigger('click')
     expect(request).toHaveBeenCalledTimes(1)
+    expect(showToastMock, '支持时不弹说明').not.toHaveBeenCalled()
   })
 
-  it('全屏中：aria-pressed=true、文案“退出全屏”、图标转 180°（读作“退出”）', () => {
+  it('全屏中：aria-pressed=true、文案“退出全屏”、图标换“收拢”字形', () => {
     stubFullscreen({ supported: true, element: document.body })
     const wrapper = mountButton('chat-tree-fullscreen')
     const button = wrapper.find('[data-testid="chat-tree-fullscreen"]')
     expect(button.attributes('aria-pressed')).toBe('true')
     expect(button.attributes('aria-label')).toBe('退出全屏')
     expect(button.attributes('title')).toBe('退出全屏')
-    const icon = button.find('i')
+    const icon = button.find('svg')
     expect(icon.exists()).toBe(true)
     expect(icon.classes()).toContain('chat-fullscreen__icon--exit')
   })
@@ -179,13 +203,14 @@ describe('侧栏两处头部的落位（第一层标题栏 / 第二层“⋯”�
     expect(wrapper.find('[data-testid="chat-agent-menu"]').exists()).toBe(true)
   })
 
-  it('第一层标题栏全屏按钮仍在，点击请求全屏（旧契约保持）', async () => {
+  it('第一层标题栏全屏按钮仍在，图标是 SVG，点击请求全屏（旧契约保持）', async () => {
     const request = stubFullscreen({ supported: true })
     const wrapper = mountSidebar('')
     await flush()
 
     const button = wrapper.find('[data-testid="chat-fullscreen"]')
     expect(button.exists()).toBe(true)
+    expect(button.element.querySelector('svg'), '图标真的画出来').not.toBeNull()
     expect(button.attributes('aria-pressed')).toBe('false')
     await button.trigger('click')
     expect(request).toHaveBeenCalledTimes(1)

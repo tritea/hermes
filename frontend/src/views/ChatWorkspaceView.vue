@@ -22,7 +22,6 @@ import type { AgentProxy, SessionDetail, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import AppHeader from '@/components/AppHeader.vue'
 import ChatEmptyHint from '@/components/ChatEmptyHint.vue'
-import ChatFullscreenButton from '@/components/ChatFullscreenButton.vue'
 import ChatHookContinue from '@/components/ChatHookContinue.vue'
 import ChatModelSwitch from '@/components/ChatModelSwitch.vue'
 import ChatSidebar from '@/components/ChatSidebar.vue'
@@ -479,7 +478,9 @@ watch(
     <!-- 主区：对话。桌面常驻（未选会话给轻提示）；窄屏只在选中（对话态）
          时显示，头部带返回按钮回列表与“列表”抽屉按钮（票 53）。 -->
     <section v-if="showMain" class="chat-workspace__main" data-testid="chat-main">
-      <AppHeader v-if="sessionID !== ''" :title="mainTitle" :back="!isWide" @back="goList">
+      <!-- 全屏按钮（票 61）：窄屏由页头自带（app-fullscreen）；桌面侧栏
+           常驻、树层头部有一颗，页头关掉避免同屏两个。 -->
+      <AppHeader v-if="sessionID !== ''" :title="mainTitle" :back="!isWide" :fullscreen="!isWide" @back="goList">
         <template #leading>
           <button
             v-if="!isWide"
@@ -514,8 +515,6 @@ watch(
             :class="`chat-workspace__state--${mainStateClass}`"
             data-testid="chat-main-state"
           >{{ t(mainStateKey) }}</span>
-          <!-- 全屏钮（共享组件，环境不支持整个不渲染）：对话页也能进出全屏。 -->
-          <ChatFullscreenButton testid="chat-toggle-fullscreen" />
         </template>
       </AppHeader>
       <div class="chat-workspace__body">

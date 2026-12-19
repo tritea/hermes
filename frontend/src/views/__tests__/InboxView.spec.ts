@@ -562,3 +562,19 @@ describe('InboxView 事件驱动（票 08）：轮询删除', () => {
     expect(wrapper.find('[data-testid="stop-pending"]').exists()).toBe(false)
   })
 })
+
+// —— 票 61：收件箱不走 AppHeader，头部自放一个全屏按钮。旧 van-icon 的
+//    fullscreen 字形在 Vant 4.10.2 里不存在、渲染成透明空白——所以用例
+//    必须断言 SVG 真的渲染出来，不能只看 testid。 ——
+describe('InboxView 全屏入口（票 61）', () => {
+  it('收件箱头部有全屏按钮，图标是渲染出来的 SVG；环境不支持也照常在场', async () => {
+    // jsdom 缺 fullscreenEnabled：即不支持环境（票 61 起按钮不再隐藏）。
+    const wrapper = mountInbox()
+    await flush()
+    const button = wrapper.find('[data-testid="inbox-fullscreen"]')
+    expect(button.exists()).toBe(true)
+    expect(button.element.querySelector('svg'), '图标真的画出来').not.toBeNull()
+    expect(button.attributes('aria-pressed')).toBe('false')
+    expect(button.attributes('aria-label')).toBe('全屏')
+  })
+})

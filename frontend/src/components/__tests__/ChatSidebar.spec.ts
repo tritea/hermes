@@ -526,10 +526,11 @@ describe('行级停止（票 45 ⑥）', () => {
 })
 
 describe('全屏与两层助手列表（票 45 ⑧；票 52 修订）', () => {
-  it('不支持全屏的环境隐藏按钮；支持时渲染并可切换', async () => {
+  it('不支持全屏的环境也渲染按钮（票 61：不再隐藏）；支持时渲染并可切换', async () => {
     let wrapper = mountSidebar()
     await flush()
-    expect(wrapper.find('[data-testid="chat-fullscreen"]').exists()).toBe(false)
+    // 票 61：环境不支持时按钮照样在——藏起来只会让人以为没有这个功能。
+    expect(wrapper.find('[data-testid="chat-fullscreen"]').exists()).toBe(true)
     wrapper.unmount()
 
     const request = vi.fn().mockResolvedValue(undefined)
