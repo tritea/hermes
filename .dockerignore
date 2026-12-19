@@ -4,6 +4,7 @@
 # etc/*.example 是配置样例，供部署者复制；运行时配置由挂载提供，不进镜像。
 .git
 .claude
+.agents
 .scratch
 data
 *.exe
