@@ -162,6 +162,138 @@ export function visibleFolders(
   return out
 }
 
+// —— 票 55 修订：过路文件夹链并成一行（纯视图层变换，服务端数据不动）——
+
+// MERGED_LABEL_MAX 合并行标签的最大长度：超过后头部以省略号收，末段完整
+// 保留（末段才是分辨文件夹的名字）。
+export const MERGED_LABEL_MAX = 64
+
+// mergedFolderLabel 合并行的标签：各段用 ' / ' 连接；超长时头部截断，末段
+// 始终完整可见（末段自己就超长时保末段尾部，仍以省略号起头）。
+export function mergedFolderLabel(segments: readonly string[], max: number = MERGED_LABEL_MAX): string {
+  const joined = segments.join(' / ')
+  if (joined.length <= max) return joined
+  const last = segments.at(-1) ?? ''
+  if (last.length > max - 4) return `…${last.slice(-(max - 1))}`
+  return `… / ${last}`
+}
+
+// pathSegments 展示用路径分段：同时接受 '/' 与 '\\'，丢掉空段（尾斜杠、
+// 连续分隔符）。保留原始拼写与大小写——展示用原始路径，比较用归一键。
+function pathSegments(path: string): string[] {
+  return path.split(/[\\/]/).filter((segment) => segment !== '')
+}
+
+// isDriveSegment 前导盘符段（E: / C:）：对分辨目录没有帮助，只占宽度。
+function isDriveSegment(segment: string): boolean {
+  return /^[a-zA-Z]:$/.test(segment)
+}
+
+// withInheritedAncestors 把被省略的祖先段补进行标签（票 55 修订）：文件夹
+// 索引只上报有自有会话的目录（count>0），过路目录在树里没有节点，子目录
+// 会直接成为根、只显示末段——多个同名末段分不清。规则：
+//   1. 边界 = 最近的真实祖先：树里最近的祖先节点，或最近的允许根（两者取
+//      更深者）；没有边界时（根节点）边界视作“nothing”。
+//   2. 省略段 = 边界与节点之间、节点末段之前的段；只改 label，拼成
+//      'a / b / leaf'。超过 3 段只留最近两段 + 末段，前面以 '… / ' 收；
+//      前导盘符段丢弃；超长走 mergedFolderLabel 的同一截断规则。
+// path/count/children 与懒加载、范围外判定、展开状态用的身份都不动；全部
+// 新对象，输入不被改动，路径按 normalizePath 对照。
+export function withInheritedAncestors(
+  nodes: readonly FolderNode[],
+  roots: readonly string[] = [],
+): FolderNode[] {
+  const byKey = new Map<string, FolderNode>()
+  const collect = (list: readonly FolderNode[]): void => {
+    for (const node of list) {
+      const key = normalizePath(node.path)
+      if (!byKey.has(key)) byKey.set(key, node)
+      collect(node.children)
+    }
+  }
+  collect(nodes)
+  const rootKeys = roots.map(normalizePath).filter((root) => root !== '')
+
+  const relabel = (list: readonly FolderNode[]): FolderNode[] =>
+    list.map((node) => {
+      const key = normalizePath(node.path)
+      const segments = pathSegments(node.path)
+      if (segments.length === 0) return { ...node, children: relabel(node.children) }
+      // 边界：树里最近的祖先节点与最近的允许根（可等于节点本身）取更深者。
+      const parentKey = ancestorPaths(key).find((ancestor) => byKey.has(ancestor))
+      const rootKey = rootKeys
+        .filter((root) => pathInSubtree(key, root))
+        .sort((a, b) => b.length - a.length)[0]
+      const boundary =
+        parentKey !== undefined && (rootKey === undefined || parentKey.length >= rootKey.length)
+          ? parentKey
+          : rootKey
+      // 省略段：边界之后、末段之前的原始分段。没有边界（根）时边界是
+      // “nothing”，整条路径除末段外都算省略——盘符随后丢掉。
+      const from = boundary === undefined ? 0 : pathSegments(boundary).length
+      const omitted = segments.slice(from, -1)
+      const shown = omitted[0] !== undefined && isDriveSegment(omitted[0]) ? omitted.slice(1) : omitted
+      const all = [...shown, segments.at(-1) ?? node.label]
+      const label = mergedFolderLabel(all.length > 3 ? ['…', ...all.slice(-3)] : all)
+      return { ...node, label, children: relabel(node.children) }
+    })
+  return relabel(nodes)
+}
+
+// indexOwnCounts 文件夹索引的“自有会话数”（归一目录键 → 计数）：折叠链的
+// 判定材料——索引计数 > 0 的目录有自己的会话行，并进链尾会把它们藏掉，因
+// 此不折。同一目录两种拼写的计数取大（宁可少折不藏行）；索引缺席的目录查
+// 不到 → 0，视作过路候选。输入不被改动。
+export function indexOwnCounts(index: readonly AgentFolder[]): Map<string, number> {
+  const out = new Map<string, number>()
+  for (const entry of index) {
+    const key = normalizePath(entry.folder)
+    out.set(key, Math.max(out.get(key) ?? 0, entry.count))
+  }
+  return out
+}
+
+// compactFolderTree 把“无自有会话且恰好一个子目录”的过路文件夹链并成一
+// 行（票 55 修订）：合并节点的 path/键 = 链尾真实路径——懒加载、范围外判
+// 定、展开状态与徽标都按链尾原样工作；count 取链尾，标签各段用 ' / ' 连
+// 接（过长头部省略、末段保完整），children = 链尾的子目录（同样折过）。
+// 有自有会话（已知行计数或索引计数 > 0）或子目录 ≥ 2 的目录不是过路，合
+// 并到它为止。全部新对象，输入不被改动。
+export function compactFolderTree(
+  nodes: readonly FolderNode[],
+  ownCounts: ReadonlyMap<string, number> = new Map(),
+): FolderNode[] {
+  // hasOwn 目录是否有自己的会话行：已知行计数（本页可见的行）与索引计数
+  // （电脑上还有的记录）任一 > 0 都算——并进链尾会藏行的不折。
+  const hasOwn = (node: FolderNode): boolean =>
+    node.count !== 0 || (ownCounts.get(normalizePath(node.path)) ?? 0) !== 0
+  const compact = (list: readonly FolderNode[]): FolderNode[] => {
+    const out: FolderNode[] = []
+    for (const node of list) {
+      if (hasOwn(node) || node.children.length !== 1) {
+        out.push({ ...node, children: compact(node.children) })
+        continue
+      }
+      // 过路：沿唯一的子目录走下去，直到链尾（有会话、分叉或到底）。
+      const labels = [node.label]
+      let end = node.children[0]!
+      while (!hasOwn(end) && end.children.length === 1) {
+        labels.push(end.label)
+        end = end.children[0]!
+      }
+      labels.push(end.label)
+      out.push({
+        path: end.path,
+        label: mergedFolderLabel(labels),
+        count: end.count,
+        children: compact(end.children),
+      })
+    }
+    return out
+  }
+  return compact(nodes)
+}
+
 // hookSessionKeys 已加载的 hooks 会话键（source ≠ agent，去空）：聊天页签
 // 的兜底过滤用（票 47）——可续开扫描会把 hook 会话的 transcript 也列出来
 // （服务端升级前），这些条目归“本机对话”，不该在聊天页签冒充可接管的历史

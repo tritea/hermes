@@ -654,3 +654,54 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(showToastMock).toHaveBeenCalledWith('boom')
   })
 })
+
+// —— 对话页头部的全屏按钮（竖屏全屏）：只支持 Fullscreen API 的环境渲染，
+//    点击切换，全屏中转“退出”；短编号/状态徽标等既有要素不被挤掉。 ——
+describe('对话页头部全屏按钮', () => {
+  // 与侧栏用例同口径：jsdom 缺省不带全屏能力（fullscreenEnabled 删除后为假）。
+  afterEach(() => {
+    delete (document as unknown as Record<string, unknown>).fullscreenEnabled
+    delete (document as unknown as Record<string, unknown>).fullscreenElement
+  })
+
+  it('不支持全屏：头部不渲染全屏钮；支持时渲染并可切换，既有要素保留', async () => {
+    stubWide(true)
+    let wrapper = mountWorkspace()
+    await flush()
+    expect(wrapper.find('[data-testid="chat-toggle-fullscreen"]').exists()).toBe(false)
+    wrapper.unmount()
+
+    const request = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true })
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    Object.defineProperty(document.documentElement, 'requestFullscreen', { value: request, configurable: true })
+    wrapper = mountWorkspace()
+    await flush()
+
+    const button = wrapper.find('[data-testid="chat-toggle-fullscreen"]')
+    expect(button.exists()).toBe(true)
+    expect(button.attributes('aria-pressed')).toBe('false')
+    expect(button.attributes('aria-label')).toBe('全屏')
+    // 既有要素不被挤掉：短编号 meta 小字与状态徽标照常在场。
+    expect(wrapper.find('[data-testid="chat-main-key"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-main-state"]').exists()).toBe(true)
+    await button.trigger('click')
+    await flush()
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('全屏中：按钮转“退出全屏”（aria-pressed 与文案随 fullscreenchange 翻转）', async () => {
+    stubWide(true)
+    Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true })
+    Object.defineProperty(document.documentElement, 'requestFullscreen', { value: vi.fn().mockResolvedValue(undefined), configurable: true })
+    Object.defineProperty(document, 'fullscreenElement', { value: document.body, configurable: true })
+    const wrapper = mountWorkspace()
+    await flush()
+
+    const button = wrapper.find('[data-testid="chat-toggle-fullscreen"]')
+    expect(button.exists()).toBe(true)
+    expect(button.attributes('aria-pressed')).toBe('true')
+    expect(button.attributes('aria-label')).toBe('退出全屏')
+    expect(button.attributes('title')).toBe('退出全屏')
+  })
+})

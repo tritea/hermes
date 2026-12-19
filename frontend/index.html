@@ -2,7 +2,12 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- interactive-widget=resizes-content（Chromium ≥108）：软键盘直接缩放
+         布局视口，100dvh 布局随键盘开合收放、文档无需滚动——键盘收起后
+         不再有残留滚动偏移把底栏顶出空隙。其他引擎忽略该键（iOS Safari
+         由 100dvh + viewport 滚动复位兜底）。不加 viewport-fit=cover：
+         会改动 iOS safe-area 行为，不在本次范围。 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <!-- 安全约束（system-design 第 7 节）：本页不加载任何第三方脚本；
          内容安全策略由服务端以响应头下发（票 16 端到端加固时核对），

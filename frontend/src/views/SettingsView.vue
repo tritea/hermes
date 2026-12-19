@@ -740,7 +740,13 @@ async function signOut(): Promise<void> {
         <h3 class="settings-page__subtitle">{{ t('settings.pairingLocalTitle') }}</h3>
         <van-cell-group inset data-testid="pair-local-list">
           <van-cell v-if="localPairings.length === 0" :title="t('settings.pairingLocalEmpty')" />
-          <van-cell v-for="record in localPairings" :key="record.proxy_fp" :title="record.agent_id" :label="record.proxy_fp">
+          <van-cell
+            v-for="record in localPairings"
+            :key="record.proxy_fp"
+            :title="record.agent_id"
+            :label="record.proxy_fp"
+            class="settings-page__pair-cell"
+          >
             <template #right-icon>
               <van-button size="mini" plain type="danger" data-testid="pair-forget" @click="forgetLocalPairing(record)">
                 {{ t('settings.pairingForget') }}
@@ -811,6 +817,8 @@ async function signOut(): Promise<void> {
 </template>
 
 <style lang="scss" scoped>
+@use './settings-cells';
+
 .settings-page {
   padding-bottom: calc(60px + var(--sp-4));
 
@@ -827,12 +835,6 @@ async function signOut(): Promise<void> {
 
   &__section {
     margin-bottom: var(--sp-5);
-  }
-
-  &__email-cell :deep(.van-cell__value) {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   &__unit {

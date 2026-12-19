@@ -25,8 +25,11 @@ body {
 
 // 页面壳：手机/平板居中窄壳；桌面（≥1024px）让位给左侧固定侧栏，
 // 主区占余下宽度，内部由各页面的 --col-max 列控制。
+// min-height 用 100vh 后跟 100dvh 兜底（先旧后新）：动态地址栏下 100vh
+// 偏高，文档静止时就能滚动，键盘收起后的残留偏移会把底栏顶出一条空隙。
 .app-shell {
   min-height: 100vh;
+  min-height: 100dvh;
   max-width: 768px;
   margin: 0 auto;
 }

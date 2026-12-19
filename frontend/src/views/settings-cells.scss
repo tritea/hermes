@@ -1,0 +1,42 @@
+// 设置页的两种单元格（由 SettingsView 的 scoped 块 @use）：规则编译进同一
+// 个 scoped 作用域，:deep() 照常生效。
+
+// 邮箱单元格：Vant 默认让标题与值各占一半（各 flex: 1），“邮箱”两个字旁边
+// 留白、长邮箱却被截成省略号。标题按内容宽度，值吃掉余下宽度，只有真正放
+// 不下时才省略。
+.settings-page__email-cell {
+  :deep(.van-cell__title) {
+    flex: 0 0 auto;
+  }
+
+  :deep(.van-cell__value) {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+// 带右侧动作的单元格（“从本机移除”等）：标题列允许收缩，长内容断行，右侧
+// 按钮固定不被挤出单元格、保留内边距。指纹是 64 位无空格字符串，不断行会
+// 把按钮顶到看不见的地方。
+.settings-page__pair-cell {
+  :deep(.van-cell__title) {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  :deep(.van-cell__label),
+  :deep(.van-cell__title span) {
+    overflow-wrap: anywhere;
+  }
+
+  :deep(.van-cell__right-icon) {
+    flex: none;
+    margin-left: var(--sp-3);
+    align-self: center;
+    height: auto;
+    line-height: normal;
+  }
+}

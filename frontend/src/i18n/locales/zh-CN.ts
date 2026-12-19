@@ -1,5 +1,4 @@
-// 简体中文文案（默认语言）。用词以 GLOSSARY.md 为准：请求、决策、
-// 提醒、指令、交回本地（界面文案“交给本机处理”）、收件箱。
+// 简体中文文案（默认语言）。用词以 GLOSSARY.md 为准：请求、决策、提醒、指令、交回本地（界面文案“交给本机处理”）、收件箱。
 export default {
   app: {
     title: 'Hermes · 远程审批',
@@ -504,6 +503,8 @@ export default {
     tabChat: '远程对话',
     tabLocal: '本机对话',
     fullscreen: '全屏',
+    // 全屏中按钮转“退出”：同一处控件的两态文案（对话页头部与侧栏头部共用）。
+    exitFullscreen: '退出全屏',
     openList: '对话列表',
     refresh: '刷新',
     more: '更多操作',

@@ -487,6 +487,8 @@ export default {
     tabChat: 'Remote conversations',
     tabLocal: 'On this computer',
     fullscreen: 'Fullscreen',
+    // Two states of the same control (shared by the conversation header and the sidebar headers).
+    exitFullscreen: 'Exit full screen',
     // The "⋯" menu in the level-2 header (ticket 55): "stop all" lives here instead of a permanent button.
     more: 'More actions',
     // Assistant row second line (ticket 55): "{n} conversations · {m} running"; offline reads "Offline".

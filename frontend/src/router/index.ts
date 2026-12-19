@@ -39,6 +39,11 @@ export function createAppRouter() {
   const router = createRouter({
     history: createWebHistory(),
     routes,
+    // 路由切换后窗口滚动恒归零：移动端软键盘收起后 iOS Safari 等引擎会在
+    // 文档上残留滚动偏移（列表页/底栏上方多出一段固定空隙），单页应用里
+    // 路由切换是除“键盘收起”复位外的另一处兜底时机。回退/前进同样归零，
+    // 不恢复 savedPosition——残留偏移一旦保留缺口就一直在。
+    scrollBehavior: () => ({ left: 0, top: 0 }),
   })
   // 登录守卫：无凭证的受保护页面跳登录并记录去向；已登录访问匿名页
   // （登录/注册等）直接回收件箱。

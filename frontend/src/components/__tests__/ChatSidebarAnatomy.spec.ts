@@ -230,8 +230,140 @@ describe('会话行解剖与树观感（票 55）', () => {
     expect(rowOf(wrapper, '未命名对话').exists()).toBe(true)
   })
 
+  // 票 55 修订：无自有会话、恰好一个子目录的过路文件夹并成一行——链尾
+  // 真实路径作行身份，标签 'subtree / deep'；展开链尾取数与渲染照常。
+  it('过路文件夹链并成一行（标签 a / b），展开链尾照常取数渲染', async () => {
+    listClaudeSessions.mockResolvedValue([])
+    listAgentFolders.mockResolvedValue([
+      { folder: '/x/hermes', count: 1 },
+      { folder: '/x/hermes/subtree', count: 0 },
+      { folder: '/x/hermes/subtree/deep', count: 2 },
+    ] satisfies AgentFolder[])
+    listResumableSessions.mockImplementation(async (_agentId: string, folder: string) => {
+      if (folder === '/x/hermes/subtree/deep') {
+        return pageOf([resumableRow({ session_id: 'uuid-deep', summary: '深处的旧对话', folder: '/x/hermes/subtree/deep' })], 1)
+      }
+      return pageOf([], 0)
+    })
+    const wrapper = mountSidebar()
+    await flush()
+    expect(wrapper.findAll('[data-testid="chat-folder"]').map((node) => node.attributes('data-folder'))).toEqual([
+      '/x/hermes',
+    ])
+
+    // 中段的 subtree 不再单独成行：一条合并行，键 = 链尾真实路径。
+    await expandFolder(wrapper, '/x/hermes')
+    expect(folderOf(wrapper, '/x/hermes').findAll('[data-testid="chat-folder"]').map((node) => node.attributes('data-folder'))).toEqual([
+      '/x/hermes/subtree/deep',
+    ])
+    const merged = folderOf(wrapper, '/x/hermes/subtree/deep')
+    expect(merged.find('[data-testid="chat-folder-label"]').text()).toBe('subtree / deep')
+    expect(merged.attributes('data-expanded')).toBe('false')
+
+    // 合并行作为一个单元展开：取数与渲染都落在链尾。
+    await expandFolder(wrapper, '/x/hermes/subtree/deep')
+    expect(listResumableSessions).toHaveBeenCalledWith('ag-1', '/x/hermes/subtree/deep', { offset: 0, limit: 50, subtree: false })
+    expect(folderOf(wrapper, '/x/hermes/subtree/deep').attributes('data-expanded')).toBe('true')
+    expect(rowOf(wrapper, '深处的旧对话').exists(), '链尾的会话行渲染出来').toBe(true)
+  })
+
+  // 票 55 修订：有自己的会话（索引计数 > 0）的文件夹绝不合并——并进链尾
+  // 会把它们藏掉；恰好一个子目录也不折。
+  it('有自己的会话的文件夹不合并（即使恰好一个子目录）', async () => {
+    listClaudeSessions.mockResolvedValue([])
+    listAgentFolders.mockResolvedValue([
+      { folder: '/x/hermes', count: 1 },
+      { folder: '/x/hermes/own', count: 3 },
+      { folder: '/x/hermes/own/leaf', count: 0 },
+    ] satisfies AgentFolder[])
+    const wrapper = mountSidebar()
+    await flush()
+    await expandFolder(wrapper, '/x/hermes')
+    await expandFolder(wrapper, '/x/hermes/own')
+    expect(wrapper.findAll('[data-testid="chat-folder"]').map((node) => node.attributes('data-folder'))).toEqual([
+      '/x/hermes',
+      '/x/hermes/own',
+      '/x/hermes/own/leaf',
+    ])
+  })
+
+  // 票 55 修订：真实数据里索引只上报有自有会话的目录（过路目录没有节点），
+  // 嵌套目录会直接成为根——行标签必须补回被省略的祖先段，否则只剩末段。
+  it('索引只含有会话的嵌套目录时，行标签补回被省略的祖先段', async () => {
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'only', cwd: '/x/hermes/chain/only', display_name: '链尾' }),
+      sessionRow({ id: 'down', cwd: '/x/hermes/subtree/deep/down', display_name: '深处' }),
+    ])
+    listAgentFolders.mockResolvedValue([
+      { folder: '/x/hermes/chain/only', count: 1 },
+      { folder: '/x/hermes/subtree/deep/down', count: 1 },
+    ] satisfies AgentFolder[])
+    const wrapper = mountSidebar()
+    await flush()
+    const labels = wrapper.findAll('[data-testid="chat-folder"]').map((node) => [
+      node.attributes('data-folder'),
+      node.find('[data-testid="chat-folder-label"]').text(),
+    ])
+    expect(labels).toEqual([
+      ['/x/hermes/chain/only', 'chain / only'],
+      ['/x/hermes/subtree/deep/down', 'subtree / deep / down'],
+    ])
+  })
+
+  // 票 55 修订：文件夹名可换行到两行（手机没有悬停提示，行尾要看得见）；
+  // 会话行标题仍单行省略（title 提示保留）。
+  it('文件夹行带两行截断标记，会话行标题保持单行类与 title', () => {
+    const longLabel = '一个特别长的文件夹名称需要在两行内截断也要保住行尾可读继续写到超出一行为止'
+    const node = (path: string, label: string): TreeSection['node'] => ({ path, label, count: 1, children: [] })
+    const section: TreeSection = {
+      key: `/x/${longLabel}`,
+      node: node(`/x/${longLabel}`, longLabel),
+      depth: 0,
+      expanded: false,
+      expandable: true,
+      badge: 1,
+      rows: [],
+      loading: false,
+      loaded: true,
+      hasMore: false,
+      children: [],
+    }
+    const tree = mountWithApp(ChatFolderNode, {
+      props: { section, currentId: '', stoppingIds: new Set<string>() },
+    })
+    const label = tree.find('[data-testid="chat-folder-label"]')
+    expect(label.attributes('data-clamp'), '文件夹名的两行截断标记').toBe('2')
+
+    const row: SidebarRowView = {
+      key: 'r1',
+      kind: 'known',
+      id: 's1',
+      title: '很长的对话标题仍然完整',
+      summary: '',
+      shortKey: '',
+      showKey: false,
+      state: 'idle',
+      active: false,
+      remote: true,
+      onlyComputer: false,
+      onComputer: false,
+      cancellable: false,
+      time: '12-12 12:00',
+      timeTitle: '',
+      known: null,
+      resumable: null,
+    }
+    const rowWrapper = mountWithApp(ChatSidebarRow, {
+      props: { row, current: false, stopping: false, depth: 3 },
+    })
+    const name = rowWrapper.find('[data-testid="chat-row-name"]')
+    expect(name.classes(), '会话标题仍是单行类').toContain('chat-row__title')
+    expect(name.attributes('title')).toBe('很长的对话标题仍然完整')
+    expect(name.attributes('data-clamp'), '会话标题没有两行截断标记').toBeUndefined()
+  })
+
   // 票 55：展开层 = 一条淡竖引导线包住的分支，先会话行、后子文件夹段；
-  // 每层缩进 16px 由嵌套的 branch 累积。
+  // 缩进由嵌套的 branch 累积（28→44→56 封顶，见样式契约）。
   it('展开层先会话后子文件夹，子文件夹嵌在上一层的分支里', async () => {
     listAgentFolders.mockResolvedValue([
       { folder: '/x/hermes', count: 1 },

@@ -1,7 +1,10 @@
 // 认证页共用布局：极浅灰底 + 顶部一抹主色光晕，品牌字标在上，居中白卡。
 // 五个认证页（登录/注册/验证码/找回/重置）共享这一种气质。
+// min-height 与 .app-shell 同口径：100vh 后跟 100dvh，动态地址栏下文档
+// 静止时不高于可视视口（登录页就有输入框，键盘开合是必经路径）。
 .auth-page {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;

@@ -4,7 +4,9 @@
 // 另给图标停止钮（打断当前生成，claude code 同款交互，票 21/32 语义随迁：
 // 发送与停止并排、互不替代）。纯展示：发送/停止在面板，禁用条件由面板
 // 算好传入。
+import { onMounted, ref, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useViewportScrollReset } from '@/components/useViewportScrollReset'
 
 const draft = defineModel<string>({ default: '' })
 
@@ -25,12 +27,27 @@ const props = withDefaults(
 const emit = defineEmits<{ send: []; stop: [] }>()
 
 const { t } = useI18n({ useScope: 'global' })
+
+// 键盘收起后的文档滚动复位（移动端输入区下方留白缺口的兜底）：键盘弹出
+// 时浏览器把文档顶上去露出输入框，部分引擎收起后不还原偏移。全局的
+// visualViewport 监听在应用级（main.ts）；这里只补输入框 blur 这一个触发
+// 源。van-field 的内部 textarea 要等挂载后才能拿到。
+const fieldRef = ref<ComponentPublicInstance | null>(null)
+const inputEl = ref<EventTarget | null>(null)
+
+onMounted(() => {
+  const root = fieldRef.value?.$el as HTMLElement | undefined
+  inputEl.value = root?.querySelector('textarea') ?? null
+})
+
+useViewportScrollReset({ blurTarget: inputEl })
 </script>
 
 <template>
   <div class="chat-composer">
     <div class="chat-composer__box">
       <van-field
+        ref="fieldRef"
         v-model="draft"
         class="chat-composer__input"
         type="textarea"

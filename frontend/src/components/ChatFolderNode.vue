@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // 对话树的一个文件夹段（票 55，spec 决策 65；递归组件——模板里的
 // <ChatFolderNode> 引用的是本组件自身，Vue SFC 按文件名自引用）。文件夹
-// 行：旋转箭头 + 内联 SVG 文件夹图标 + 名称 + 右侧灰色会话数；展开后是
-// 引导线包住的下一层——先会话行、后子文件夹段（每层缩进 16px、一条淡竖
-// 引导线）。纯展示：数据由侧栏装配（TreeSection），动作只上抛。
+// 行：旋转箭头 + 内联 SVG 文件夹图标 + 名称（最多两行，票 55 修订）+
+// 右侧灰色会话数；展开后是引导线包住的下一层——先会话行、后子文件夹段
+// （缩进 28→44→56 封顶，每层一条淡竖引导线，封顶后不再叠加）。纯展示：
+// 数据由侧栏装配（TreeSection），动作只上抛。
 import { useI18n } from 'vue-i18n'
 import type { SidebarRowView, TreeSection } from '@/components/chatSidebarModel'
 import ChatSidebarRow from '@/components/ChatSidebarRow.vue'
@@ -83,7 +84,14 @@ defineOptions({ name: 'ChatFolderNode' })
       >
         <path d="M2 4.8c0-.7.6-1.3 1.3-1.3h2.9l1.5 1.6h5c.7 0 1.3.6 1.3 1.3v5.8c0 .7-.6 1.3-1.3 1.3H3.3c-.7 0-1.3-.6-1.3-1.3V4.8z" />
       </svg>
-      <span class="chat-folder__label" :title="section.node.path" data-testid="chat-folder-label">
+      <!-- 名称（票 55 修订）：最多两行、行尾可见（手机没有悬停提示，
+           data-clamp 是两行截断的标记）；完整路径仍在 title 提示里。 -->
+      <span
+        class="chat-folder__label"
+        :title="section.node.path"
+        data-clamp="2"
+        data-testid="chat-folder-label"
+      >
         {{ section.node.label !== '' ? section.node.label : t('sessions.groupUnknown') }}
       </span>
       <!-- 会话数（评审）：首屏加载前列不出来就干脆不显示；加载后取服务端
@@ -146,7 +154,9 @@ defineOptions({ name: 'ChatFolderNode' })
 
   &__head {
     display: flex;
-    align-items: center;
+    // 票 55 修订：名称可换两行——箭头/图标/计数对齐第一行（顶对齐 + 少量
+    // 上移补偿），行高只在名称真的换行时才长高（min-height 仍是触屏行高）。
+    align-items: flex-start;
     gap: var(--sp-2);
     width: 100%;
     min-height: var(--row-touch);
@@ -175,10 +185,12 @@ defineOptions({ name: 'ChatFolderNode' })
   }
 
   // 展开时旋转 90°（票 55）；150ms 体系动效，减少动态效果下由全局退化。
+  // 上移 2px：与首行（13px 字、1.4 行高 ≈ 18px）居中对齐。
   &__chev {
     flex: none;
     width: 14px;
     height: 14px;
+    margin-top: 2px;
     color: var(--ink-3);
     transition: transform var(--dur) var(--ease);
 
@@ -191,33 +203,41 @@ defineOptions({ name: 'ChatFolderNode' })
     flex: none;
     width: 15px;
     height: 15px;
+    margin-top: 2px;
     color: var(--ink-3);
   }
 
+  // 名称最多两行（票 55 修订）：-webkit-line-clamp 截到两行、行尾自带省
+  // 略号——长文件夹名的结尾保持可见（手机没有悬停提示）；不设 nowrap，
+  // 行高只在真的换行时才长高。长单词（无空格的目录名）也允许断行。
   &__label {
     flex: 1;
     min-width: 0;
     font-size: var(--fs-13);
     font-weight: 600;
+    line-height: 1.4;
     color: var(--ink-2);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   &__count {
     flex: none;
+    margin-top: 2px;
     font-size: var(--fs-12);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
 
-  // 展开的下一层：16px 缩进 + 淡竖引导线贯穿本层（票 55）。嵌套时自然
-  // 累积（子段自己的 margin 再 +16px，引导线跟着左移）。
+  // 展开的下一层：缩进 + 一条淡竖引导线贯穿本层（票 55）。嵌套时累积，
+  // 但收窄并封顶（见文件尾：累计 28 → 44 → 56px），引导线逐层左移。
   &__branch {
     position: relative;
-    margin-left: 16px;
-    padding-left: 20px;
+    margin-left: 12px;
+    padding-left: 16px;
     margin-top: 2px;
     display: flex;
     flex-direction: column;
@@ -262,21 +282,27 @@ defineOptions({ name: 'ChatFolderNode' })
   }
 }
 
-// 缩进封顶（票 55 修复）：每层 16px margin + 20px padding 会在三四层后
-// 把标题挤到只剩两三个字。第二层收窄、第三层起不再累积——累计约 64px，
-// 引导线仍逐层左移；行高（--row-touch）不变。
+// 缩进收窄并提前封顶（票 55 修订）：累计 28 → 44 → 56px，第三层起不再
+// 累积。深层名称不再被缩进挤没（折叠链又把路径并成一行，行数也更少）；
+// 引导线只跟着“真的在缩进”的层走：第四层起与第三层同缩进、不再叠加自己
+// 的引导线（::before 关掉），同一缩进处始终只有一条淡竖线；行高
+// （--row-touch）不变。
 .chat-folder__branch .chat-folder__branch {
-  margin-left: 8px;
+  margin-left: 4px;
   padding-left: 12px;
 }
 
 .chat-folder__branch .chat-folder__branch .chat-folder__branch {
   margin-left: 0;
-  padding-left: 8px;
+  padding-left: 12px;
 }
 
 .chat-folder__branch .chat-folder__branch .chat-folder__branch .chat-folder__branch {
   margin-left: 0;
   padding-left: 0;
+
+  &::before {
+    display: none;
+  }
 }
 </style>

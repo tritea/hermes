@@ -48,26 +48,45 @@ describe('票 55 审查样式契约', () => {
     }
   })
 
-  it('票 55 修复：深层缩进封顶（≈64px），标题省略号截断、计数不被挤掉', () => {
+  it('票 55 修订：缩进 28→44→56 封顶、封顶后不叠引导线；文件夹名两行、会话名单行', () => {
     const folder = read('components/ChatFolderNode.vue')
-    // 一层仍是 16+20；第二层收窄；第三层起不再累积。
+    // 累计缩进 28（12+16）→ 44（+4+12）→ 56（+0+12）；第四层起 0（与第三
+    // 层同缩进）。
+    expect(folder).toContain('margin-left: 12px')
+    expect(folder).toContain('padding-left: 16px')
     expect(folder).toContain('.chat-folder__branch .chat-folder__branch {')
-    expect(folder).toContain('margin-left: 8px')
+    expect(folder).toContain('margin-left: 4px')
     expect(folder).toContain('padding-left: 12px')
     expect(folder).toContain('.chat-folder__branch .chat-folder__branch .chat-folder__branch {')
-    expect(folder).toContain('padding-left: 8px')
     expect(folder).toContain(
       '.chat-folder__branch .chat-folder__branch .chat-folder__branch .chat-folder__branch {',
     )
-    expect(folder).toContain('padding-left: 0')
+    // 封顶后不再叠加引导线：第四层的分支不画自己的 ::before——同一缩进处
+    // 只有一条淡竖线（该规则是文件最后一个规则，从选择器处截到结尾）。
+    const capped = folder.slice(folder.indexOf('.chat-folder__branch .chat-folder__branch .chat-folder__branch .chat-folder__branch'))
+    expect(capped).toContain('margin-left: 0')
+    expect(capped).toContain('padding-left: 0')
+    expect(capped).toContain('&::before')
+    expect(capped).toContain('display: none')
 
+    // 文件夹名最多两行（line-clamp 自带行尾省略号），不再是单行 nowrap；
+    // 箭头/图标/计数对齐第一行（顶对齐）。
     const label = folder.match(/&__label\s*\{([^}]*)\}/)?.[1] ?? ''
-    expect(label).toContain('text-overflow: ellipsis')
+    expect(label).toContain('-webkit-line-clamp: 2')
+    expect(label).toContain('overflow: hidden')
+    expect(label).not.toContain('white-space: nowrap')
+    const head = folder.match(/&__head\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(head).toContain('align-items: flex-start')
     const count = folder.match(/&__count\s*\{([^}]*)\}/)?.[1] ?? ''
     expect(count).toContain('flex: none')
 
-    // 窄侧栏（桌面 300px）里时间让位给标题；容器由树/助手列表声明。
+    // 会话行标题保持单行省略 + title 提示（悬停/读屏兜底）。
     const row = read('components/ChatSidebarRow.vue')
+    const title = row.match(/&__title\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(title).toContain('white-space: nowrap')
+    expect(title).toContain('text-overflow: ellipsis')
+
+    // 窄侧栏（桌面 300px）里时间让位给标题；容器由树/助手列表声明。
     expect(row).toContain('@container (max-width: 360px)')
     expect(row).toContain('.chat-row__time')
     for (const rel of ['components/ChatSidebarTree.vue', 'components/ChatAgentList.vue']) {

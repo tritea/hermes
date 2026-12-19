@@ -11,14 +11,17 @@ import { folderOptions } from '@/components/agentPanelModel'
 import { pathInSubtree, type Translate } from '@/components/chatWorkspaceModel'
 import {
   collectMorePaths,
+  compactFolderTree,
   folderEntries,
   folderRows,
   folderTree,
+  indexOwnCounts,
   nextOffset,
   pageHasMore,
   normalizePath,
   sectionTree,
   sessionFolder,
+  withInheritedAncestors,
   type SectionData,
   type SidebarRowView,
 } from '@/components/chatSidebarModel'
@@ -105,9 +108,33 @@ export function useChatSidebarTree(deps: ChatSidebarTreeDeps) {
     }
   }
 
+  // ownCounts 文件夹索引的“自有会话数”（票 55 修订）：折叠过路链的判定
+  // 材料——索引计数 > 0 的目录有自己的会话，不能并进链尾（会藏行）。
+  const ownCounts = computed(() => indexOwnCounts(deps.folderIndex()))
+
+  // folderRoots 补祖先段时的边界（票 55 修订）：聊天页签用选中助手的允许
+  // 文件夹——过路目录不在树里时，允许根仍是“从哪儿开始省略”的真实边界；
+  // 本机页签没有允许根概念，用已知会话目录自身：本机树的根本来就是会话
+  // 目录，标签保持裸末段（压缩链的语义不变）。
+  const folderRoots = computed(() =>
+    deps.tab() === 'chat'
+      ? folderOptions(deps.selectedProxy())
+      : [...new Set(deps.tabSessions().map(sessionFolder).filter((path) => path !== ''))],
+  )
+
   // sections 递归渲染段（票 55）：folderRows 的行 + 子文件夹段，先会话后
-  // 子文件夹；不可展开的目录视作已展开（sectionTree 的语义）。
-  const sections = computed(() => sectionTree(tree.value, expanded.value, 0, resolveSection))
+  // 子文件夹；不可展开的目录视作已展开（sectionTree 的语义）。装配前先补
+  // 回被省略的祖先段（索引只含有会话的目录，过路目录没有节点；票 55
+  // 修订），再把过路文件夹链并成一行：合并节点的键 = 链尾真实路径，懒加
+  // 载、范围外判定、展开状态与徽标语义都不变。
+  const sections = computed(() =>
+    sectionTree(
+      compactFolderTree(withInheritedAncestors(tree.value, folderRoots.value), ownCounts.value),
+      expanded.value,
+      0,
+      resolveSection,
+    ),
+  )
 
   // rowsFor 一个目录的行视图：当前页签的已知会话 + （聊天页签）电脑上的
   // 对话分页；同键去重与同名短标识在纯模型里做。

@@ -22,6 +22,7 @@ import type { AgentProxy, SessionDetail, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import AppHeader from '@/components/AppHeader.vue'
 import ChatEmptyHint from '@/components/ChatEmptyHint.vue'
+import ChatFullscreenButton from '@/components/ChatFullscreenButton.vue'
 import ChatHookContinue from '@/components/ChatHookContinue.vue'
 import ChatSidebar from '@/components/ChatSidebar.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -450,6 +451,8 @@ watch(
             :class="`chat-workspace__state--${mainStateClass}`"
             data-testid="chat-main-state"
           >{{ t(mainStateKey) }}</span>
+          <!-- 全屏钮（共享组件，环境不支持整个不渲染）：对话页也能进出全屏。 -->
+          <ChatFullscreenButton testid="chat-toggle-fullscreen" />
         </template>
       </AppHeader>
       <div class="chat-workspace__body">

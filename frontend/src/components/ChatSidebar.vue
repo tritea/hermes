@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // 聊天式侧栏（票 45/52 的数据流原样保留；票 55 换观感与行解剖）。
 // 自上而下——标题栏（对话 / 全屏 / 刷新 / 新对话）、远程对话 | 本机对话
-// 两个页签、第一层助手列表、第二层该助手的会话树（返回 + 助手名 + “⋯”
-// 菜单，停止全部收进菜单）。**选中的助手在路由里**（`agent` 查询参数，
+// 两个页签、第一层助手列表、第二层该助手的会话树（返回 + 助手名 + 全屏
+// + “⋯”菜单，停止全部收进菜单）。**选中的助手在路由里**（`agent` 查询参数，
 // 由工作台传入/上抛）：返回就是去掉参数，系统返回键、刷新、深链都对得上。
 //
 // 票 55 修订：桌面不再三栏，侧栏内部与手机同构——单列两层钻取（助手下钻
@@ -18,6 +18,7 @@ import { listAgentFolders, listAgentProxies, listClaudeSessions } from '@/api/en
 import type { AgentFolder, AgentProxy, SessionSummary } from '@/api/schema'
 import ChatActionPanel from '@/components/ChatActionPanel.vue'
 import ChatAgentList from '@/components/ChatAgentList.vue'
+import ChatFullscreenButton from '@/components/ChatFullscreenButton.vue'
 import ChatNewConversationPanel from '@/components/ChatNewConversationPanel.vue'
 import ChatSidebarTree from '@/components/ChatSidebarTree.vue'
 import { folderIndexCache, resetChatSidebarCache } from '@/components/chatSidebarCache'
@@ -31,7 +32,6 @@ import {
 import { useChatSidebarTree } from '@/components/useChatSidebarTree'
 import { useChatSidebarActions } from '@/components/useChatSidebarActions'
 import { onlineAgents, proxyDisplayName } from '@/components/agentPanelModel'
-import { isFullscreenSupported, toggleFullscreen } from '@/utils/fullscreen'
 
 const props = defineProps<{
   // currentId 当前打开的会话行 ID（已知行高亮）。
@@ -69,7 +69,6 @@ const folderState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const newOpen = ref(false)
 const menuOpen = ref(false)
 const menuWrapRef = ref<HTMLElement | null>(null)
-const fullscreenSupported = ref(isFullscreenSupported())
 
 const agentList = computed(() => proxies.value ?? [])
 const onlineList = computed(() => onlineAgents(agentList.value))
@@ -333,15 +332,8 @@ onMounted(() => {
       <header class="chat-sidebar__head">
         <h1 class="chat-sidebar__title" data-testid="chat-sidebar-title">{{ t('chatSidebar.title') }}</h1>
         <div class="chat-sidebar__actions">
-          <button
-            v-if="fullscreenSupported"
-            type="button"
-            class="chat-sidebar__icon"
-            :aria-label="t('chatSidebar.fullscreen')"
-            :title="t('chatSidebar.fullscreen')"
-            data-testid="chat-fullscreen"
-            @click="toggleFullscreen"
-          ><van-icon name="fullscreen" /></button>
+          <!-- 全屏钮（共享组件，环境不支持整个不渲染；三处同拍）。 -->
+          <ChatFullscreenButton testid="chat-fullscreen" />
           <button
             type="button"
             class="chat-sidebar__icon"
@@ -416,6 +408,8 @@ onMounted(() => {
             aria-hidden="true"
           ></span>{{ proxyDisplayName(selectedProxy) }}
         </span>
+        <!-- 全屏钮（共享组件）在“⋯”菜单之前：第二层也能进出全屏。 -->
+        <ChatFullscreenButton testid="chat-tree-fullscreen" />
         <!-- 审查⑪：离线时“停止全部”没有意义——整个菜单按钮不渲染；按钮
              带 aria-haspopup/expanded，点外面或 Esc 收起（见脚本侧监听）。 -->
         <div v-if="selectedProxy.online === true" ref="menuWrapRef" class="chat-sidebar__menu-wrap">
