@@ -25,6 +25,13 @@ vi.mock('vant', async () => {
   return { ...actual, showToast: showToastMock, showConfirmDialog: showConfirmDialogMock }
 })
 
+// 票 58：签名判定用真实实现，只截获 commandAuth 检查续开载荷。
+const commandAuthMock = vi.hoisted(() => vi.fn(() => Promise.resolve(undefined)))
+vi.mock('@/security/sessionSigning', async () => {
+  const actual = await vi.importActual<typeof import('@/security/sessionSigning')>('@/security/sessionSigning')
+  return { ...actual, commandAuth: commandAuthMock }
+})
+
 vi.mock('@/api/endpoints', () => ({
   // 分页页大小是端点模块的常量：mock 全模块时必须一起给（组件 import 它）。
   AGENT_PAGE_LIMIT: 50,
@@ -143,6 +150,8 @@ beforeEach(() => {
   pushMock.mockReset()
   showToastMock.mockReset()
   showConfirmDialogMock.mockReset()
+  commandAuthMock.mockReset()
+  commandAuthMock.mockResolvedValue(undefined)
   showConfirmDialogMock.mockResolvedValue('confirm')
   listAgentProxies.mockReset()
   listClaudeSessions.mockReset()
@@ -337,6 +346,38 @@ describe('动作面板（票 45 ⑤⑨）', () => {
     expect(panel.find('[data-testid="chat-action-continue"]').exists()).toBe(true)
     expect(panel.find('[data-testid="chat-action-fork"]').exists()).toBe(true)
     expect(panel.find('[data-testid="chat-action-takeover"]').exists(), '已知行不需要接管').toBe(false)
+  })
+
+  it('已知行带 model/effort：续开请求体与签名载荷都带上；仅电脑行不带', async () => {
+    listClaudeSessions.mockResolvedValue([
+      sessionRow({ id: 'sess-a', session_key: 'same-key', display_name: '同一个对话', model: 'opus', effort: 'low' }),
+    ])
+    listResumableSessions.mockResolvedValue(pageOf([resumableRow({ session_id: 'same-key', summary: '电脑上的同一对话' })]))
+    const wrapper = mountSidebar()
+    await flush()
+    await expandFolder(wrapper, '/x/hermes')
+    await rowOf(wrapper, '同一个对话').trigger('click')
+    await flush()
+
+    await wrapper.find('[data-testid="chat-action-fork"]').trigger('click')
+    await flush()
+
+    expect(commandAuthMock).toHaveBeenLastCalledWith(expect.anything(), 'session.resume', {
+      cwd: '/x/hermes',
+      fork: true,
+      session_id: 'same-key',
+      model: 'opus',
+      effort: 'low',
+    })
+    expect(resumeAgentSession).toHaveBeenLastCalledWith({
+      agent_id: 'ag-1',
+      session_id: 'same-key',
+      fork: true,
+      folder: '/x/hermes',
+      model: 'opus',
+      effort: 'low',
+      auth: undefined,
+    })
   })
 
   it('仅电脑行：面板给“接管”与“复制一份”，复制按 fork 调对接口并进入新行', async () => {

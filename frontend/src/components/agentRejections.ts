@@ -16,6 +16,9 @@ export const AGENT_REJECTION_CODES = [
   'session_active_locally',
   'unknown_session',
   'spawn_failed',
+  // 票 58：模型/推理强度不在这台电脑现在的清单里（改配置后行上的旧值
+  // 经自动续开到达用户）。
+  'model_not_allowed',
   'internal',
 ] as const
 

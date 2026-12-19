@@ -55,6 +55,13 @@ vi.mock('vant', async () => {
   return { ...actual, showToast: showToastMock, showConfirmDialog: showConfirmDialogMock }
 })
 
+// 票 58：签名判定保持真实实现，只截获 commandAuth 以检查载荷。
+const commandAuthMock = vi.hoisted(() => vi.fn(() => Promise.resolve(undefined)))
+vi.mock('@/security/sessionSigning', async () => {
+  const actual = await vi.importActual<typeof import('@/security/sessionSigning')>('@/security/sessionSigning')
+  return { ...actual, commandAuth: commandAuthMock }
+})
+
 // routeParams/routeQuery 用 Vue ref 做可换壳：视图在 computed 里读路由
 //（依赖收集），用例换值即模拟“导航完成”。
 const routeParams = ref<Record<string, unknown>>({ id: 'sess-a' })
@@ -102,6 +109,8 @@ beforeEach(() => {
   pushMock.mockReset()
   replaceMock.mockReset()
   showToastMock.mockReset()
+  commandAuthMock.mockReset()
+  commandAuthMock.mockResolvedValue(undefined)
   // 缺省回包与会主 spec 同一张表：关心的用例各自覆盖。
   listClaudeSessions.mockResolvedValue([sessionRow()])
   getClaudeSession.mockImplementation(async (id: string) => detailRow({ id }))
@@ -234,8 +243,42 @@ describe('hook 会话只读（票 48 A）', () => {
       mode: 'takeover',
       auth: undefined,
     })
+    // 目标行没有 model/effort：签名载荷与请求体都不带这两个键。
+    expect(commandAuthMock).toHaveBeenLastCalledWith(expect.anything(), 'session.resume', {
+      cwd: 'C:/work',
+      fork: false,
+      session_id: 'hook-claude-key',
+    })
     expect(replaceMock).toHaveBeenLastCalledWith('/chat/sess-forked')
     expect(pushMock).not.toHaveBeenCalled()
+  })
+
+  it('既有行带 model/effort：续开请求体与签名载荷都带上这两个值', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail({ model: 'opus', effort: 'low' }))
+    showConfirmDialogMock.mockResolvedValue('confirm')
+    const wrapper = mountWorkspace()
+    await flush()
+
+    await wrapper.find('[data-testid="hook-continue"]').trigger('click')
+    await flush()
+
+    expect(commandAuthMock).toHaveBeenLastCalledWith(expect.anything(), 'session.resume', {
+      cwd: 'C:/work',
+      fork: false,
+      session_id: 'hook-claude-key',
+      model: 'opus',
+      effort: 'low',
+    })
+    expect(resumeAgentSession).toHaveBeenLastCalledWith({
+      agent_id: 'agent-1',
+      session_id: 'hook-claude-key',
+      folder: 'C:/work',
+      mode: 'takeover',
+      model: 'opus',
+      effort: 'low',
+      auth: undefined,
+    })
   })
 
   it('接管失败：toast 服务端消息，停在原会话且按钮可重试', async () => {

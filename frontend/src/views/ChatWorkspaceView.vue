@@ -24,12 +24,15 @@ import AppHeader from '@/components/AppHeader.vue'
 import ChatEmptyHint from '@/components/ChatEmptyHint.vue'
 import ChatFullscreenButton from '@/components/ChatFullscreenButton.vue'
 import ChatHookContinue from '@/components/ChatHookContinue.vue'
+import ChatModelSwitch from '@/components/ChatModelSwitch.vue'
 import ChatSidebar from '@/components/ChatSidebar.vue'
+import { offersModels } from '@/components/chatModelModel'
 import EmptyState from '@/components/EmptyState.vue'
 import SessionChatPanel from '@/components/SessionChatPanel.vue'
 import { pickForkAgent, sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
 import { rejectionOf, rejectionReasonKey } from '@/components/agentRejections'
 import { resumeTargetId } from '@/components/agentPanelModel'
+import { modelForWire, resumePayload } from '@/security/commandPayload'
 import { commandAuth, findProxyByTokenName, proxySigningStateOf, UNSIGNED_STATE } from '@/security/sessionSigning'
 import type { ProxySigningState } from '@/security/sessionSigning'
 import { SIGN_ACTION_RESUME } from '@/security/signing'
@@ -206,12 +209,22 @@ async function continueOnComputer(): Promise<void> {
   try {
     const folder = detail.cwd ?? ''
     const sessionKey = detail.session_key ?? ''
-    const auth = await commandAuth(signing, SIGN_ACTION_RESUME, { cwd: folder, fork: false, session_id: sessionKey })
+    // 票 58：既有行带 model/effort 时，续开请求体与签名载荷都要带上——
+    // 服务端按请求原样下发，不替客户端补值；空/“默认”不带键。
+    const model = modelForWire(detail.model ?? '')
+    const effort = detail.effort ?? ''
+    const auth = await commandAuth(
+      signing,
+      SIGN_ACTION_RESUME,
+      resumePayload({ cwd: folder, fork: false, session_id: sessionKey, model, effort }),
+    )
     const created = await resumeAgentSession({
       agent_id: target.agentId,
       session_id: sessionKey,
       folder,
       mode: 'takeover',
+      ...(model !== '' ? { model } : {}),
+      ...(effort !== '' ? { effort } : {}),
       auth,
     })
     await router.replace(`/chat/${resumeTargetId(created.claude_session_id, sessionID.value)}`)
@@ -263,12 +276,48 @@ const mainTitle = computed(() => {
 // mainShortKey 头部 meta 小字的短编号（票 34）：缺省不渲染。
 const mainShortKey = computed(() => (sessionID.value === '' ? '' : (session.value?.short_key ?? '')))
 
+// —— 票 58：对话头部的模型切换 ——
+// sessionProxy 是当前会话所在远程助手（会话没有 agent_id，按 token 名对照）。
+const sessionProxy = computed(() => findProxyByTokenName(proxies.value ?? [], session.value?.token_name ?? ''))
+// showModelSwitch：远程会话且该助手有清单才出芯片；芯片出现时短编号让位
+// （390px 下头部放得下：模型 + 状态 + 全屏）。
+// 离线时若这段对话已有模型取值，保留芯片显示标签（组件置禁用并提示）；
+// 从未上报过清单的助手仍不渲染（今天的头部）。
+const hasSessionModelChoice = computed(
+  () => (session.value?.model ?? '') !== '' || (session.value?.effort ?? '') !== '',
+)
+const showModelSwitch = computed(
+  () =>
+    isAgentSession.value &&
+    offersModels(sessionProxy.value) &&
+    (!agentOffline.value || hasSessionModelChoice.value),
+)
+// modelSwitching 是切换在途：芯片加载态 + 面板确定键禁用 + 发送键禁用
+// （避免用旧取值签名的消息与已更新的行对不上）。
+const modelSwitching = ref(false)
+
+function onModelSwitching(value: boolean): void {
+  modelSwitching.value = value
+}
+
+// onModelSwitched 用 200 回应（与详情同形）刷新会话：头部标签、下一轮
+// 生效旁注与后续 message.send 的签名取值都随之更新。
+function onModelSwitched(detail: SessionDetail): void {
+  // 切换在途时用户可能已切到别的对话：迟到的回应不能覆盖当前快照。
+  if (detail.id !== sessionID.value) return
+  session.value = detail
+  listVersion.value += 1
+}
+
 // loadSession 拉选中会话的详情：切会话先回未加载态。
 async function loadSession(): Promise<void> {
   session.value = null
   sessionMissing.value = false
   sessionLoadFailed.value = false
   pendingPerms.value = 0
+  // 换对话时放弃上一个会话的切换在途标记（迟到的回应由 onModelSwitched
+  // 的 id 守卫丢弃）。
+  modelSwitching.value = false
   if (sessionID.value === '') return
   try {
     session.value = await getClaudeSession(sessionID.value)
@@ -443,8 +492,22 @@ watch(
           ><van-icon name="bars" /></button>
         </template>
         <template #actions>
-          <!-- 短编号 meta 小字（票 34）：安静等宽小字；缺省不渲染。 -->
-          <span v-if="mainShortKey !== ''" class="chat-workspace__key tabular" data-testid="chat-main-key">{{ mainShortKey }}</span>
+          <!-- 票 58：模型芯片（有清单的远程会话才出现）。点开切换，运行中
+               切换成功后芯片旁注“下一轮生效”。 -->
+          <ChatModelSwitch
+            v-if="showModelSwitch"
+            :key="sessionID"
+            :session="session"
+            :proxy="sessionProxy"
+            :signing="signingState"
+            :switching="modelSwitching"
+            :running="session?.state === 'running'"
+            @switching="onModelSwitching"
+            @switched="onModelSwitched"
+          />
+          <!-- 短编号 meta 小字（票 34）：安静等宽小字；缺省不渲染。芯片
+               出现时让位（票 58：390px 下模型 + 状态 + 全屏才放得下）。 -->
+          <span v-if="mainShortKey !== '' && !showModelSwitch" class="chat-workspace__key tabular" data-testid="chat-main-key">{{ mainShortKey }}</span>
           <span
             v-if="mainStateKey !== null"
             class="chat-workspace__state"
@@ -494,6 +557,9 @@ watch(
             :paused="sessionPaused"
             :signing="signingState"
             :cwd="session?.cwd ?? ''"
+            :switching="modelSwitching"
+            :model="session?.model ?? ''"
+            :effort="session?.effort ?? ''"
             @pending-change="onPendingChange"
           >
             <template v-if="!isAgentSession" #composer>

@@ -766,3 +766,4 @@ describe('assistant 气泡防塌缩（ui 评审修复 2）', () => {
     expect(echo.find('.session-chat__bubble').text()).not.toContain('发送中')
   })
 })
+

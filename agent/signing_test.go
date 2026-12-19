@@ -106,6 +106,50 @@ func TestCommandPayloadOf(t *testing.T) {
 	assert.Nil(t, commandPayloadOf(agentserver.Frame{Type: agentserver.FrameSessionStop}), "stop 免签")
 }
 
+// TestCommandGate_SetModelSignature 票 58：session.set_model 与续开同一
+// 门槛——无签名/篡改取值被拒（invalid_signature），有效签名放行并回应答。
+func TestCommandGate_SetModelSignature(t *testing.T) {
+	m, up, client, proxy := newSignedManager(t)
+
+	// 无签名。
+	m.HandleCommand(agentserver.Frame{
+		Type: agentserver.FrameSessionSetModel, SessionRowID: "row-sm", Model: "sonnet",
+	})
+	assert.Equal(t, ErrInvalidSignature, awaitErrorFrame(t, up))
+
+	// 有效签名（载荷 session_row_id + model + effort）。
+	frame := agentserver.Frame{
+		Type: agentserver.FrameSessionSetModel, SessionRowID: "row-sm", Model: "sonnet", Effort: "low",
+	}
+	ts := m.cfg.Now().Unix()
+	frame.Auth = &[]agentserver.CommandAuth{
+		client.signCommand(t, proxy.Fingerprint(), SignActionSetModel, ts, "nonce-sm-ok", commandPayloadOf(frame)),
+	}[0]
+	m.HandleCommand(frame)
+	res := awaitModelResult(t, up, "")
+	assert.Equal(t, "row-sm", res.SessionRowID)
+	assert.Equal(t, "sonnet", res.Model)
+
+	// 签名后篡改取值。
+	tampered := agentserver.Frame{
+		Type: agentserver.FrameSessionSetModel, SessionRowID: "row-sm", Model: "sonnet", Effort: "low",
+	}
+	tampered.Auth = &[]agentserver.CommandAuth{
+		client.signCommand(t, proxy.Fingerprint(), SignActionSetModel, ts, "nonce-sm-bad", commandPayloadOf(tampered)),
+	}[0]
+	tampered.Model = "opus"
+	m.HandleCommand(tampered)
+	require.Eventually(t, func() bool {
+		n := 0
+		for _, f := range up.snapshot() {
+			if f.Type == agentserver.FrameError && f.Error == ErrInvalidSignature {
+				n++
+			}
+		}
+		return n >= 2
+	}, 3*time.Second, 10*time.Millisecond, "篡改取值应再被拒一次")
+}
+
 // TestApprovalSignatureRequired 四档矩阵（票 24 验收）。
 func TestApprovalSignatureRequired(t *testing.T) {
 	assert.True(t, approvalSignatureRequired(SecuritySignAll, RiskGreen), "all 档连绿色批准都要签")

@@ -55,6 +55,40 @@ security:
   paired_devices_file: ""                   # 已配对设备清单；空=~/.hermes-agent/paired_devices.json
   pair_session_file: ""                     # 一次性配对会话；空=~/.hermes-agent/pair_session.json
 
+# ===== 可选模型与推理强度（票 58；整段不写 = 内置默认） =====
+# 清单随连接上报给网页；网页与服务器都改不了它（本机权威，与允许的文件夹同理）。
+# 取值就是 --model / --effort 的原样值：档位别名（haiku/sonnet/opus）或自定义
+# 模型全名；“默认”（id=default）表示不带 --model。
+# 改动本段需要重启远程助手（与 security 段一致，不热加载）。
+models:
+  default: ""                 # 新对话缺省选哪一项（清单内的 id，如 sonnet）；空 = 不带 --model
+  default_effort: ""          # 新对话缺省推理强度（low|medium|high|max）；空 = 不带 --effort
+  include_default: false      # 清单里是否额外保留“默认”项；“默认”由网页提供、选它时不传 model，通常不需要
+  tiers:                      # 保留哪些 Claude Code 档位（顺序即展示顺序）；不写 = 三个都有
+    - haiku
+    - sonnet
+    - opus
+  efforts:                    # 允许的推理强度（封闭词汇）；不写 = 四档全有；[] = 一个都没有
+    - low
+    - medium
+    - high
+    - max
+  custom:                     # 自定义模型：id 是 --model 的原样值（字母数字开头，最长 128）
+    # - id: "claude-opus-4-5-20251101"
+    #   label: "Opus 4.5（固定版本）"
+#
+# 清单里的“真实模型名”标签是尽力而为（只影响展示，不影响行为）。解析顺序
+# （高到低，取第一个命中；输入是子进程实际会拿到的环境，与 security.env_allow 同理）：
+#   档位 T：ANTHROPIC_DEFAULT_<T>_MODEL 环境变量 > 用户 settings 的 env 同名键
+#          > 管理级 settings 的 env 同名键 > 别名本身（CLI 内置映射不可查询）
+#   default：ANTHROPIC_MODEL 环境变量 > 用户 settings 的 env > 管理级 settings 的 env
+#          > 用户 settings 的 model 键 > 管理级 settings 的 model 键
+# 用户 settings = $CLAUDE_CONFIG_DIR/settings.json（未设置时 ~/.claude/settings.json）；
+# 管理级 settings = Windows C:/ProgramData/ClaudeCode/managed-settings.json，
+# 其余 /etc/claude-code/managed-settings.json。
+# 项目级 .claude/settings.json 不参与（清单按助手上报，没有 cwd），所以标签可能
+# 与实际用的模型不一致；行为由参数值决定，标签错了不影响对话。
+
 # ===== 本机文件说明（security 段的五个路径；默认都在 ~/.hermes-agent/） =====
 # 下面逐项说明：谁创建、何时创建、内容是什么、权限、如何查看/备份/重置。
 # 它们只存在于代理所在电脑，不上传服务器；可用上面 security.* 的同名键改路径。

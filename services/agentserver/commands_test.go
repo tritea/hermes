@@ -175,7 +175,7 @@ func TestSendMessage_ForwardsToOnlineAgent(t *testing.T) {
 	h := newCommandHarness(t)
 	h.connect(t)
 
-	require.NoError(t, h.svc.SendMessage(context.Background(), agentToken.UserID, "row-1", "帮我看看日志"))
+	require.NoError(t, h.svc.SendMessage(context.Background(), agentToken.UserID, "row-1", "帮我看看日志", agentserver.ModelChoice{}))
 	frames := h.conn.awaitFrames(t, 2)
 	last := frames[len(frames)-1]
 	assert.Equal(t, agentserver.FrameMessageSend, last.Type)
@@ -192,13 +192,13 @@ func TestSendMessage_RejectsInvalidText(t *testing.T) {
 	h := newCommandHarness(t)
 	h.connect(t)
 
-	err := h.svc.SendMessage(context.Background(), agentToken.UserID, "row-1", "   ")
+	err := h.svc.SendMessage(context.Background(), agentToken.UserID, "row-1", "   ", agentserver.ModelChoice{})
 	require.Error(t, err)
 	assert.Equal(t, 400, statusOfErr(t, err))
 	assert.Equal(t, model.CodeValidationFailed, codeOfErr(t, err))
 
 	long := strings.Repeat("字", 9001)
-	err = h.svc.SendMessage(context.Background(), agentToken.UserID, "row-1", long)
+	err = h.svc.SendMessage(context.Background(), agentToken.UserID, "row-1", long, agentserver.ModelChoice{})
 	require.Error(t, err)
 	assert.Equal(t, 400, statusOfErr(t, err))
 }
@@ -208,11 +208,11 @@ func TestSendMessage_UnknownOrForeignSessionIs404(t *testing.T) {
 	h := newCommandHarness(t)
 	h.connect(t)
 
-	err := h.svc.SendMessage(context.Background(), "user-other", "row-1", "hi")
+	err := h.svc.SendMessage(context.Background(), "user-other", "row-1", "hi", agentserver.ModelChoice{})
 	require.Error(t, err)
 	assert.Equal(t, 404, statusOfErr(t, err))
 
-	err = h.svc.SendMessage(context.Background(), agentToken.UserID, "row-missing", "hi")
+	err = h.svc.SendMessage(context.Background(), agentToken.UserID, "row-missing", "hi", agentserver.ModelChoice{})
 	require.Error(t, err)
 	assert.Equal(t, 404, statusOfErr(t, err))
 }
@@ -224,12 +224,12 @@ func TestSendMessage_HookSourceOrOfflineGives409(t *testing.T) {
 	h.sessions.seed("row-agent-off", "agent-off-sess", `C:/work/demo`, "tok-agent-off", model.APITokenPurposeAgent)
 	h.connect(t) // 只有 tok-1 在线
 
-	err := h.svc.SendMessage(context.Background(), agentToken.UserID, "row-hook", "hi")
+	err := h.svc.SendMessage(context.Background(), agentToken.UserID, "row-hook", "hi", agentserver.ModelChoice{})
 	require.Error(t, err)
 	assert.Equal(t, 409, statusOfErr(t, err))
 	assert.Equal(t, model.CodeAgentOffline, codeOfErr(t, err))
 
-	err = h.svc.SendMessage(context.Background(), agentToken.UserID, "row-agent-off", "hi")
+	err = h.svc.SendMessage(context.Background(), agentToken.UserID, "row-agent-off", "hi", agentserver.ModelChoice{})
 	require.Error(t, err)
 	assert.Equal(t, 409, statusOfErr(t, err))
 	assert.Equal(t, model.CodeAgentOffline, codeOfErr(t, err))
@@ -242,19 +242,19 @@ func TestStartSession_RejectsCwdOutsideWhitelist(t *testing.T) {
 	h.connect(t)
 
 	// 未上报白名单：拒绝。
-	err := h.svc.StartSession(context.Background(), agentToken.UserID, "row-1", "开头一条")
+	err := h.svc.StartSession(context.Background(), agentToken.UserID, "row-1", "开头一条", agentserver.ModelChoice{})
 	require.Error(t, err)
 	assert.Equal(t, 409, statusOfErr(t, err))
 	assert.Equal(t, model.CodeAgentOffline, codeOfErr(t, err), "白名单未上报视同代理未就绪")
 
 	// 上报白名单后，目录外的行仍拒绝。
 	h.announce(t, `C:/work/demo`)
-	err = h.svc.StartSession(context.Background(), agentToken.UserID, "row-out", "开头一条")
+	err = h.svc.StartSession(context.Background(), agentToken.UserID, "row-out", "开头一条", agentserver.ModelChoice{})
 	require.Error(t, err)
 	assert.Equal(t, 409, statusOfErr(t, err))
 
 	// 目录内：转发 start 帧，带目录、首条消息与目标行 ID。
-	require.NoError(t, h.svc.StartSession(context.Background(), agentToken.UserID, "row-1", "开头一条"))
+	require.NoError(t, h.svc.StartSession(context.Background(), agentToken.UserID, "row-1", "开头一条", agentserver.ModelChoice{}))
 	frames := h.conn.awaitFrames(t, 2)
 	last := frames[len(frames)-1]
 	assert.Equal(t, agentserver.FrameSessionStart, last.Type)
@@ -273,7 +273,7 @@ func TestResumeSession_ForwardsResumeAndFork(t *testing.T) {
 	h.announce(t, `C:/work/demo`)
 
 	// 原地续开：source == target。
-	require.NoError(t, h.svc.ResumeSession(context.Background(), agentToken.UserID, "row-1", "row-1", false))
+	require.NoError(t, h.svc.ResumeSession(context.Background(), agentToken.UserID, "row-1", "row-1", false, agentserver.ModelChoice{}))
 	frames := h.conn.awaitFrames(t, 2)
 	last := frames[len(frames)-1]
 	assert.Equal(t, agentserver.FrameSessionResume, last.Type)
@@ -282,7 +282,7 @@ func TestResumeSession_ForwardsResumeAndFork(t *testing.T) {
 	assert.False(t, last.Fork)
 
 	// 分叉续开：终端会话行分叉到代理托管的新行。
-	require.NoError(t, h.svc.ResumeSession(context.Background(), agentToken.UserID, "row-term", "row-1", true))
+	require.NoError(t, h.svc.ResumeSession(context.Background(), agentToken.UserID, "row-term", "row-1", true, agentserver.ModelChoice{}))
 	frames = h.conn.awaitFrames(t, 3)
 	last = frames[len(frames)-1]
 	assert.Equal(t, agentserver.FrameSessionResume, last.Type)

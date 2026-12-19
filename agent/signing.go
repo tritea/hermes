@@ -36,34 +36,51 @@ const (
 
 // 命令动作封闭词汇（签名串的 action 段，与帧型一一对应）。
 const (
-	SignActionStart  = "session.start"
-	SignActionResume = "session.resume"
-	SignActionSend   = "message.send"
+	SignActionStart    = "session.start"
+	SignActionResume   = "session.resume"
+	SignActionSend     = "message.send"
+	SignActionSetModel = "session.set_model" // 票 58：切换模型/推理强度
 )
 
-// commandPayloadOf 折一帧指令的签名载荷（票 24，三种形态写死；键名与
-// frontend/src/security/signing.ts 同表）：
+// commandPayloadOf 折一帧指令的签名载荷（票 24，四种形态写死；键名与
+// frontend/src/security/commandPayload.ts 同表）：
 //
-//	session.start  {"cwd", "text"}
-//	session.resume {"cwd", "fork", "session_id"}
-//	message.send   {"cwd", "session_row_id", "text"}
+//	session.start    {"cwd", "text"[, "model"][, "effort"]}
+//	session.resume   {"cwd", "fork", "session_id"[, "model"][, "effort"]}
+//	message.send     {"cwd", "session_row_id", "text"[, "model"][, "effort"]}
+//	session.set_model {"session_row_id"[, "model"][, "effort"]}
 //
 // WHY message.send 也绑 cwd：代理对无存活进程的行按服务器的 Cwd 自动续开，
 // 不绑 cwd 时被攻陷的服务器可以把续开指到另一个（仍白名单内的）目录而不
 // 破坏签名——签名载荷必须覆盖代理实际拿来 spawn 的目录。
 //
+// 票 58：model/effort 只在非空时带键——老客户端签出的字节与今天完全一致
+// （共享向量 canonical_test.go 与前端 canonical.spec.ts 对拍）。WHY 绑进
+// 载荷：message.send 的自动续开与 session.set_model 都会让代理按帧里的取值
+// spawn/重启，不绑就是被攻陷的服务器换模型的口子。
+//
 // 返回 nil 表示该帧型不在签名范围（stop/interrupt 免签，直接放行）。
 func commandPayloadOf(frame agentserver.Frame) map[string]any {
+	var payload map[string]any
 	switch frame.Type {
 	case agentserver.FrameSessionStart:
-		return map[string]any{"cwd": frame.Cwd, "text": frame.Text}
+		payload = map[string]any{"cwd": frame.Cwd, "text": frame.Text}
 	case agentserver.FrameSessionResume:
-		return map[string]any{"cwd": frame.Cwd, "fork": frame.Fork, "session_id": frame.ClaudeSessionID}
+		payload = map[string]any{"cwd": frame.Cwd, "fork": frame.Fork, "session_id": frame.ClaudeSessionID}
 	case agentserver.FrameMessageSend:
-		return map[string]any{"cwd": frame.Cwd, "session_row_id": frame.SessionRowID, "text": frame.Text}
+		payload = map[string]any{"cwd": frame.Cwd, "session_row_id": frame.SessionRowID, "text": frame.Text}
+	case agentserver.FrameSessionSetModel:
+		payload = map[string]any{"session_row_id": frame.SessionRowID}
 	default:
 		return nil
 	}
+	if frame.Model != "" {
+		payload["model"] = frame.Model
+	}
+	if frame.Effort != "" {
+		payload["effort"] = frame.Effort
+	}
+	return payload
 }
 
 // —— 签名串构造（票 24，逐字节契约） ——

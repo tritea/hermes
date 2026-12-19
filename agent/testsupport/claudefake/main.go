@@ -68,6 +68,12 @@ type config struct {
 	// 输出一条约 n 字节的 user 文本事件（带 uuid）——子进程级的“超限行之
 	// 后权限请求仍能读到”用例（票 54，测试把 stdout 单行上限缝调小）。
 	longLineBytes int
+	// argsLog 非空时（FAKE_CLAUDE_ARGS_LOG=<path>）启动时把收到的 argv 以
+	// 空格连接追加一行（票 58：--model/--effort 参数与重启路径的断言用）。
+	argsLog string
+	// ignoreEOF 置位时（FAKE_CLAUDE_IGNORE_EOF=1）stdin EOF 后不退出，
+	// 模拟“关 stdin 仍不收敛”的旧进程（票 58 的重启看门狗用例）。
+	ignoreEOF bool
 }
 
 func envConfig() config {
@@ -161,6 +167,12 @@ func envConfig() config {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			c.longLineBytes = n
 		}
+	}
+	if v := os.Getenv("FAKE_CLAUDE_ARGS_LOG"); v != "" {
+		c.argsLog = v
+	}
+	if v := os.Getenv("FAKE_CLAUDE_IGNORE_EOF"); v != "" && v != "0" {
+		c.ignoreEOF = true
 	}
 	return c
 }
@@ -271,6 +283,14 @@ func main() {
 	// 完整环境逐行写入，测试据此断言密钥类变量不可见、白名单变量可见。
 	if dump := os.Getenv("FAKE_CLAUDE_DUMP_ENV_FILE"); dump != "" {
 		_ = dumpEnv(dump)
+	}
+	// 票 58：argv 追加一行（重启路径断言“第二次 spawn 是 --resume … --model
+	// X --effort Y”）。
+	if cfg.argsLog != "" {
+		if f, err := os.OpenFile(cfg.argsLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			fmt.Fprintf(f, "%s\n", strings.Join(args, " "))
+			_ = f.Close()
+		}
 	}
 	sid := sessionIDFromArgs(args, cfg.sessionID)
 
@@ -540,6 +560,13 @@ func main() {
 		select {
 		case <-eofDone:
 		case <-time.After(10 * time.Second):
+		}
+	}
+	// 票 58：FAKE_CLAUDE_IGNORE_EOF——stdin 关闭后不退出（模拟迟迟不收敛的
+	// 旧进程；重启路径必须靠看门狗 Kill 才能继续）。
+	if cfg.ignoreEOF {
+		for {
+			time.Sleep(time.Hour)
 		}
 	}
 	os.Exit(0)

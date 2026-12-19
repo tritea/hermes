@@ -29,6 +29,7 @@ const (
 	AgentRejectUnknownSession       = "unknown_session"
 	AgentRejectSpawnFailed          = "spawn_failed"
 	AgentRejectInternal             = "internal"
+	// AgentRejectModelNotAllowed 在 model.go（票 58，与帧常量同处单一事实源）。
 )
 
 // agentRejectCodes 是上述词汇的判定表（封闭集合）。
@@ -45,6 +46,7 @@ var agentRejectCodes = map[string]bool{
 	AgentRejectUnknownSession:       true,
 	AgentRejectSpawnFailed:          true,
 	AgentRejectInternal:             true,
+	AgentRejectModelNotAllowed:      true,
 }
 
 // normalizeAgentRejectCode 把代理上报的错误码收敛到封闭词汇：词汇外的码
@@ -73,6 +75,11 @@ func (s *Service) handleAgentError(ctx context.Context, tok model.APIToken, fram
 		s.handleSessionRejected(ctx, tok, frame, code)
 	case FrameMessageSend:
 		s.publishAgentReject(ctx, tok.UserID, model.UserEventAgentMessageRejected, frame.SessionRowID, code)
+	case FrameSessionSetModel:
+		// 票 58：切换的拒绝投递给等待中的 HTTP 请求（不发用户事件——切换
+		// 没有“未送达的回显”可改；HTTP 回应就是可见结果）。用原样码：老代理
+		// 的 unknown_frame 必须映射成“请先更新”，不能归一成 internal。
+		s.failModelSwitch(tok.ID, frame.SessionRowID, frame.Error)
 	default:
 		// 其余帧型没有可见结果对象：保留既有日志语义。
 	}

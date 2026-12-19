@@ -22,6 +22,9 @@ type agentCreateReq struct {
 	AgentID string `json:"agent_id"`
 	Folder  string `json:"folder"`
 	Text    string `json:"text"`
+	// 票 58：可选模型与推理强度（只从当前上报清单里选；空 = 代理配置默认）。
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
 	// Auth 是已配对设备的指令签名信封（票 24，可选）：服务器只验形状、
 	// 原样透传到 session.start 帧（验签在本机代理）。
 	Auth *agentserver.CommandAuth `json:"auth,omitempty"`
@@ -37,6 +40,9 @@ type agentResumeReq struct {
 	Fork      bool   `json:"fork"`
 	Folder    string `json:"folder"`
 	Mode      string `json:"mode"`
+	// 票 58：可选模型与推理强度（缺省沿用目标行已有取值或空）。
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
 	// Auth 是已配对设备的指令签名信封（票 24，可选）：透传到
 	// session.resume 帧。
 	Auth *agentserver.CommandAuth `json:"auth,omitempty"`
@@ -72,6 +78,12 @@ func (h *agentHandlers) listProxies(c *gin.Context) {
 			"require_signed":   row.RequireSigned,
 			// 票 27：本机急停状态（网页显示“已暂停”并禁用发送）。
 			"paused": row.Paused,
+			// 票 58：可选模型/推理强度清单与缺省值（最后上报的快照；旧代理
+			// 不上报时为 []/空串，网页不出下拉）。
+			"models":         row.Models,
+			"efforts":        row.Efforts,
+			"default_model":  row.DefaultModel,
+			"default_effort": row.DefaultEffort,
 		})
 	}
 	httpx.OK(c, http.StatusOK, items)
@@ -102,7 +114,8 @@ func (h *agentHandlers) createSession(c *gin.Context) {
 	if !requireStepUp(c, h.auth, h.log) {
 		return
 	}
-	rowID, err := h.agents.CreateSession(c.Request.Context(), userIDOf(c), req.AgentID, req.Folder, req.Text, req.Auth)
+	rowID, err := h.agents.CreateSession(c.Request.Context(), userIDOf(c), req.AgentID, req.Folder, req.Text,
+		agentserver.ModelChoice{Model: req.Model, Effort: req.Effort}, req.Auth)
 	if err != nil {
 		writeServiceError(c, h.log, err)
 		return
@@ -326,7 +339,8 @@ func (h *agentHandlers) resumeSession(c *gin.Context) {
 		}
 	}
 	rowID, err := h.agents.ResumeRemoteSession(c.Request.Context(), userIDOf(c),
-		req.AgentID, req.SessionID, req.Folder, mode, req.Auth)
+		req.AgentID, req.SessionID, req.Folder, mode,
+		agentserver.ModelChoice{Model: req.Model, Effort: req.Effort}, req.Auth)
 	if err != nil {
 		writeServiceError(c, h.log, err)
 		return

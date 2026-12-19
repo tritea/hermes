@@ -70,6 +70,12 @@ type SessionConfig struct {
 	// ImageHourlyLimit 是取图滑动窗口上限的测试缝（票 54）：零值用
 	// imageFetchHourlyLimit（600/h），负数不限——生产不暴露配置面。
 	ImageHourlyLimit int
+	// RelaunchExitGrace 是“切换模型时等旧进程退出”的上限（票 58 的测试缝）：
+	// 零值用 DefaultRelaunchExitGrace（10 秒）；到点 Kill 再继续。
+	RelaunchExitGrace time.Duration
+	// Models 是可选模型与推理强度清单（票 58）：零值 = 内置默认（档位
+	// haiku/sonnet/opus、四档推理强度、清单含“默认”项）。
+	Models ModelsConfig
 	// Security 是本机安全策略（票 23）：零值由 NewSessionManager 统一落
 	// 默认（standard 档、默认 env 白名单、限额 60/h）。
 	Security SecurityConfig
@@ -120,6 +126,11 @@ const (
 // 防 claude 派生的后台进程占着 stdout 管道写端导致 EOF 迟迟不来。
 // SessionConfig.ExitDrain 测试缝可收窄；负数 = 不等待（只取已缓冲事件）。
 const DefaultExitDrain = 2 * time.Second
+
+// DefaultRelaunchExitGrace 是切换模型时等旧进程退出的上限（票 58）：关
+// stdin 后正常进程立刻收尾退出；到点仍未退出就 Kill（可能留半行，监视器
+// 本就容忍半行），再继续重启。
+const DefaultRelaunchExitGrace = 10 * time.Second
 
 // TakeoverActiveWindow 是接管的 transcript 活跃窗口（票 22，spec 决策 34）：
 // 目标 transcript 在该窗口内有写入即视为“本机可能仍在跑”——Hermes 只能
@@ -192,6 +203,23 @@ type managedSession struct {
 	// messages.delta 帧。生产路径只在会话循环协程读写（与 handleEvent/
 	// flushDeltas 串行），仍统一在 m.mu 内访问——白盒测试直连 handleEvent。
 	deltas map[string]*pendingDelta
+	// 票 58：model/effort 是当前进程的 --model/--effort 原样值（default/空
+	// 都表示不带参数）；pending* 是“下一轮生效”的取值（session.set_model
+	// 记下，下一条 message.send 在 idle 时触发重启）；relaunch 非 nil 表示
+	// 收尾时不要删会话，而是带新参数原地续开（见 session_model.go）。
+	// 全部在 m.mu 内访问。
+	model         string
+	effort        string
+	pendingModel  string
+	pendingEffort string
+	pendingSwitch bool
+	relaunch      *relaunchPlan
+}
+
+// relaunchPlan 是一次“下一轮生效”的重启计划（票 58）：text 是触发重启的
+// 那条消息，重启后由 runSession 作为首条输入写出。
+type relaunchPlan struct {
+	text string
 }
 
 // pendingDelta 是一个 (stream_id, block_index) 键的待发增量段。
@@ -307,8 +335,10 @@ func (m *SessionManager) sessionError(frame agentserver.Frame, code string) {
 // stop/interrupt 是安全操作，永远放行（急停语义：随时能停）。
 func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 	switch frame.Type {
-	case agentserver.FrameSessionStart, agentserver.FrameSessionResume, agentserver.FrameMessageSend:
-		// 票 23 入口门：拒绝时只回错误帧，处理器与审计都不再走。
+	case agentserver.FrameSessionStart, agentserver.FrameSessionResume, agentserver.FrameMessageSend,
+		agentserver.FrameSessionSetModel:
+		// 票 23 入口门：拒绝时只回错误帧，处理器与审计都不再走。票 58：
+		// 切换模型与续开同一门槛（签名 + 急停 + 限流）。
 		if code := m.remoteGateCode(frame); code != "" {
 			m.sessionError(frame, code)
 			return
@@ -327,6 +357,9 @@ func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 		m.handleInterrupt(frame)
 	case agentserver.FrameMessageSend:
 		m.handleMessageSend(frame)
+	case agentserver.FrameSessionSetModel:
+		// 票 58：切换下一轮的模型/推理强度（不打断正在跑的轮次）。
+		m.handleSetModel(frame)
 	case agentserver.FramePing:
 		m.SendFrame(agentserver.Frame{Type: agentserver.FramePong})
 	case agentserver.FramePermissionDecision:
@@ -480,6 +513,12 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 	if !m.cwdAllowed(frame.Cwd) {
 		return errors.New("folder_not_allowed")
 	}
+	// 票 58：取值在占名额之前解析——清单外的模型/推理强度直接回
+	// model_not_allowed，不 spawn、不占并发名额（与白名单同一顺序）。
+	model, effort, err := m.resolveModelChoice(frame.Model, frame.Effort)
+	if err != nil {
+		return err
+	}
 	if !m.reserveSlot(frame) {
 		return errors.New("session_limit")
 	}
@@ -493,6 +532,9 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 		return errors.New("spawn_failed")
 	}
 	args := claudeArgs(kind, frame.ClaudeSessionID)
+	// 票 58：--model / --effort 追加在会话键参数之后、安全参数之前（取值
+	// 为空或 default 时 modelArgs 返回空——与老行为逐字节一致）。
+	args = append(args, modelArgs(model, effort)...)
 	if sec != nil {
 		args = append(args, sec.args...)
 	}
@@ -517,6 +559,9 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 		state:     stateSpawning,
 		proc:      proc,
 		cwd:       frame.Cwd,
+		// 票 58：当前进程实际使用的取值（重启路径据此判断/展示）。
+		model:  model,
+		effort: effort,
 		// 无首条消息的 resume/fork（服务端 session.resume 不带 Text）：
 		// claude 在等第一行 stdin（票 15 实测回归，见 handleMessageSend）。
 		awaitingFirstInput: firstMessage == "",
@@ -525,6 +570,13 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 		known: map[string]bool{},
 	}
 	m.mu.Lock()
+	// 票 58：占位会话（reserveSlot 的 proc==nil）上已记下的 pending 切换
+	// 带到真会话上——set_model 在 spawn 窗口内到达时不丢“下一轮取值”。
+	if old := m.sessions[frame.SessionRowID]; old != nil && old.pendingSwitch {
+		sess.pendingSwitch = true
+		sess.pendingModel = old.pendingModel
+		sess.pendingEffort = old.pendingEffort
+	}
 	m.sessions[frame.SessionRowID] = sess
 	m.mu.Unlock()
 	m.reportState(sess, stateSpawning)
@@ -597,6 +649,17 @@ func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
 		m.mu.Unlock()
 		return
 	case stateRunning, stateIdle:
+		// 票 58：空闲且有待切换的取值——这条消息不直写旧进程，而是记下
+		// 重启计划、关旧进程 stdin，等它退出后带新参数原地续开。正在跑的
+		// 轮次完全不碰（stateRunning 直写照旧，pending 留到下一次 idle）。
+		if sess.state == stateIdle && sess.pendingSwitch {
+			old := m.triggerRelaunchLocked(sess, frame)
+			m.mu.Unlock()
+			if old != nil {
+				_ = old.CloseStdin()
+			}
+			return
+		}
 		err := sess.proc.SendUserMessage(frame.Text)
 		if err == nil {
 			sess.state = stateRunning
@@ -626,6 +689,8 @@ func (m *SessionManager) handleStop(frame agentserver.Frame) {
 	sess, ok := m.sessions[frame.SessionRowID]
 	live := ok && sess.state != stateExited
 	if ok {
+		// 票 58：用户要停，不再重启——收尾时走原退出路径。
+		sess.relaunch = nil
 		m.requestStopLocked(sess) // 票 39：running/spawning 轮置位（见 stopmarker.go）
 	}
 	m.mu.Unlock()
@@ -1414,6 +1479,20 @@ func (m *SessionManager) finishSession(sess *managedSession) {
 	claudeSID := sess.claudeSID
 	batch := sess.batch
 	sess.batch = nil
+	// 票 58：切换模型引起的收尾不是“对话结束”——不删会话、不清“本对话内
+	// 不再询问”（换模型不是用户结束对话）、不上报 exited；冲洗批量后带
+	// 最新 pending 取值原地重启（session_model.go）。
+	if plan := sess.relaunch; plan != nil {
+		oldProc := sess.proc
+		sess.relaunch = nil
+		sess.state = stateSpawning
+		m.mu.Unlock()
+		if len(batch) > 0 {
+			m.sendAppend(rowID, batch)
+		}
+		m.relaunchSession(sess, plan, oldProc)
+		return
+	}
 	sess.state = stateExited
 	// 票 39 标记卫生：进程退出即清（请求与证据一并）——没生效的停止不得
 	// 残留（同一行续开是新会话对象，标记本就不跨进程，这里的复位是防御性
@@ -1422,8 +1501,8 @@ func (m *SessionManager) finishSession(sess *managedSession) {
 	sess.stopMarkerSeen = false
 	delete(m.sessions, rowID)
 	m.mu.Unlock()
-	// 票 28：对话结束（进程退出）→“本对话内不再询问”的记忆自动失效；
-	// 同一行再次续开会重新询问。
+	// 票 28：对话结束（进程退出且没有紧接着续开）→“本对话内不再询问”的
+	// 记忆自动失效；同一行再次续开会重新询问。
 	m.remembered.clear(rowID)
 	if len(batch) > 0 {
 		m.sendAppend(rowID, batch)
@@ -1492,6 +1571,8 @@ func auditActionOf(frameType string) string {
 		return "session.stop"
 	case agentserver.FrameSessionInterrupt:
 		return "session.interrupt"
+	case agentserver.FrameSessionSetModel:
+		return "session.set_model"
 	default:
 		return frameType
 	}

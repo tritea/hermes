@@ -7,6 +7,7 @@ import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import type { AgentDirPage, AgentProxy } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
 import ChatNewConversationPanel from '@/components/ChatNewConversationPanel.vue'
+import { CHAT_MODEL_MEMORY_KEY, readChatModelMemory } from '@/components/chatModelMemory'
 import { mountWithApp } from '@/test-utils/mount'
 import { ApiError } from '@/api/client'
 
@@ -46,6 +47,16 @@ function proxyRow(overrides: Partial<AgentProxy> = {}): AgentProxy {
   return { agent_id: 'ag-1', name: '工作机', online: true, folders: ['/x/hermes', '/y/blog'], running_sessions: 0, ...overrides }
 }
 
+const EFFORTS = ['low', 'medium', 'high', 'max']
+
+function offeredModels(): Array<{ id: string; label: string }> {
+  return [
+    { id: 'default', label: '默认（当前：claude-sonnet-4-6）' },
+    { id: 'sonnet', label: 'claude-sonnet-4-6' },
+    { id: 'opus', label: 'claude-opus-4-5' },
+  ]
+}
+
 function dirsPage(items: Array<{ name: string; path: string }>, total = items.length, offset = 0): AgentDirPage {
   return { items, total, offset, limit: 50 }
 }
@@ -63,6 +74,7 @@ beforeEach(() => {
   signingState.value = { proxyFP: '', requireSigned: '', paired: false, blocked: false, needsHTTPS: false }
   listAgentDirs.mockResolvedValue(dirsPage([]))
   createAgentSession.mockResolvedValue({ claude_session_id: 'cs-new' })
+  window.localStorage.removeItem(CHAT_MODEL_MEMORY_KEY)
 })
 
 afterEach(() => {
@@ -134,6 +146,105 @@ describe('ChatNewConversationPanel（票 45）', () => {
     await select.setValue('ag-2')
     await flush()
     expect(wrapper.findAll('[data-testid="chat-new-root"]').map((node) => node.attributes('data-path'))).toEqual(['/z/other'])
+  })
+
+  // —— 票 58：模型与推理强度 ——
+
+  it('助手没有清单（老远程助手）：不渲染两个下拉，请求体不带新字段', async () => {
+    const wrapper = mountPanel()
+    await flush()
+    expect(wrapper.find('[data-testid="chat-new-model"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-new-effort"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="chat-new-text"]').setValue('照旧')
+    await wrapper.find('[data-testid="chat-new-submit"]').trigger('click')
+    await flush(8)
+    expect(createAgentSession).toHaveBeenCalledWith({
+      agent_id: 'ag-1',
+      folder: '/x/hermes',
+      text: '照旧',
+      auth: undefined,
+    })
+  })
+
+  it('有清单：两个下拉出现（初值取助手缺省），选择随创建请求发出并写入记忆', async () => {
+    const wrapper = mountPanel([proxyRow({ models: offeredModels(), efforts: EFFORTS, default_model: 'sonnet', default_effort: 'medium' })])
+    await flush()
+
+    const modelSelect = wrapper.find<HTMLSelectElement>('[data-testid="chat-new-model"]')
+    const effortSelect = wrapper.find<HTMLSelectElement>('[data-testid="chat-new-effort"]')
+    expect(modelSelect.exists()).toBe(true)
+    expect(modelSelect.element.value).toBe('sonnet')
+    expect(effortSelect.element.value).toBe('medium')
+    expect(modelSelect.findAll('option').map((o) => o.element.value)).toEqual(['default', 'sonnet', 'opus'])
+    expect(effortSelect.findAll('option').map((o) => o.element.value)).toEqual(['', 'low', 'medium', 'high', 'max'])
+
+    await modelSelect.setValue('opus')
+    await effortSelect.setValue('high')
+    await wrapper.find('[data-testid="chat-new-text"]').setValue('用便宜的模型')
+    await wrapper.find('[data-testid="chat-new-submit"]').trigger('click')
+    await flush(8)
+
+    expect(createAgentSession).toHaveBeenCalledWith({
+      agent_id: 'ag-1',
+      folder: '/x/hermes',
+      text: '用便宜的模型',
+      model: 'opus',
+      effort: 'high',
+      auth: undefined,
+    })
+    expect(readChatModelMemory(window.localStorage, 'ag-1')).toEqual({ model: 'opus', effort: 'high' })
+  })
+
+  it('清单没上报 default 项：“默认”仍固定为第一项且可选', async () => {
+    const withoutDefault = offeredModels().filter((item) => item.id !== 'default')
+    const wrapper = mountPanel([proxyRow({ models: withoutDefault, efforts: EFFORTS, default_model: '', default_effort: '' })])
+    await flush()
+
+    const select = wrapper.find<HTMLSelectElement>('[data-testid="chat-new-model"]')
+    expect(select.findAll('option').map((o) => o.element.value)).toEqual(['default', 'sonnet', 'opus'])
+    expect(select.findAll('option')[0]!.text()).toBe('默认')
+    expect(select.element.value).toBe('default')
+  })
+
+  it('记忆优先；记忆里的 id 不在清单时回退助手缺省', async () => {
+    window.localStorage.setItem(
+      CHAT_MODEL_MEMORY_KEY,
+      JSON.stringify({ 'ag-1': { model: 'opus', effort: 'low' } }),
+    )
+    const remembered = mountPanel([proxyRow({ models: offeredModels(), efforts: EFFORTS, default_model: 'sonnet', default_effort: 'medium' })])
+    await flush()
+    expect(remembered.find<HTMLSelectElement>('[data-testid="chat-new-model"]').element.value).toBe('opus')
+    expect(remembered.find<HTMLSelectElement>('[data-testid="chat-new-effort"]').element.value).toBe('low')
+
+    remembered.unmount()
+    window.localStorage.setItem(
+      CHAT_MODEL_MEMORY_KEY,
+      JSON.stringify({ 'ag-1': { model: 'gone', effort: 'ultra' } }),
+    )
+    const fallback = mountPanel([proxyRow({ models: offeredModels(), efforts: EFFORTS, default_model: 'sonnet', default_effort: 'medium' })])
+    await flush()
+    expect(fallback.find<HTMLSelectElement>('[data-testid="chat-new-model"]').element.value).toBe('sonnet')
+    expect(fallback.find<HTMLSelectElement>('[data-testid="chat-new-effort"]').element.value).toBe('medium')
+  })
+
+  it('选“默认”且强度不指定：model/effort 都不出现（空 = 用助手配置的默认）', async () => {
+    const wrapper = mountPanel([proxyRow({ models: offeredModels(), efforts: EFFORTS, default_model: '', default_effort: '' })])
+    await flush()
+    await wrapper.find('[data-testid="chat-new-model"]').setValue('default')
+    await wrapper.find('[data-testid="chat-new-effort"]').setValue('')
+    await wrapper.find('[data-testid="chat-new-text"]').setValue('默认跑')
+    await wrapper.find('[data-testid="chat-new-submit"]').trigger('click')
+    await flush(8)
+
+    expect(createAgentSession).toHaveBeenCalledWith({
+      agent_id: 'ag-1',
+      folder: '/x/hermes',
+      text: '默认跑',
+      auth: undefined,
+    })
+    // 记忆仍保留界面选择，下次打开还在“默认”。
+    expect(readChatModelMemory(window.localStorage, 'ag-1')).toEqual({ model: 'default', effort: '' })
   })
 
   it('创建失败：toast 服务端消息，不上抛', async () => {

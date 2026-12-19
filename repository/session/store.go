@@ -440,6 +440,22 @@ func (s *Store) UpdateAgentSessionState(ctx context.Context, userID, rowID, sess
 	return nil
 }
 
+// UpdateAgentSessionModel 更新属主一行会话的模型与推理强度（票 58）：
+// 两列一起写（切换成功后的行即新值；空串清空）。不存在/不属该属主回
+// model.ErrNotFound（与 UpdateAgentSessionState 同一写法）。
+func (s *Store) UpdateAgentSessionModel(ctx context.Context, userID, rowID, modelName, effort string) error {
+	result := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("user_id = ? AND id = ?", userID, rowID).
+		Updates(map[string]any{"model": modelName, "effort": effort})
+	if err := result.Error; err != nil {
+		return fmt.Errorf("failed to update agent session model: %w", err)
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("agent session %s 不存在: %w", rowID, model.ErrNotFound)
+	}
+	return nil
+}
+
 // ListActiveAgentSessions 列出属主名下全部活跃（running/waiting/idle）且
 // 来源为代理 Token（join api_tokens.purpose='agent'）的会话行（票 23
 // “停止全部”的清单来源）。只返回代理通道需要的列；属主条件内建。

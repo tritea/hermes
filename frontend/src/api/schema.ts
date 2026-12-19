@@ -391,7 +391,11 @@ export const sessionSummarySchema = z.object({
   title: z.string().optional(),
   cwd: z.string().optional(),
   state: z.string().optional(),
+  // 远程对话当前使用的模型与推理强度（票 58）：model 是 --model 原样值或
+  // default/空；effort 是 low|medium|high|max 或空（不指定）。旧服务端缺键
+  // 按空串收——签名载荷随之不带该键，与今天的字节一致。
   model: z.string().optional(),
+  effort: z.string().default('').optional(),
   token_name: z.string().optional(),
   last_event_at: z.string().nullable().optional(),
   created_at: z.string().optional(),
@@ -475,6 +479,13 @@ export const messagesPageSchema = z.object({
 // “default 内层 + optional 外层”模式：旧服务端缺键解析成缺省值，存量
 // 手写 fixture 才能省略这些键。
 
+// 可选模型清单的一项（票 58，计划 §2.3）：id 是 --model 的原样值，label
+// 是展示名（助手按本机配置解析的真实模型名；解析不到时回退 id）。
+export const offeredModelSchema = z.object({
+  id: z.string(),
+  label: z.string().default(''),
+})
+
 // 代理行（GET /agent/proxies）：一条 purpose=agent 的接入 + 代理连接
 // 上报的白名单与运行状态。name 是代理展示名（token public_id）。
 export const agentProxySchema = z.object({
@@ -488,6 +499,12 @@ export const agentProxySchema = z.object({
   require_signed: z.string().default('').optional(),
   // 票 27：本机急停状态（网页助手卡片显示“已暂停”、对话禁用发送）。
   paused: z.boolean().default(false).optional(),
+  // 票 58：该助手能用的模型与推理强度（顺序即展示顺序），以及新对话的
+  // 缺省取值。旧服务端/老助手没有这些键：清单按空收，网页不出下拉/芯片。
+  models: z.array(offeredModelSchema).default([]).optional(),
+  efforts: z.array(z.string()).default([]).optional(),
+  default_model: z.string().default('').optional(),
+  default_effort: z.string().default('').optional(),
 })
 
 // 可续开条目（GET /agent/resumable）：代理对白名单目录下本地 transcripts
@@ -674,6 +691,7 @@ export const pairedDeviceSchema = z.object({
 })
 export type PairedDevice = z.infer<typeof pairedDeviceSchema>
 export type AgentChallenge = z.infer<typeof agentChallengeSchema>
+export type OfferedModel = z.infer<typeof offeredModelSchema>
 export type AgentProxy = z.infer<typeof agentProxySchema>
 export type ResumableSession = z.infer<typeof resumableSessionSchema>
 export type AgentSessionCreated = z.infer<typeof agentSessionCreatedSchema>

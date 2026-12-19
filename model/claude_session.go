@@ -19,8 +19,12 @@ type ClaudeSession struct {
 	ProjectName string `gorm:"column:project_name;size:255;not null;default:''"`
 	// Title 是用户自定义的会话标题（UserPromptSubmit 载荷的 session_title，
 	// 票 P2-02）：只在用户改过标题时出现，没有就用项目名兜底。
-	Title             string     `gorm:"column:title;size:255;not null;default:''"`
-	Model             string     `gorm:"column:model;size:128;not null;default:''"`
+	Title string `gorm:"column:title;size:255;not null;default:''"`
+	Model string `gorm:"column:model;size:128;not null;default:''"`
+	// Effort 是远程对话的推理强度（票 58，迁移 16）：--effort 的原样值
+	// low|medium|high|max；空 = 不带参数。Model 是 --model 的原样值
+	// （档位别名或自定义全名；default/空 = 不带参数）。
+	Effort            string     `gorm:"column:effort;size:16;not null;default:''"`
 	PermissionMode    string     `gorm:"column:permission_mode;size:64;not null;default:''"`
 	State             string     `gorm:"column:state;size:16;not null;default:running"`
 	LastLocalPromptAt *time.Time `gorm:"column:last_local_prompt_at"`

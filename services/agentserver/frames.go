@@ -144,6 +144,19 @@ type Frame struct {
 	// 重复回填）。
 	ImportHistory bool     `json:"import_history,omitempty"`
 	Folders       []string `json:"folders,omitempty"` // whitelist.announce 的白名单目录
+	// 以下为票 58 的可选模型与推理强度字段（只增不改，线上形态见 api.md
+	// 第 7.1/7.2/8 节）。取值是 CLI 参数原样值：model 是 --model 的参数
+	// （档位别名或自定义全名；保留值 default = 不带参数），effort 是
+	// --effort 的参数（low|medium|high|max；空 = 不带）。Models/Efforts/
+	// DefaultModel/DefaultEffort 只出现在 whitelist.announce（清单与缺省值，
+	// 顺序即展示顺序）；Model/Effort 出现在 session.start / session.resume /
+	// message.send / session.set_model / session.model_result（本轮取值）。
+	Models        []OfferedModel `json:"models,omitempty"`
+	Efforts       []string       `json:"efforts,omitempty"`
+	DefaultModel  string         `json:"default_model,omitempty"`
+	DefaultEffort string         `json:"default_effort,omitempty"`
+	Model         string         `json:"model,omitempty"`
+	Effort        string         `json:"effort,omitempty"`
 	// ClaudeVersion 是 whitelist.announce 附带的 claude 版本（排障可见）。
 	ClaudeVersion string `json:"claude_version,omitempty"`
 	// Paused 是 whitelist.announce 附带的急停状态（票 27）：true 表示本机

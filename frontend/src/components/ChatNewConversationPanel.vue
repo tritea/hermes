@@ -12,7 +12,20 @@ import { ApiError } from '@/api/client'
 import { AGENT_PAGE_LIMIT, createAgentSession, listAgentDirs } from '@/api/endpoints'
 import type { AgentDir, AgentProxy } from '@/api/schema'
 import { folderOptions, proxyDisplayName, resumeTargetId } from '@/components/agentPanelModel'
+import {
+  browserStorage,
+  readChatModelMemory,
+  writeChatModelMemory,
+} from '@/components/chatModelMemory'
+import {
+  effortOptions,
+  initialChoice,
+  modelOptionLabel,
+  modelOptions,
+  offersModelCreation,
+} from '@/components/chatModelModel'
 import { groupLabel } from '@/components/chatWorkspaceModel'
+import { modelForWire, startPayload } from '@/security/commandPayload'
 import { commandAuth, proxySigningStateOf, UNSIGNED_STATE } from '@/security/sessionSigning'
 import type { ProxySigningState } from '@/security/sessionSigning'
 import { SIGN_ACTION_START } from '@/security/signing'
@@ -38,6 +51,10 @@ const dirsLoading = ref(false)
 const text = ref('')
 const creating = ref(false)
 const signing = ref<ProxySigningState>(UNSIGNED_STATE)
+// 票 58：模型与推理强度的当前选择（助手没有清单时两个下拉不渲染，取值
+// 恒为空串，请求体因此不带新字段——与旧行为同字节）。
+const model = ref('')
+const effort = ref('')
 
 const agent = computed(() => props.agents.find((item) => item.agent_id === agentId.value))
 const roots = computed(() => folderOptions(agent.value))
@@ -45,6 +62,17 @@ const canCreate = computed(
   () => agent.value !== undefined && folder.value !== '' && text.value.trim() !== '' && !signing.value.blocked,
 )
 const hasMoreDirs = computed(() => dirs.value.length < dirsTotal.value)
+// showModelChoices：模型与推理强度都非空才渲染（计划 §4.1）；老远程助手
+// 没有清单 → 不渲染，面板与今天完全一致。
+const showModelChoices = computed(() => offersModelCreation(agent.value))
+
+// applyChoice 解析当前助手的初值：本机记忆 → 助手缺省 → “默认”。
+function applyChoice(proxy: AgentProxy | undefined): void {
+  const remembered = readChatModelMemory(browserStorage(), proxy?.agent_id ?? '')
+  const choice = initialChoice(proxy, remembered)
+  model.value = choice.model
+  effort.value = choice.effort
+}
 
 // refreshSigning 拿当前助手的签名要求（未配对 + 要求 all → 禁用并提示）。
 async function refreshSigning(): Promise<void> {
@@ -59,6 +87,7 @@ function reset(): void {
   dirs.value = []
   dirsTotal.value = 0
   text.value = ''
+  applyChoice(agent.value)
   void refreshSigning()
 }
 
@@ -82,6 +111,16 @@ function onAgentChange(event: Event): void {
   folder.value = root.value
   dirs.value = []
   dirsTotal.value = 0
+  applyChoice(agent.value)
+}
+
+// onModelChange/onEffortChange：原生 select 的 change 事件（与既有一致）。
+function onModelChange(event: Event): void {
+  model.value = (event.target as HTMLSelectElement).value
+}
+
+function onEffortChange(event: Event): void {
+  effort.value = (event.target as HTMLSelectElement).value
 }
 
 // loadDirs 按（助手, 根）取一页直属子目录（offset=0 覆盖，否则追加）。
@@ -129,8 +168,23 @@ async function create(): Promise<void> {
   creating.value = true
   try {
     const value = text.value.trim()
-    const auth = await commandAuth(signing.value, SIGN_ACTION_START, { cwd: folder.value, text: value })
-    const created = await createAgentSession({ agent_id: agentId.value, folder: folder.value, text: value, auth })
+    // 记忆保留界面上的选择（“默认”存成保留 id，下次仍选“默认”）；线上
+    // 请求与签名载荷把它归一成空串——两个键都不出现，由远程助手用它配置
+    // 的默认模型决定是否带 --model。
+    const memoryChoice = { model: model.value, effort: effort.value }
+    const wireModel = modelForWire(memoryChoice.model)
+    const payload = startPayload({ cwd: folder.value, text: value, model: memoryChoice.model, effort: memoryChoice.effort })
+    const auth = await commandAuth(signing.value, SIGN_ACTION_START, payload)
+    const created = await createAgentSession({
+      agent_id: agentId.value,
+      folder: folder.value,
+      text: value,
+      ...(wireModel !== '' ? { model: wireModel } : {}),
+      ...(memoryChoice.effort !== '' ? { effort: memoryChoice.effort } : {}),
+      auth,
+    })
+    const createdFor = agent.value
+    if (createdFor !== undefined) writeChatModelMemory(browserStorage(), createdFor.agent_id, memoryChoice)
     emit('created', resumeTargetId(created.claude_session_id, ''))
     emit('close')
   } catch (err) {
@@ -152,6 +206,23 @@ async function create(): Promise<void> {
         <select class="chat-new__select" data-testid="chat-new-agent" :value="agentId" @change="onAgentChange">
           <option v-for="item in props.agents" :key="item.agent_id" :value="item.agent_id">
             {{ proxyDisplayName(item) }}
+          </option>
+        </select>
+      </template>
+
+      <!-- 票 58：模型与推理强度（助手有清单才出现；默认 = 不带参数）。 -->
+      <template v-if="showModelChoices">
+        <label class="chat-new__label">{{ t('chatModel.model') }}</label>
+        <select class="chat-new__select" data-testid="chat-new-model" :value="model" @change="onModelChange">
+          <option v-for="option in modelOptions(agent)" :key="option.id" :value="option.id">
+            {{ modelOptionLabel(option, t) }}
+          </option>
+        </select>
+        <label class="chat-new__label">{{ t('chatModel.effort') }}</label>
+        <select class="chat-new__select" data-testid="chat-new-effort" :value="effort" @change="onEffortChange">
+          <option value="">{{ t('chatModel.defaultEffort') }}</option>
+          <option v-for="level in effortOptions(agent)" :key="level" :value="level">
+            {{ t(`chatModel.effort_${level}`) }}
           </option>
         </select>
       </template>

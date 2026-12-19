@@ -80,7 +80,7 @@ func (s *Service) whitelistOf(tokenID string) (AnnouncedWhitelist, error) {
 // StartSession 校验并转发 session.start：属主、source=agent、代理在线、
 // 目录在白名单里，全部通过才下发。firstMessage 是 web 新建会话的首条消息
 // （代理写入 stdin，经 --replay-user-messages 回流落库，票 05 装配入口）。
-func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage string, auth ...*CommandAuth) error {
+func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage string, choice ModelChoice, auth ...*CommandAuth) error {
 	row, ok, err := s.loadAgentSession(ctx, userID, rowID)
 	if err != nil {
 		return err
@@ -101,8 +101,12 @@ func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage 
 		SessionRowID:    row.ID,
 		Cwd:             row.CWD,
 		Text:            firstMessage,
-		Auth:            firstAuth(auth),
-		ClientIP:        contextx.IP(ctx),
+		// 票 58：严格照请求原样透传（没带就不放字段）——签名载荷由客户端
+		// 按同一请求构造，服务器替客户端补值会让代理验签失败。
+		Model:    choice.Model,
+		Effort:   choice.Effort,
+		Auth:     firstAuth(auth),
+		ClientIP: contextx.IP(ctx),
 	}) {
 		// 在线检查与入队之间连接可能断开/队列满：按 409 返回，调用方据此
 		// 清理刚建的会话行（票 05b 的孤儿行处理）。
@@ -117,7 +121,7 @@ func (s *Service) StartSession(ctx context.Context, userID, rowID, firstMessage 
 // 代理托管的新行，分叉出的新会话 ID 经 session.state 落到 target 行。
 // 票 19 起出帧路径收口到 sendResumeFrame：有行（本函数）与无行
 // （forkWithoutRecord）两条分支对代理来说完全同形。
-func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, targetRowID string, fork bool, auth ...*CommandAuth) error {
+func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, targetRowID string, fork bool, choice ModelChoice, auth ...*CommandAuth) error {
 	if targetRowID == "" {
 		targetRowID = sourceRowID
 	}
@@ -140,7 +144,7 @@ func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, target
 			return fmt.Errorf("failed to load fork source session: %w", err)
 		}
 	}
-	return s.sendResumeFrame(ctx, userID, target, source.SessionKey, source.CWD, fork, auth...)
+	return s.sendResumeFrame(ctx, userID, target, source.SessionKey, source.CWD, fork, choice, auth...)
 }
 
 // sendResumeFrame 校验目标代理在线与源目录白名单后转发 session.resume：
@@ -151,7 +155,7 @@ func (s *Service) ResumeSession(ctx context.Context, userID, sourceRowID, target
 // 本机的 transcript 里，代理据此回填；行上已有消息（回填过或聊过）不再
 // 置位，重复 resume 不产生重复回填。查询失败降级为不带标记（续开本身不
 // 该被一个可降级的增强挡住），只记日志排障。
-func (s *Service) sendResumeFrame(ctx context.Context, userID string, target *model.ClaudeSession, sourceKey, sourceCWD string, fork bool, auth ...*CommandAuth) error {
+func (s *Service) sendResumeFrame(ctx context.Context, userID string, target *model.ClaudeSession, sourceKey, sourceCWD string, fork bool, choice ModelChoice, auth ...*CommandAuth) error {
 	if !s.registry.Online(target.APITokenID) {
 		return offlineErr()
 	}
@@ -179,8 +183,12 @@ func (s *Service) sendResumeFrame(ctx context.Context, userID string, target *mo
 		Cwd:             sourceCWD,
 		Fork:            fork,
 		ImportHistory:   importHistory,
-		Auth:            firstAuth(auth),
-		ClientIP:        contextx.IP(ctx),
+		// 票 58：严格照请求原样透传（没带就不放字段），不用目标行的已有
+		// 取值兜底——客户端签名覆盖的就是请求里的值。
+		Model:    choice.Model,
+		Effort:   choice.Effort,
+		Auth:     firstAuth(auth),
+		ClientIP: contextx.IP(ctx),
 	}) {
 		// 与 StartSession 同一兜底：入队失败按 409，调用方标记目标行 ended。
 		return offlineErr()
@@ -236,13 +244,17 @@ func (s *Service) InterruptSession(ctx context.Context, userID, rowID string) er
 // 票 10 场景 C：帧恒带 cwd（会话行的权威工作目录）——代理对无存活进程
 // 的行据此原地 --resume 再投递（自动续开），消息不再凭空消失；白名单由
 // 代理按本地权威二次校验（spec 3 决策 6）。
-func (s *Service) SendMessage(ctx context.Context, userID, rowID, text string, auth ...*CommandAuth) error {
+func (s *Service) SendMessage(ctx context.Context, userID, rowID, text string, choice ModelChoice, auth ...*CommandAuth) error {
 	trimmed := strings.TrimSpace(text)
 	if len([]rune(trimmed)) == 0 {
 		return services.ValidationError([]model.FieldIssue{{Field: "text", Rule: "required"}})
 	}
 	if len([]rune(trimmed)) > MaxMessageChars {
 		return services.ValidationError([]model.FieldIssue{{Field: "text", Rule: "max"}})
+	}
+	choice = TrimModelChoice(choice)
+	if err := ValidateModelSyntax(choice.Model, choice.Effort); err != nil {
+		return err
 	}
 	if err := validateCommandAuth(firstAuth(auth)); err != nil {
 		return err
@@ -254,14 +266,24 @@ func (s *Service) SendMessage(ctx context.Context, userID, rowID, text string, a
 	if !ok || !s.registry.Online(row.APITokenID) {
 		return offlineErr()
 	}
+	// 票 58：网页签的是行上的当前取值；请求体带了但与行不一致（切换刚
+	// 完成/并发）说明这条签名注定验签失败——提前 409 说清，不白跑一趟。
+	if (choice.Model != "" && choice.Model != row.Model) ||
+		(choice.Effort != "" && choice.Effort != row.Effort) {
+		return services.NewError(409, model.CodeConflict, "这个对话的模型刚切换过，请重新发送")
+	}
 	s.registry.Send(row.APITokenID, Frame{
 		Type:            FrameMessageSend,
 		ClaudeSessionID: row.SessionKey,
 		SessionRowID:    row.ID,
 		Cwd:             row.CWD,
 		Text:            trimmed,
-		Auth:            firstAuth(auth),
-		ClientIP:        contextx.IP(ctx),
+		// 票 58：严格照请求原样透传（没带就不放字段）；行上的值只做展示。
+		// 请求值与行值的一致性已在上面的 409 预检里核对过。
+		Model:    choice.Model,
+		Effort:   choice.Effort,
+		Auth:     firstAuth(auth),
+		ClientIP: contextx.IP(ctx),
 	})
 	return nil
 }

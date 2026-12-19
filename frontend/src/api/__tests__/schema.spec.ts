@@ -2,6 +2,7 @@
 // 字符串收（向前兼容）；畸形正文让对应 schema 失败而不是抛异常。
 import { describe, expect, it } from 'vitest'
 import {
+  agentProxySchema,
   issuedLoginSchema,
   noticeItemSchema,
   noticePayloadSchema,
@@ -244,6 +245,53 @@ describe('sessionSummarySchema（票 02）', () => {
     expect(parsed.display_name).toBe('修复登录页')
     expect(parsed.short_key).toBe('g7h8')
     expect(parsed.sub_agent).toBe(true)
+  })
+})
+
+// —— 票 58：可选模型与推理强度 ——
+
+describe('agentProxySchema 清单（票 58）', () => {
+  const base = { agent_id: 'ag-1', name: '工作机', online: true, folders: ['/x'], running_sessions: 0 }
+
+  it('解析 models / efforts / default_model / default_effort', () => {
+    const parsed = agentProxySchema.parse({
+      ...base,
+      models: [{ id: 'default', label: '默认（当前：claude-sonnet-4-6）' }, { id: 'sonnet', label: 'claude-sonnet-4-6' }],
+      efforts: ['low', 'medium', 'high', 'max'],
+      default_model: 'sonnet',
+      default_effort: 'high',
+    })
+    expect(parsed.models).toEqual([
+      { id: 'default', label: '默认（当前：claude-sonnet-4-6）' },
+      { id: 'sonnet', label: 'claude-sonnet-4-6' },
+    ])
+    expect(parsed.efforts).toEqual(['low', 'medium', 'high', 'max'])
+    expect(parsed.default_model).toBe('sonnet')
+    expect(parsed.default_effort).toBe('high')
+  })
+
+  it('旧服务端缺键：清单为空、缺省为空串（网页不出下拉）', () => {
+    const parsed = agentProxySchema.parse(base)
+    expect(parsed.models).toEqual([])
+    expect(parsed.efforts).toEqual([])
+    expect(parsed.default_model).toBe('')
+    expect(parsed.default_effort).toBe('')
+  })
+
+  it('label 缺省按空串收（展示层回退 id）', () => {
+    expect(agentProxySchema.parse({ ...base, models: [{ id: 'opus' }] }).models).toEqual([
+      { id: 'opus', label: '' },
+    ])
+  })
+})
+
+describe('sessionSummarySchema effort（票 58）', () => {
+  const base = { id: 's1', display_name: 'hermes' }
+
+  it('带 effort 时原样收；旧服务端缺键按空串收', () => {
+    expect(sessionSummarySchema.parse({ ...base, model: 'sonnet', effort: 'high' }).effort).toBe('high')
+    expect(sessionSummarySchema.parse(base).effort).toBe('')
+    expect(sessionSummarySchema.parse({ ...base, effort: 'weird' }).effort).toBe('weird')
   })
 })
 

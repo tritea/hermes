@@ -167,6 +167,8 @@ func run() int {
 		Identity:    identity,
 		Devices:     NewDeviceStore(pairedPath),
 		Pairing:     &PairSessionFile{path: pairSessPath},
+		// 票 58：可选模型与推理强度清单（本机权威；升级/新增条目重启生效）。
+		Models: cfg.Models,
 	})
 	manager.cfg.Security.PauseFile = pauseFile
 
@@ -179,11 +181,21 @@ func run() int {
 	})
 	manager.cfg.Upstream = client
 
+	// 票 58：清单与缺省值在启动时解析一次（models 段不热加载，与 security
+	// 一致）；标签取子进程实际拿到的环境与 settings（解析规则见 models.go）。
+	modelsCfg := cfg.Models.Resolved()
+	labelSources := loadModelLabelSources(buildClaudeEnv(os.Environ(), cfg.Security.Resolved().EnvAllow), logger)
+	defaultModel, defaultEffort := modelsCfg.announceDefaults()
+
 	// 每次认证通过：上报白名单（本地权威，服务器仅展示）+ 票 24 的指纹与
-	// 门禁档位（网页据此提示配对）+ 已配对设备清单 + 重报会话状态（断线
-	// 期间被标 ended 的行由重连纠正）。
+	// 门禁档位（网页据此提示配对）+ 票 58 的可选模型/推理强度清单 + 已配对
+	// 设备清单 + 重报会话状态（断线期间被标 ended 的行由重连纠正）。
 	announce := agentAnnouncer{client: client, folders: cfg.Folders, version: versionLine, log: logger,
 		proxyFP: identity.Fingerprint(), requireSigned: cfg.Security.Resolved().RequireSigned,
+		models:        modelsCfg.offeredModels(labelSources),
+		efforts:       append([]string(nil), modelsCfg.efforts()...),
+		defaultModel:  defaultModel,
+		defaultEffort: defaultEffort,
 		// 票 27：announce 带急停状态（每次发送时读哨兵，连接时与状态切换
 		// 时都准确）。
 		paused: func() bool { return PauseActive(pauseFile) }}
@@ -280,6 +292,12 @@ type agentAnnouncer struct {
 	requireSigned string
 	// 票 27：paused 是急停哨兵读数（每次发送时取，保证与切换同步）。
 	paused func() bool
+	// 票 58：可选模型清单与推理强度（顺序即展示顺序），以及新对话的缺省
+	// 取值（空 = 不指定）。清单不随 agent.yaml 热加载——重启代理生效。
+	models        []agentserver.OfferedModel
+	efforts       []string
+	defaultModel  string
+	defaultEffort string
 }
 
 func (a agentAnnouncer) send() {
@@ -290,6 +308,11 @@ func (a agentAnnouncer) send() {
 		ProxyFP:       a.proxyFP,
 		RequireSigned: a.requireSigned,
 		Paused:        a.paused != nil && a.paused(),
+		// 票 58：清单与缺省值随每次 announce 重发（离线快照读法照常保留）。
+		Models:        append([]agentserver.OfferedModel(nil), a.models...),
+		Efforts:       append([]string(nil), a.efforts...),
+		DefaultModel:  a.defaultModel,
+		DefaultEffort: a.defaultEffort,
 	}
 	if err := a.client.Send(frame); err != nil {
 		a.log.Warn("failed to announce whitelist", "err", err)

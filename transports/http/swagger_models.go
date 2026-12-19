@@ -457,16 +457,18 @@ type SessionViewDoc struct {
 	SessionKey string `json:"session_key"`
 	// PendingRequests 是该会话仍处 pending 的请求行数（票 06）：不含
 	// 终态、不含他人、不含值守等待中的提醒，没有就是 0。
-	PendingRequests int64      `json:"pending_requests"`
-	TokenName       string     `json:"token_name"`
-	ProjectName     string     `json:"project_name"`
-	CWD             string     `json:"cwd"`
-	Model           string     `json:"model"`
-	LastEventAt     *time.Time `json:"last_event_at"`
-	CreatedAt       time.Time  `json:"created_at"`
-	DisplayName     string     `json:"display_name"`
-	ShortKey        string     `json:"short_key"`
-	SubAgent        bool       `json:"sub_agent"`
+	PendingRequests int64  `json:"pending_requests"`
+	TokenName       string `json:"token_name"`
+	ProjectName     string `json:"project_name"`
+	CWD             string `json:"cwd"`
+	Model           string `json:"model"`
+	// Effort 是推理强度（票 58，--effort 原样值；空 = 不指定）。
+	Effort      string     `json:"effort"`
+	LastEventAt *time.Time `json:"last_event_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+	DisplayName string     `json:"display_name"`
+	ShortKey    string     `json:"short_key"`
+	SubAgent    bool       `json:"sub_agent"`
 }
 
 // SessionsPageDoc 是会话列表的回应壳（分页 meta 见包络）。
@@ -618,6 +620,18 @@ type SessionMessagesResponse struct {
 // spec 3.5）：远程会话单条消息，上限与指令正文一致（9000 字符）。
 type SendMessageRequestDoc struct {
 	Text string `json:"text" example:"帮我看一下构建日志" minLength:"1" maxLength:"9000"`
+	// 票 58：网页签的就是会话行的当前取值；带了但与行不一致 → 409。
+	Model  string          `json:"model"`
+	Effort string          `json:"effort" enums:"low,medium,high,max"`
+	Auth   *CommandAuthDoc `json:"auth"`
+}
+
+// CommandAuthDoc 是指令签名信封（票 24）：服务器只验形状，验签在本机代理。
+type CommandAuthDoc struct {
+	DeviceID string `json:"device_id"`
+	TS       int64  `json:"ts"`
+	Nonce    string `json:"nonce"`
+	Sig      string `json:"sig"`
 }
 
 // AgentProxyDoc 是 GET /agent/proxies 的一行（票 05b）：一条有效的
@@ -628,6 +642,19 @@ type AgentProxyDoc struct {
 	Online          bool     `json:"online"`
 	Folders         []string `json:"folders"`
 	RunningSessions int64    `json:"running_sessions"`
+	// 票 58：可选模型清单、推理强度档位与新对话缺省值（最后上报的快照；
+	// 旧代理不上报为 []/空串）。
+	Models        []OfferedModelDoc `json:"models"`
+	Efforts       []string          `json:"efforts"`
+	DefaultModel  string            `json:"default_model"`
+	DefaultEffort string            `json:"default_effort"`
+}
+
+// OfferedModelDoc 是可选模型清单里的一项（票 58）：id 是 --model 原样值，
+// default = 不带参数；label 是展示名。
+type OfferedModelDoc struct {
+	ID    string `json:"id" example:"sonnet"`
+	Label string `json:"label" example:"claude-sonnet-4-6"`
 }
 
 // AgentCreateRequestDoc 是 POST /agent/sessions 的请求体（票 05b）。
@@ -635,6 +662,9 @@ type AgentCreateRequestDoc struct {
 	AgentID string `json:"agent_id" example:"a1b2c3d4e5f6"`
 	Folder  string `json:"folder" example:"C:/work/demo"`
 	Text    string `json:"text" example:"帮我看一下构建日志" maxLength:"9000"`
+	// 票 58：可选模型与推理强度（空 = 代理配置默认）。
+	Model  string `json:"model" example:"sonnet"`
+	Effort string `json:"effort" example:"high" enums:"low,medium,high,max"`
 }
 
 // AgentResumeRequestDoc 是 POST /agent/sessions/resume 的请求体（票 05b；
@@ -647,6 +677,16 @@ type AgentResumeRequestDoc struct {
 	Folder string `json:"folder" example:"C:/work/demo"`
 	// Mode 是续开模式（票 19 方案 C）：fork（默认）| takeover。
 	Mode string `json:"mode" example:"fork"`
+	// 票 58：可选模型与推理强度（缺省沿用目标行已有取值或空）。
+	Model  string `json:"model" example:"sonnet"`
+	Effort string `json:"effort" example:"high" enums:"low,medium,high,max"`
+}
+
+// AgentModelSwitchRequestDoc 是 POST /sessions/{id}/model 的请求体（票 58）。
+type AgentModelSwitchRequestDoc struct {
+	Model  string          `json:"model" example:"sonnet"`
+	Effort string          `json:"effort" example:"high" enums:"low,medium,high,max"`
+	Auth   *CommandAuthDoc `json:"auth"`
 }
 
 // AgentSessionCreatedDoc 是新建/续开的回应：值实际是会话行 ID（前端按它

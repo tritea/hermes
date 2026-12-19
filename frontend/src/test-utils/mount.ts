@@ -4,15 +4,14 @@ import { mount } from '@vue/test-utils'
 import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import vant from 'vant'
-import zhCN from '@/i18n/locales/zh-CN'
-import enUS from '@/i18n/locales/en-US'
+import { localeMessages } from '@/i18n'
 
 export function mountWithApp(component: Component, options: Parameters<typeof mount>[1] = {}): ReturnType<typeof mount> {
   const i18n = createI18n({
     legacy: false,
     locale: 'zh-CN',
     fallbackLocale: 'zh-CN',
-    messages: { 'zh-CN': zhCN, 'en-US': enUS },
+    messages: localeMessages,
   })
   // global 按 key 合并：调用方追加的 components/stubs 不会挤掉内置的
   // i18n 与 Vant 插件（整个替换会让两者之一缺失）。

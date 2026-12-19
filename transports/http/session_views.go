@@ -34,6 +34,9 @@ func registerClaudeSessionRoutes(api gin.IRouter, deps Deps) {
 	// 票 23 C0：发消息是"发起动作"，挂每用户限流；打断是安全操作，不限流。
 	g.POST("/sessions/:id/messages", limit, h.sendMessage)
 	g.POST("/sessions/:id/interrupt", h.interruptSession)
+	// 票 58：切换模型/推理强度（发起动作，与发消息同组限流；处理器内
+	// requireStepUp 与签名透传）。
+	g.POST("/sessions/:id/model", limit, h.switchModel)
 }
 
 type sessionViewHandlers struct {
@@ -220,6 +223,10 @@ func (h *sessionViewHandlers) messages(c *gin.Context) {
 // sendMessageReq 是 POST /sessions/{id}/messages 的请求体（票 04 前端契约）。
 type sendMessageReq struct {
 	Text string `json:"text" binding:"required"`
+	// 票 58：网页签的就是行上的当前取值；服务器把行上的值放进帧，请求体
+	// 带了但与行不一致 → 409（切换并发时的兜底）。
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
 	// Auth 是已配对设备的指令签名信封（票 24，可选）：透传到 message.send
 	// 帧（服务器只验形状）。
 	Auth *servicesagentserver.CommandAuth `json:"auth,omitempty"`
@@ -252,7 +259,8 @@ func (h *sessionViewHandlers) sendMessage(c *gin.Context) {
 	if !requireStepUp(c, h.auth, h.log) {
 		return
 	}
-	if err := h.agents.SendMessage(c.Request.Context(), userIDOf(c), c.Param("id"), req.Text, req.Auth); err != nil {
+	if err := h.agents.SendMessage(c.Request.Context(), userIDOf(c), c.Param("id"), req.Text,
+		servicesagentserver.ModelChoice{Model: req.Model, Effort: req.Effort}, req.Auth); err != nil {
 		writeServiceError(c, h.log, err)
 		return
 	}
@@ -307,15 +315,17 @@ func sessionView(v *model.ClaudeSessionView) gin.H {
 		source = "agent"
 	}
 	return gin.H{
-		"id":               sess.ID,
-		"state":            sess.State,
-		"token_name":       v.TokenName,
-		"source":           source,
-		"session_key":      sess.SessionKey,
-		"title":            sess.Title,
-		"project_name":     sess.ProjectName,
-		"cwd":              sess.CWD,
-		"model":            sess.Model,
+		"id":           sess.ID,
+		"state":        sess.State,
+		"token_name":   v.TokenName,
+		"source":       source,
+		"session_key":  sess.SessionKey,
+		"title":        sess.Title,
+		"project_name": sess.ProjectName,
+		"cwd":          sess.CWD,
+		"model":        sess.Model,
+		// 票 58：推理强度（--effort 原样值；空 = 不指定）。
+		"effort":           sess.Effort,
 		"last_event_at":    timeStrOf(sess.LastEventAt),
 		"created_at":       sess.CreatedAt.UTC().Format(time.RFC3339),
 		"display_name":     ref.DisplayName,

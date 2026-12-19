@@ -3,10 +3,42 @@
 import { createI18n } from 'vue-i18n'
 import zhCN from '@/i18n/locales/zh-CN'
 import enUS from '@/i18n/locales/en-US'
+import zhCNModel from '@/i18n/locales/zh-CN.model'
+import enUSModel from '@/i18n/locales/en-US.model'
 
 export type Locale = 'zh-CN' | 'en-US'
 export const locales: Locale[] = ['zh-CN', 'en-US']
 const localeKey = 'hermes.locale'
+
+// mergeLocale 深合并一层命名空间：票 58 的模型/推理强度文案在新文件里，
+// sessions 段只覆盖新增的拒绝原因，旧的 sessions 键保持不变（不可变：
+// 两份输入都不被改动）。
+function mergeLocale(base: Record<string, unknown>, extra: Record<string, unknown>): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...base }
+  for (const [namespace, value] of Object.entries(extra)) {
+    const previous = merged[namespace]
+    const bothObjects =
+      value !== null &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      previous !== null &&
+      typeof previous === 'object' &&
+      !Array.isArray(previous)
+    merged[namespace] = bothObjects
+      ? { ...(previous as Record<string, unknown>), ...(value as Record<string, unknown>) }
+      : value
+  }
+  return merged
+}
+
+// localeMessages 是装配后的双语包：i18n/index 与测试挂载辅助共用同一份，
+// 避免测试里漏掉新命名空间。
+// 类型收窄到 vue-i18n 认识的“命名空间 → 键 → 文案”形态（合并结果的形状
+// 是运行时构造的，无法用精确字面量类型表达）。
+export const localeMessages = {
+  'zh-CN': mergeLocale(zhCN as unknown as Record<string, unknown>, zhCNModel as unknown as Record<string, unknown>),
+  'en-US': mergeLocale(enUS as unknown as Record<string, unknown>, enUSModel as unknown as Record<string, unknown>),
+} as unknown as Record<Locale, Record<string, Record<string, string>>>
 
 function storedLocale(): Locale {
   const raw = window.localStorage.getItem(localeKey)
@@ -18,7 +50,7 @@ export function createAppI18n(): ReturnType<typeof createI18n> {
     legacy: false,
     locale: storedLocale(),
     fallbackLocale: 'zh-CN',
-    messages: { 'zh-CN': zhCN, 'en-US': enUS },
+    messages: localeMessages,
   })
 }
 

@@ -25,6 +25,9 @@ type Config struct {
 	MaxSessions int            `yaml:"max_sessions"` // 并发会话上限
 	ClaudePath  string         `yaml:"claude_path"`  // claude 可执行文件
 	Security    SecurityConfig `yaml:"security"`     // 本机安全策略（票 23，网页不可改）
+	// Models 是可选模型与推理强度清单（票 58）：本机文件，网页与服务器都
+	// 改不了；整段不写 = 内置默认（三个档位 + “默认” + 四档推理强度）。
+	Models ModelsConfig `yaml:"models"`
 }
 
 // loadConfig 装配配置：默认值 → YAML（可选）→ flags 覆盖。flags 用零值
@@ -64,6 +67,11 @@ func loadConfig(path string, overrides Config) (Config, error) {
 	}
 	// 封闭词汇校验（票 23）：mode/red/when_local_active 出词汇即拒绝启动。
 	if err := validateSecurity(cfg.Security); err != nil {
+		return cfg, err
+	}
+	// 票 58：模型清单的启动校验（与 security 同款——配置错了就拒绝启动，
+	// 不留一份半可用的清单给远程用户挑）。
+	if err := validateModels(cfg.Models); err != nil {
 		return cfg, err
 	}
 	// security.max_sessions 在顶层未显式覆盖时生效（票 23）：flags > 顶层

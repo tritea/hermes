@@ -98,6 +98,20 @@ func (f *fakeSessionRepo) CreateClaudeSession(_ context.Context, sess *model.Cla
 	return nil
 }
 
+// UpdateAgentSessionModel 两列同写（票 58）：属主条件与不存在语义同真仓储。
+func (f *fakeSessionRepo) UpdateAgentSessionModel(_ context.Context, userID, rowID, modelName, effort string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row, ok := f.rows[rowID]
+	if !ok || row.UserID != userID {
+		return model.ErrNotFound
+	}
+	row.Model = modelName
+	row.Effort = effort
+	f.rows[rowID] = row
+	return nil
+}
+
 func (f *fakeSessionRepo) GetOwnedSessionByAgentKey(_ context.Context, userID, tokenID, sessionKey string) (*model.ClaudeSession, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -316,7 +330,7 @@ func TestResumeRemoteSession_ForkSourceResolution(t *testing.T) {
 			h.announce(t, `C:/work/demo`)
 
 			targetID, err := h.svc.ResumeRemoteSession(context.Background(),
-				agentToken.UserID, agentToken.PublicID, tc.sid, tc.folder, tc.mode)
+				agentToken.UserID, agentToken.PublicID, tc.sid, tc.folder, tc.mode, agentserver.ModelChoice{})
 
 			if tc.wantStatus != 200 {
 				require.Error(t, err)

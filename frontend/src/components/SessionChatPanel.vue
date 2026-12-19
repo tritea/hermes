@@ -31,6 +31,7 @@ import { groupToolSteps } from '@/components/chatToolGroups'
 import EmptyState from '@/components/EmptyState.vue'
 import { useChatPermCards } from '@/components/useChatPermCards'
 import { useRealtimeStore } from '@/stores/realtime'
+import { modelForWire, sendPayload } from '@/security/commandPayload'
 import { commandAuth } from '@/security/sessionSigning'
 import { SIGN_ACTION_SEND } from '@/security/signing'
 import type { ProxySigningState } from '@/security/sessionSigning'
@@ -55,6 +56,13 @@ const props = withDefaults(
     agentOffline?: boolean
     // 票 48 A：只读（hook 来源的本机记录）。
     readOnly?: boolean
+    // 票 58：模型切换在途——禁用发送（行上的取值马上会变，旧值签名的
+    // 消息会验签失败）。
+    switching?: boolean
+    // 票 58：会话行上的模型与推理强度（message.send 的签名与请求体据此，
+    // 与服务器下发的帧保持一致）。
+    model?: string
+    effort?: string
   }>(),
   {
     ended: false,
@@ -64,6 +72,9 @@ const props = withDefaults(
     remote: false,
     agentOffline: false,
     readOnly: false,
+    switching: false,
+    model: '',
+    effort: '',
     signing: () => ({ proxyFP: '', requireSigned: '', paired: false, blocked: false, needsHTTPS: false }),
   },
 )
@@ -77,7 +88,7 @@ const emit = defineEmits<{ pendingChange: [count: number] }>()
 // 只对本机 hooks 会话禁用——远程会话的 ended 只是这一轮的句点，服务端经
 // message.send 自动续开原对话。签名被阻与助手暂停照旧禁用。
 const composerDisabled = computed(
-  () => (props.ended && !props.remote) || props.signing.blocked || props.paused,
+  () => (props.ended && !props.remote) || props.signing.blocked || props.paused || props.switching,
 )
 
 const { t } = useI18n({ useScope: 'global' })
@@ -375,19 +386,38 @@ watch(streamingVolume, () => {
 
 // —— 发送（remote-agent 票 10）：回显先行，POST 失败转“发送失败”可重发——
 
+// postMessage 发一条消息：签名载荷经 commandPayload（票 58）构造，绑定
+// cwd 与会话行上的 model/effort；空取值不带键（与旧请求字节一致）。
+async function postMessage(text: string): Promise<void> {
+  // “默认”归一成空串：行上的值若是保留 id default（旧数据），请求体与
+  // 签名载荷都不带 model。
+  const outgoingModel = modelForWire(props.model)
+  const auth = await commandAuth(
+    props.signing,
+    SIGN_ACTION_SEND,
+    sendPayload({
+      cwd: props.cwd,
+      session_row_id: props.sessionID,
+      text,
+      model: outgoingModel,
+      effort: props.effort,
+    }),
+  )
+  if (outgoingModel !== '' || props.effort !== '') {
+    await sendSessionMessage(props.sessionID, text, auth, outgoingModel, props.effort)
+    return
+  }
+  if (auth === undefined) await sendSessionMessage(props.sessionID, text)
+  else await sendSessionMessage(props.sessionID, text, auth)
+}
+
 // resendEcho 重发一条失败的副本。
 async function resendEcho(echo: ChatEcho): Promise<void> {
-  if (echo.status !== 'failed' || sending.value) return
+  if (echo.status !== 'failed' || sending.value || props.switching) return
   sending.value = true
   echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'sending' as const } : it))
   try {
-    const auth = await commandAuth(props.signing, SIGN_ACTION_SEND, {
-      cwd: props.cwd,
-      session_row_id: props.sessionID,
-      text: echo.text,
-    })
-    if (auth === undefined) await sendSessionMessage(props.sessionID, echo.text)
-    else await sendSessionMessage(props.sessionID, echo.text, auth)
+    await postMessage(echo.text)
   } catch (err) {
     echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'failed' as const } : it))
     showToast(err instanceof ApiError ? err.message : t('sessions.chatSendFailed'))
@@ -405,19 +435,13 @@ function dismissEcho(echo: ChatEcho): void {
 // “发送失败”允许就地重发；服务端回放到达后对账转“已送达”。
 async function send(): Promise<void> {
   const text = draft.value.trim()
-  if (text === '' || sending.value) return
+  if (text === '' || sending.value || props.switching) return
   sending.value = true
   const echo = makeEcho(nextEchoID(), text, lastSeq.value, props.ended, props.running)
   echoes.value = [...echoes.value, echo]
   draft.value = ''
   try {
-    const auth = await commandAuth(props.signing, SIGN_ACTION_SEND, {
-      cwd: props.cwd,
-      session_row_id: props.sessionID,
-      text,
-    })
-    if (auth === undefined) await sendSessionMessage(props.sessionID, text)
-    else await sendSessionMessage(props.sessionID, text, auth)
+    await postMessage(text)
   } catch (err) {
     echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'failed' as const } : it))
     showToast(err instanceof ApiError ? err.message : t('sessions.chatSendFailed'))

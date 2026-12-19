@@ -11,6 +11,7 @@ import type { AgentProxy } from '@/api/schema'
 import { resumablePageCache } from '@/components/chatSidebarCache'
 import type { SidebarRowView } from '@/components/chatSidebarModel'
 import { resumeTargetId } from '@/components/agentPanelModel'
+import { modelForWire, resumePayload } from '@/security/commandPayload'
 import { commandAuth, proxySigningStateOf } from '@/security/sessionSigning'
 import type { ProxySigningState } from '@/security/sessionSigning'
 import { SIGN_ACTION_RESUME } from '@/security/signing'
@@ -133,16 +134,39 @@ export function useChatSidebarActions(deps: ChatSidebarActionsDeps) {
     if (signing === null) return
     const folder = item.folder !== undefined && item.folder !== '' ? item.folder : actionFolder.value
     const agentId = proxy.agent_id
+    // 票 58：既有 Hermes 行带 model/effort 时，续开请求体与签名载荷都要
+    // 带上（服务端按请求原样下发，不补值）；仅电脑行没有行取值 → 不带键。
+    const model = modelForWire(row.known?.model ?? '')
+    const effort = row.known?.effort ?? ''
+    const choiceBody = {
+      ...(model !== '' ? { model } : {}),
+      ...(effort !== '' ? { effort } : {}),
+    }
     actionBusy.value = true
     try {
-      const auth =
-        mode === 'fork'
-          ? await commandAuth(signing, SIGN_ACTION_RESUME, { cwd: folder, fork: true, session_id: item.session_id })
-          : await commandAuth(signing, SIGN_ACTION_RESUME, { cwd: folder, fork: false, session_id: item.session_id })
+      const auth = await commandAuth(
+        signing,
+        SIGN_ACTION_RESUME,
+        resumePayload({ cwd: folder, fork: mode === 'fork', session_id: item.session_id, model, effort }),
+      )
       const created =
         mode === 'fork'
-          ? await resumeAgentSession({ agent_id: agentId, session_id: item.session_id, fork: true, folder, auth })
-          : await resumeAgentSession({ agent_id: agentId, session_id: item.session_id, folder, mode: 'takeover', auth })
+          ? await resumeAgentSession({
+              agent_id: agentId,
+              session_id: item.session_id,
+              fork: true,
+              folder,
+              ...choiceBody,
+              auth,
+            })
+          : await resumeAgentSession({
+              agent_id: agentId,
+              session_id: item.session_id,
+              folder,
+              mode: 'takeover',
+              ...choiceBody,
+              auth,
+            })
       closeAction()
       deps.openSession(resumeTargetId(created.claude_session_id, item.session_id))
     } catch (err) {

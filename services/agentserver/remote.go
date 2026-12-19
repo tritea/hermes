@@ -48,6 +48,9 @@ type AgentSessionAdmin interface {
 	// ListActiveAgentSessions 列出属主名下全部活跃（running/waiting/idle）
 	// 且来源为代理 Token 的会话行（票 23 “停止全部”的清单来源）。
 	ListActiveAgentSessions(ctx context.Context, userID string) ([]model.ClaudeSession, error)
+	// UpdateAgentSessionModel 两列一起写会话行的模型与推理强度（票 58，
+	// 切换成功后落行；属主条件内建，不存在回 model.ErrNotFound）。
+	UpdateAgentSessionModel(ctx context.Context, userID, rowID, modelName, effort string) error
 }
 
 // AgentProxy 是代理面板的一行（api.md 第 7 节 GET /agent/proxies）：
@@ -66,6 +69,12 @@ type AgentProxy struct {
 	// “已暂停”、该助手的对话禁用发送。票 36：离线保留最后已知值。
 	// 未上报（旧代理）为 false。
 	Paused bool
+	// 票 58：可选模型清单、推理强度档位与新对话缺省值（最后上报的快照；
+	// 离线保留最后已知值，从未上报为 []/空串）。
+	Models        []OfferedModel
+	Efforts       []string
+	DefaultModel  string
+	DefaultEffort string
 }
 
 // internalErr 是远程入口缺依赖时的兜底：生产装配恒有依赖，缺省只出现在
@@ -143,11 +152,22 @@ func (s *Service) ListProxies(ctx context.Context, userID string) ([]AgentProxy,
 		folders := []string{}
 		proxyFP, requireSigned := "", ""
 		paused := false
+		models := []OfferedModel{}
+		efforts := []string{}
+		defaultModel, defaultEffort := "", ""
 		if ann, ok := s.LastAnnounced(tok.ID); ok {
 			if len(ann.Folders) > 0 {
 				folders = ann.Folders
 			}
 			proxyFP, requireSigned, paused = ann.ProxyFP, ann.RequireSigned, ann.Paused
+			// 票 58：快照读法（离线保留最后已知值）；从未上报为 []。
+			if len(ann.Models) > 0 {
+				models = ann.Models
+			}
+			if len(ann.Efforts) > 0 {
+				efforts = ann.Efforts
+			}
+			defaultModel, defaultEffort = ann.DefaultModel, ann.DefaultEffort
 		}
 		out = append(out, AgentProxy{
 			AgentID:         tok.PublicID,
@@ -158,6 +178,10 @@ func (s *Service) ListProxies(ctx context.Context, userID string) ([]AgentProxy,
 			ProxyFP:         proxyFP,
 			RequireSigned:   requireSigned,
 			Paused:          paused,
+			Models:          models,
+			Efforts:         efforts,
+			DefaultModel:    defaultModel,
+			DefaultEffort:   defaultEffort,
 		})
 	}
 	return out, nil
@@ -166,13 +190,17 @@ func (s *Service) ListProxies(ctx context.Context, userID string) ([]AgentProxy,
 // CreateSession 新建一条远程会话（票 05b，spec 3.11）：校验文本、代理归属、
 // 在线与目录白名单，预分配 UUID 会话键并落行，再经既有 StartSession 下发
 // session.start。任何下发失败都把新行标 ended，避免留下孤儿行。
-func (s *Service) CreateSession(ctx context.Context, userID, agentID, folder, text string, auth ...*CommandAuth) (string, error) {
+func (s *Service) CreateSession(ctx context.Context, userID, agentID, folder, text string, choice ModelChoice, auth ...*CommandAuth) (string, error) {
 	trimmed := strings.TrimSpace(text)
 	if len([]rune(trimmed)) == 0 {
 		return "", services.ValidationError([]model.FieldIssue{{Field: "text", Rule: "required"}})
 	}
 	if len([]rune(trimmed)) > MaxMessageChars {
 		return "", services.ValidationError([]model.FieldIssue{{Field: "text", Rule: "max"}})
+	}
+	choice = TrimModelChoice(choice)
+	if err := ValidateModelSyntax(choice.Model, choice.Effort); err != nil {
+		return "", err
 	}
 	if err := validateCommandAuth(firstAuth(auth)); err != nil {
 		return "", err
@@ -191,6 +219,11 @@ func (s *Service) CreateSession(ctx context.Context, userID, agentID, folder, te
 	if !UnderWhitelist(folder, ann.Folders) {
 		return "", folderNotAllowedErr()
 	}
+	// 票 58：取值不在当前上报清单里 → 409 conflict（服务器预检是便利，
+	// 权威在代理）；老代理没有清单时提示更新。
+	if err := CheckModelChoice(ann, choice); err != nil {
+		return "", err
+	}
 	if s.sessionAdmin == nil {
 		return "", internalErr()
 	}
@@ -204,6 +237,8 @@ func (s *Service) CreateSession(ctx context.Context, userID, agentID, folder, te
 		AgentID:     "",               // 代理托管行不记 agent_id（票 02 惯例）
 		CWD:         folder,
 		ProjectName: model.ProjectNameFromCWD(folder),
+		Model:       choice.Model,
+		Effort:      choice.Effort,
 		State:       model.ClaudeSessionStateRunning,
 		FirstSeenAt: now,
 		CreatedAt:   now,
@@ -213,7 +248,7 @@ func (s *Service) CreateSession(ctx context.Context, userID, agentID, folder, te
 	}
 	// 复用指令通道的校验与下发；Send=false 已改为返回 offlineErr。这里再
 	// 兜一次校验（代理可能在两次检查之间离线/白名单失效），失败即清理孤儿行。
-	if err := s.StartSession(ctx, userID, row.ID, trimmed, auth...); err != nil {
+	if err := s.StartSession(ctx, userID, row.ID, trimmed, choice, auth...); err != nil {
 		s.endOrphanSession(ctx, userID, row.ID)
 		return "", err
 	}
@@ -238,7 +273,11 @@ const (
 //   - mode=takeover：原地接管（frame.fork=false，单线历史）。代理托管行
 //     原地续开（旧 fork=false 的语义，running 时 409）；终端会话接管建
 //     session_key=源会话键的目标行（单线，不再有分叉新键落回）。
-func (s *Service) ResumeRemoteSession(ctx context.Context, userID, agentID, sessionID, folder, mode string, auth ...*CommandAuth) (string, error) {
+func (s *Service) ResumeRemoteSession(ctx context.Context, userID, agentID, sessionID, folder, mode string, choice ModelChoice, auth ...*CommandAuth) (string, error) {
+	choice = TrimModelChoice(choice)
+	if err := ValidateModelSyntax(choice.Model, choice.Effort); err != nil {
+		return "", err
+	}
 	if err := validateCommandAuth(firstAuth(auth)); err != nil {
 		return "", err
 	}
@@ -252,14 +291,25 @@ func (s *Service) ResumeRemoteSession(ctx context.Context, userID, agentID, sess
 	if s.sessionAdmin == nil || s.sessions == nil {
 		return "", internalErr()
 	}
+	// 票 58：显式取值先按当前清单预检（缺省沿用目标行已有取值时不预检——
+	// 行的值在配置改动后可能已失效，权威判定在代理）。
+	if !choice.IsZero() {
+		ann, err := s.whitelistOf(tok.ID)
+		if err != nil {
+			return "", err
+		}
+		if err := CheckModelChoice(ann, choice); err != nil {
+			return "", err
+		}
+	}
 	if mode == "" {
 		mode = ResumeModeFork // 防御旧调用方：传输层已归一，这里兜底默认分叉
 	}
 	switch mode {
 	case ResumeModeFork:
-		return s.forkRemoteSession(ctx, userID, tok.ID, sessionID, folder, auth...)
+		return s.forkRemoteSession(ctx, userID, tok.ID, sessionID, folder, choice, auth...)
 	case ResumeModeTakeover:
-		return s.takeoverRemoteSession(ctx, userID, tok.ID, sessionID, folder, auth...)
+		return s.takeoverRemoteSession(ctx, userID, tok.ID, sessionID, folder, choice, auth...)
 	default:
 		return "", services.ValidationError([]model.FieldIssue{{Field: "mode", Rule: "oneof"}})
 	}
@@ -268,7 +318,7 @@ func (s *Service) ResumeRemoteSession(ctx context.Context, userID, agentID, sess
 // forkRemoteSession 是分叉续开的分支：源行按会话键反查（不限 Token），
 // 目标行绑当前代理 Token。票 19：源行不存在时 folder 是唯一能替代源行
 // cwd 的信息——缺失维持既有 404 文案。新建失败与下发失败都要清理目标行。
-func (s *Service) forkRemoteSession(ctx context.Context, userID, tokenID, sessionID, folder string, auth ...*CommandAuth) (string, error) {
+func (s *Service) forkRemoteSession(ctx context.Context, userID, tokenID, sessionID, folder string, choice ModelChoice, auth ...*CommandAuth) (string, error) {
 	source, err := s.sessionAdmin.GetOwnedSessionBySessionKey(ctx, userID, sessionID)
 	if err != nil {
 		if !errors.Is(err, model.ErrNotFound) {
@@ -280,7 +330,7 @@ func (s *Service) forkRemoteSession(ctx context.Context, userID, tokenID, sessio
 		if err := s.precheckWhitelist(tokenID, folder); err != nil {
 			return "", err
 		}
-		return s.createResumeRow(ctx, userID, tokenID, sessionID, folder, true, auth...)
+		return s.createResumeRow(ctx, userID, tokenID, sessionID, folder, true, choice, auth...)
 	}
 	now := s.clock.Now()
 	target := &model.ClaudeSession{
@@ -291,6 +341,8 @@ func (s *Service) forkRemoteSession(ctx context.Context, userID, tokenID, sessio
 		AgentID:     "",
 		CWD:         source.CWD, // 跨目录 resume 失败：必须沿用源目录
 		ProjectName: model.ProjectNameFromCWD(source.CWD),
+		Model:       choice.Model,
+		Effort:      choice.Effort,
 		State:       model.ClaudeSessionStateRunning,
 		FirstSeenAt: now,
 		CreatedAt:   now,
@@ -298,7 +350,7 @@ func (s *Service) forkRemoteSession(ctx context.Context, userID, tokenID, sessio
 	if err := s.sessionAdmin.CreateClaudeSession(ctx, target); err != nil {
 		return "", fmt.Errorf("failed to create fork target session: %w", err)
 	}
-	if err := s.ResumeSession(ctx, userID, source.ID, target.ID, true, auth...); err != nil {
+	if err := s.ResumeSession(ctx, userID, source.ID, target.ID, true, choice, auth...); err != nil {
 		s.endOrphanSession(ctx, userID, target.ID)
 		return "", err
 	}
@@ -310,7 +362,7 @@ func (s *Service) forkRemoteSession(ctx context.Context, userID, tokenID, sessio
 // 找代理托管行——找到就是它原地续开（旧 fork=false 的语义不变）；没有
 // 代理托管行时接管终端会话：源行（hook 记录，跨 Token 只要求属主）提供
 // cwd，无行时用请求 folder。
-func (s *Service) takeoverRemoteSession(ctx context.Context, userID, tokenID, sessionID, folder string, auth ...*CommandAuth) (string, error) {
+func (s *Service) takeoverRemoteSession(ctx context.Context, userID, tokenID, sessionID, folder string, choice ModelChoice, auth ...*CommandAuth) (string, error) {
 	row, err := s.sessionAdmin.GetOwnedSessionByAgentKey(ctx, userID, tokenID, sessionID)
 	if err != nil && !errors.Is(err, model.ErrNotFound) {
 		return "", fmt.Errorf("failed to load takeover agent session: %w", err)
@@ -319,7 +371,15 @@ func (s *Service) takeoverRemoteSession(ctx context.Context, userID, tokenID, se
 		if row.State == model.ClaudeSessionStateRunning {
 			return "", resumeConflictErr()
 		}
-		if err := s.ResumeSession(ctx, userID, row.ID, row.ID, false, auth...); err != nil {
+		// 票 58：请求带了取值就先更新行（缺省沿用行上已有取值）；随后
+		// ResumeSession 从行读值放进帧。
+		if !choice.IsZero() {
+			if err := s.sessionAdmin.UpdateAgentSessionModel(ctx, userID, row.ID, choice.Model, choice.Effort); err != nil {
+				return "", err
+			}
+			row.Model, row.Effort = choice.Model, choice.Effort
+		}
+		if err := s.ResumeSession(ctx, userID, row.ID, row.ID, false, choice, auth...); err != nil {
 			// 下发失败（离线/队列满/白名单失效）：行标 ended，下一次可重试。
 			s.endOrphanSession(ctx, userID, row.ID)
 			return "", err
@@ -337,7 +397,7 @@ func (s *Service) takeoverRemoteSession(ctx context.Context, userID, tokenID, se
 		if err := s.precheckWhitelist(tokenID, folder); err != nil {
 			return "", err
 		}
-		return s.createResumeRow(ctx, userID, tokenID, sessionID, folder, false, auth...)
+		return s.createResumeRow(ctx, userID, tokenID, sessionID, folder, false, choice, auth...)
 	}
 	if source.State == model.ClaudeSessionStateRunning {
 		// 源行还活着（终端 claude 正在跑）：原地接管=两个进程写同一
@@ -348,7 +408,7 @@ func (s *Service) takeoverRemoteSession(ctx context.Context, userID, tokenID, se
 	if err := s.precheckWhitelist(tokenID, source.CWD); err != nil {
 		return "", err
 	}
-	return s.createResumeRow(ctx, userID, tokenID, sessionID, source.CWD, false, auth...)
+	return s.createResumeRow(ctx, userID, tokenID, sessionID, source.CWD, false, choice, auth...)
 }
 
 // precheckWhitelist 在落行之前校验目录在代理当前连接上报的白名单子树里
@@ -371,7 +431,7 @@ func (s *Service) precheckWhitelist(tokenID, cwd string) error {
 // 的 session_key 直接用源会话键——单线：claude --resume 原地续用同一键，
 // 不再有新键落回。调用方已做白名单预检；sendResumeFrame 内的复查是同一
 // 判定的兜底（两次检查之间代理可能离线/白名单失效）。
-func (s *Service) createResumeRow(ctx context.Context, userID, tokenID, sourceKey, cwd string, fork bool, auth ...*CommandAuth) (string, error) {
+func (s *Service) createResumeRow(ctx context.Context, userID, tokenID, sourceKey, cwd string, fork bool, choice ModelChoice, auth ...*CommandAuth) (string, error) {
 	key := uuid.NewString()
 	if !fork {
 		key = sourceKey
@@ -385,6 +445,8 @@ func (s *Service) createResumeRow(ctx context.Context, userID, tokenID, sourceKe
 		AgentID:     "",
 		CWD:         cwd,
 		ProjectName: model.ProjectNameFromCWD(cwd),
+		Model:       choice.Model,
+		Effort:      choice.Effort,
 		State:       model.ClaudeSessionStateRunning,
 		FirstSeenAt: now,
 		CreatedAt:   now,
@@ -392,7 +454,7 @@ func (s *Service) createResumeRow(ctx context.Context, userID, tokenID, sourceKe
 	if err := s.sessionAdmin.CreateClaudeSession(ctx, target); err != nil {
 		return "", fmt.Errorf("failed to create resume target session: %w", err)
 	}
-	if err := s.sendResumeFrame(ctx, userID, target, sourceKey, cwd, fork, auth...); err != nil {
+	if err := s.sendResumeFrame(ctx, userID, target, sourceKey, cwd, fork, choice, auth...); err != nil {
 		s.endOrphanSession(ctx, userID, target.ID)
 		return "", err
 	}

@@ -448,13 +448,55 @@ export function listSessionMessages(sessionID: string, after: number, limit = 10
 // sendSessionMessage 给远程会话发一条消息：回合中发送由服务端并入当前轮
 // （steering，UI 负责标注）；回应无正文——新消息经 agent.message 事件
 // 回流后按 seq 增量拉取，前端不做本地插值。
-export function sendSessionMessage(sessionID: string, text: string, auth?: CommandAuthBody): Promise<void> {
+export function sendSessionMessage(
+  sessionID: string,
+  text: string,
+  auth?: CommandAuthBody,
+  model?: string,
+  effort?: string,
+): Promise<void> {
+  // 票 58：会话行上的取值随消息一起发（远程助手重启后的自动续开要靠它
+  // 拿参数）；空值/“默认”都不带键，与旧请求体字节一致。
+  const body: Record<string, unknown> = { text }
+  if (auth !== undefined) body.auth = auth
+  const outgoingModel = model === undefined || model === 'default' ? '' : model
+  if (outgoingModel !== '') body.model = outgoingModel
+  if (effort !== undefined && effort !== '') body.effort = effort
   return request({
     method: 'POST',
     path: `/sessions/${sessionID}/messages`,
-    body: auth === undefined ? { text } : { text, auth },
+    body,
     schema: voidSchema,
   }).then(() => undefined)
+}
+
+// SwitchSessionModelInput 是 POST /sessions/{id}/model 的请求体（票 58）。
+// “默认”项不产生 model/effort 键（空 = 让远程助手用它配置的默认模型）。
+export interface SwitchSessionModelInput {
+  model?: string
+  effort?: string
+  auth?: CommandAuthBody
+}
+
+// switchSessionModel 切换一个远程对话的模型/推理强度（票 58）：服务器同步
+// 等远程助手应答（≤10 秒），200 回应与 GET /sessions/{id} 同形——调用方用
+// 它刷新详情（头部取值与后续签名都以此为准）。409 agent_offline/conflict、
+// 504 agent_offline、403 forbidden 的文案由服务端给白话。
+export function switchSessionModel(
+  sessionID: string,
+  input: SwitchSessionModelInput,
+): Promise<SessionDetail> {
+  const body: Record<string, unknown> = {}
+  if (input.auth !== undefined) body.auth = input.auth
+  const outgoingModel = input.model === undefined || input.model === 'default' ? '' : input.model
+  if (outgoingModel !== '') body.model = outgoingModel
+  if (input.effort !== undefined && input.effort !== '') body.effort = input.effort
+  return request({
+    method: 'POST',
+    path: `/sessions/${sessionID}/model`,
+    body,
+    schema: sessionDetailSchema,
+  }).then((r) => r.data)
 }
 
 // interruptSession 打断远程会话的当前生成（remote-agent 票 21，spec 决策 33）：
@@ -479,6 +521,10 @@ export interface AgentCreateInput {
   agent_id: string
   folder: string
   text: string
+  // 票 58：模型与推理强度（可选）。model 是 --model 原样值或保留值
+  // default；effort ∈ low|medium|high|max。缺省 = 不带参数（CLI 默认）。
+  model?: string
+  effort?: string
   // auth 是已配对设备的指令签名信封（票 24，可选）：服务器只验形状、原路
   // 透传到 session.start 帧，验签在本机代理。
   auth?: CommandAuthBody
@@ -616,6 +662,9 @@ export interface AgentResumeInput {
   fork?: boolean
   folder?: string
   mode?: AgentResumeMode
+  // 票 58：取值可选；缺省沿用目标行已有取值（既有行）或空（新行）。
+  model?: string
+  effort?: string
   auth?: CommandAuthBody
 }
 

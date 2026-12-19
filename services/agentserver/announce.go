@@ -39,6 +39,12 @@ type AnnouncedWhitelist struct {
 	RequireSigned string
 	// Paused 是代理本机急停状态（票 27）：true 表示远程助手暂停接单。
 	Paused bool
+	// 票 58：可选模型清单、推理强度档位与新对话缺省值（顺序即展示顺序）。
+	// 老代理不上报 → 全为空，网页不出下拉、行取值恒空（行为与今天一致）。
+	Models        []OfferedModel
+	Efforts       []string
+	DefaultModel  string
+	DefaultEffort string
 }
 
 // announcedEntry 是一条白名单登记：上报内容 + 该上报是否来自当前连接。
@@ -65,6 +71,11 @@ func (s *Service) handleAnnounce(tokenID string, frame Frame, watermark *int64) 
 			ProxyFP:       frame.ProxyFP,
 			RequireSigned: frame.RequireSigned,
 			Paused:        frame.Paused,
+			// 票 58：清单按值复制（调用方/帧解码后的切片归读循环所有）。
+			Models:        append([]OfferedModel(nil), frame.Models...),
+			Efforts:       append([]string(nil), frame.Efforts...),
+			DefaultModel:  frame.DefaultModel,
+			DefaultEffort: frame.DefaultEffort,
 		},
 		offline: false,
 	}
@@ -113,6 +124,10 @@ func copyWhitelist(w AnnouncedWhitelist) AnnouncedWhitelist {
 		ProxyFP:       w.ProxyFP,
 		RequireSigned: w.RequireSigned,
 		Paused:        w.Paused,
+		Models:        append([]OfferedModel(nil), w.Models...),
+		Efforts:       append([]string(nil), w.Efforts...),
+		DefaultModel:  w.DefaultModel,
+		DefaultEffort: w.DefaultEffort,
 	}
 }
 

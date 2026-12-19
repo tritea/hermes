@@ -39,6 +39,9 @@ export const SIGN_PREFIX_PERMREQ = 'hermes-permreq-v1'
 export const SIGN_ACTION_START = 'session.start'
 export const SIGN_ACTION_RESUME = 'session.resume'
 export const SIGN_ACTION_SEND = 'message.send'
+// 票 58：切换模型（服务器→代理的 session.set_model）——载荷由
+// security/commandPayload.ts 的 setModelPayload 构造。
+export const SIGN_ACTION_SET_MODEL = 'session.set_model'
 
 // randomNonceHex 生成 128-bit 随机 nonce 的小写 hex。
 function randomNonceHex(): string {

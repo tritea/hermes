@@ -97,6 +97,20 @@ type agentFrame struct {
 	ProxyProof   string           `json:"proxy_proof,omitempty"`
 	PairOK       bool             `json:"ok,omitempty"`
 	Devices      []agentPairedDev `json:"devices,omitempty"`
+	// 票 58 的可选模型/推理强度字段（黑盒视角，与服务端 Frame 的 JSON 形态
+	// 对齐）：announce 带清单/档位/缺省值，指令帧带本轮取值。
+	Models        []agentOfferedModel `json:"models,omitempty"`
+	Efforts       []string            `json:"efforts,omitempty"`
+	DefaultModel  string              `json:"default_model,omitempty"`
+	DefaultEffort string              `json:"default_effort,omitempty"`
+	Model         string              `json:"model,omitempty"`
+	Effort        string              `json:"effort,omitempty"`
+}
+
+// agentOfferedModel 是清单里的一项（票 58）。
+type agentOfferedModel struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
 }
 
 // agentCommandAuth 是指令签名信封的黑盒视图（票 24）。

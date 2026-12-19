@@ -66,6 +66,9 @@ type Config struct {
 	ImageChunkIdleTimeout  time.Duration
 	ImageMaxDuration       time.Duration
 	ImageChunkWriteTimeout time.Duration
+	// ModelSwitchTimeout 是等待代理回 session.model_result 的上限（票 58，
+	// 0 用 DefaultModelSwitchTimeout = 10 秒）。
+	ModelSwitchTimeout time.Duration
 }
 
 // SecurityAlertWriter 是安全提醒的创建能力（票 24，接口定义在使用方），
@@ -171,6 +174,11 @@ type Service struct {
 	imageChunkIdleTimeout  time.Duration
 	imageMaxDuration       time.Duration
 	imageChunkWriteTimeout time.Duration
+	// 票 58：切换模型的等待表（按会话行 ID 互斥，一行同时只允许一个在途
+	// 切换）与等待上限。超时、代理下线、错误帧与应答四条路径都要清理。
+	switchMu           sync.Mutex
+	pendingSwitches    map[string]*modelSwitchWaiter
+	modelSwitchTimeout time.Duration
 }
 
 // New 按配置构造服务。AuthTimeout/MaxUnauthPerIP 非正数时取默认值。
@@ -187,44 +195,50 @@ func New(cfg Config) *Service {
 		resumableTimeout = DefaultResumableTimeout
 	}
 	pairTimeout := cfg.PairTimeout
+	modelSwitchTimeout := cfg.ModelSwitchTimeout
+	if modelSwitchTimeout <= 0 {
+		modelSwitchTimeout = DefaultModelSwitchTimeout
+	}
 	maxUnauth := cfg.MaxUnauthPerIP
 	// 下线回调：白名单登记降级为离线快照（票 36：不再整条清除，最后上报
 	// 保留给网页快照/签名态）+ 把该 Token 名下未结束的会话标记结束
 	// （“代理重启后 web 显示离线”，票 02 验收）。代理重连后会重新上报
 	// 白名单与会话状态，最终一致；连接抖动的瞬间误标会被重连上报纠正。
 	svc := &Service{
-		clock:            cfg.Clock,
-		tokens:           cfg.Tokens,
-		store:            cfg.Store,
-		feed:             cfg.Feed,
-		tx:               cfg.Tx,
-		log:              cfg.Log,
-		authTimeout:      authTimeout,
-		maxUnauth:        maxUnauth,
-		sessions:         cfg.Sessions,
-		states:           cfg.States,
-		permissions:      cfg.Permissions,
-		notices:          cfg.Notices,
-		messages:         cfg.Messages,
-		turnIdleSettings: cfg.TurnIdleSettings,
-		bus:              cfg.Bus,
-		agentTokens:      cfg.AgentTokens,
-		sessionAdmin:     cfg.SessionAdmin,
-		resumableTimeout: resumableTimeout,
-		pairTimeout:      pairTimeout,
-		registry:         newRegistry(),
-		pendingDecisions: map[string][]Frame{},
-		pendingResumable: map[string]chan resumablePage{},
-		pendingDirs:      map[string]chan dirsPage{},
-		pendingFolders:   map[string]chan []FolderInfo{},
-		announced:        map[string]announcedEntry{},
-		unauth:           map[string]int{},
-		pendingPair:      map[string]chan Frame{},
-		deviceReports:    map[string][]PairedDeviceView{},
-		securityAlerts:   cfg.SecurityAlerts,
-		images:           cfg.Images,
-		pendingImages:    map[string]*imageWaiter{},
-		imageLimits:      newImageLimits(),
+		clock:              cfg.Clock,
+		tokens:             cfg.Tokens,
+		store:              cfg.Store,
+		feed:               cfg.Feed,
+		tx:                 cfg.Tx,
+		log:                cfg.Log,
+		authTimeout:        authTimeout,
+		maxUnauth:          maxUnauth,
+		sessions:           cfg.Sessions,
+		states:             cfg.States,
+		permissions:        cfg.Permissions,
+		notices:            cfg.Notices,
+		messages:           cfg.Messages,
+		turnIdleSettings:   cfg.TurnIdleSettings,
+		bus:                cfg.Bus,
+		agentTokens:        cfg.AgentTokens,
+		sessionAdmin:       cfg.SessionAdmin,
+		resumableTimeout:   resumableTimeout,
+		pairTimeout:        pairTimeout,
+		registry:           newRegistry(),
+		pendingDecisions:   map[string][]Frame{},
+		pendingResumable:   map[string]chan resumablePage{},
+		pendingDirs:        map[string]chan dirsPage{},
+		pendingFolders:     map[string]chan []FolderInfo{},
+		announced:          map[string]announcedEntry{},
+		unauth:             map[string]int{},
+		pendingPair:        map[string]chan Frame{},
+		deviceReports:      map[string][]PairedDeviceView{},
+		securityAlerts:     cfg.SecurityAlerts,
+		images:             cfg.Images,
+		pendingImages:      map[string]*imageWaiter{},
+		imageLimits:        newImageLimits(),
+		pendingSwitches:    map[string]*modelSwitchWaiter{},
+		modelSwitchTimeout: modelSwitchTimeout,
 	}
 	if svc.imageFirstChunkTimeout = cfg.ImageFirstChunkTimeout; svc.imageFirstChunkTimeout <= 0 {
 		svc.imageFirstChunkTimeout = ImageFirstChunkTimeout
@@ -257,6 +271,9 @@ func New(cfg Config) *Service {
 // 写回 running（该路径清 ended_at），未重报的行保持 ended；idle 行走自己
 // 的状态上报，不在这里动。states 缺省（最小装配）时只跳过。
 func (s *Service) reconcileActiveSessions(tokenID string) {
+	// 票 58：同一 Token 的新连接替换旧连接时，旧连接上的在途切换不会等到
+	// 应答——先失败掉，避免旧等待者污染新连接（等待者已随旧连接失效）。
+	s.failModelSwitches(tokenID, "agent_offline")
 	if s.states == nil {
 		return
 	}
@@ -289,6 +306,8 @@ func (s *Service) onOffline(tokenID string) {
 	// 票 54：取图请求不等超时——该 Token 名下未结束的取图立即失败
 	// （409），表项清理。放在最前：states 处理有提前 return 的路径。
 	s.failPendingImages(tokenID)
+	// 票 58：在途的模型切换同样立即失败（409 agent_offline），不等 10 秒。
+	s.failModelSwitches(tokenID, "agent_offline")
 	if s.states != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

@@ -8,7 +8,9 @@
 // 同一套禁止词（英文同步白话：assistant / allowed folders / access code）。
 import { describe, expect, it } from 'vitest'
 import enUS from '@/i18n/locales/en-US'
+import enUSModel from '@/i18n/locales/en-US.model'
 import zhCN from '@/i18n/locales/zh-CN'
+import zhCNModel from '@/i18n/locales/zh-CN.model'
 
 // CJK 术语按子串匹配；拉丁词按整词边界匹配（避免误伤 consequence、
 // seconds 之类无关词）。pattern 命中即违规，why 说明白话替代词。
@@ -78,5 +80,16 @@ describe('主流程文案术语清零（票 18，spec 决策 27）', () => {
 
   it('en-US 词条值不含术语词（access code / assistant 等白话）', () => {
     expect(violationsOf(enUS)).toEqual([])
+  })
+
+  // 票 58：模型/推理强度的文案在新文件（旧词条文件已到 800 行上限），
+  // 守卫同样要扫——新词条不能成为术语漏网处。
+  it('模型与推理强度文案（票 58 新文件）同样不含术语词', () => {
+    const values: CollectedValue[] = []
+    collectValues(zhCNModel, 'zh-CN.model', values)
+    collectValues(enUSModel, 'en-US.model', values)
+    expect(values.length).toBeGreaterThan(10)
+    expect(violationsOf(zhCNModel)).toEqual([])
+    expect(violationsOf(enUSModel)).toEqual([])
   })
 })

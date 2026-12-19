@@ -288,6 +288,41 @@ func TestUp00013_AddsStepUpGuardColumns(t *testing.T) {
 	assert.Nil(t, verifiedUntil, "旧登录没有解锁态")
 }
 
+// TestUp00016_AddsSessionEffort 迁移往返：版本 1 之后插入已有会话行，再
+// 执行版本 16，验证 effort 列存在且旧行取默认空串（票 58）。
+func TestUp00016_AddsSessionEffort(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "mig16.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	require.NoError(t, SetDialect(goose.DialectSQLite3))
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00001(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	now := "2026-01-01T00:00:00Z"
+	_, err = db.Exec(`INSERT INTO claude_sessions
+		(id, user_id, api_token_id, session_key, agent_id, model, state, first_seen_at, created_at)
+		VALUES ('s1', 'u1', 't1', 'key-1', '', 'sonnet', 'idle', ?, ?)`, now, now)
+	require.NoError(t, err)
+
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, up00016(ctx, tx))
+	require.NoError(t, tx.Commit())
+
+	var name string
+	require.NoError(t, db.QueryRow(
+		`SELECT name FROM pragma_table_info('claude_sessions') WHERE name = 'effort'`).Scan(&name))
+	assert.Equal(t, "effort", name)
+
+	var effort string
+	require.NoError(t, db.QueryRow(`SELECT effort FROM claude_sessions WHERE id = 's1'`).Scan(&effort))
+	assert.Empty(t, effort, "旧会话行推理强度为空（不传 --effort）")
+}
+
 // TestUp00014_AddsLoginRegionGuardColumns 迁移往返：版本 1 之后插入已有
 // 用户，再执行版本 14，验证可信地区与地区验证锁定列存在且旧行取到安全
 // 默认值（票 25）：地区为空（首次公网登录时记录），失败计数 0，锁定为空。

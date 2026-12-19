@@ -339,3 +339,34 @@ func TestCountRunningSessionsByTokens(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, counts)
 }
+
+// TestUpdateAgentSessionModel 票 58：两列一起写、空串清空、属主条件与
+// 不存在语义（model.ErrNotFound）。
+func TestUpdateAgentSessionModel(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	tokenID := newID()
+	sess := h.freshSession(tokenID, "model-key", "")
+	require.NoError(t, h.Store.CreateClaudeSession(ctx, sess))
+
+	require.NoError(t, h.Store.UpdateAgentSessionModel(ctx, h.UserID, sess.ID, "opus", "high"))
+	row, err := h.Store.GetOwnedSession(ctx, h.UserID, sess.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "opus", row.Model)
+	assert.Equal(t, "high", row.Effort)
+
+	// 空串清空（无 --model / --effort）。
+	require.NoError(t, h.Store.UpdateAgentSessionModel(ctx, h.UserID, sess.ID, "", ""))
+	row, err = h.Store.GetOwnedSession(ctx, h.UserID, sess.ID)
+	require.NoError(t, err)
+	assert.Empty(t, row.Model)
+	assert.Empty(t, row.Effort)
+
+	// 属主条件：别人的行按不存在处理。
+	err = h.Store.UpdateAgentSessionModel(ctx, newID(), sess.ID, "sonnet", "low")
+	assert.ErrorIs(t, err, model.ErrNotFound)
+
+	// 不存在的行。
+	err = h.Store.UpdateAgentSessionModel(ctx, h.UserID, newID(), "sonnet", "low")
+	assert.ErrorIs(t, err, model.ErrNotFound)
+}

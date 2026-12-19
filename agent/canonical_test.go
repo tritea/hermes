@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
 )
 
 // canonicalVectorInput 与 canonicalVectorGolden 是跨平台共享的测试向量：
@@ -62,4 +64,58 @@ func TestCanonicalJSON_NumberStability(t *testing.T) {
 	got, err := CanonicalJSON(map[string]any{"ts": json.Number("1731500000"), "small": 3})
 	require.NoError(t, err)
 	assert.Equal(t, `{"small":3,"ts":1731500000}`, string(got))
+}
+
+// 票 58：带/不带 model、effort 的指令签名载荷共享向量（与
+// frontend/src/security/__tests__/canonical.spec.ts 逐字节对拍）。空取值
+// 不得新增键——老客户端签出的字节与今天完全一致。
+func TestCanonicalJSON_ModelEffortVectors(t *testing.T) {
+	cases := []struct {
+		name  string
+		frame agentserver.Frame
+		want  string
+	}{
+		{
+			name:  "start with model",
+			frame: agentserver.Frame{Type: agentserver.FrameSessionStart, Cwd: "C:/w", Text: "hi", Model: "sonnet"},
+			want:  `{"cwd":"C:/w","model":"sonnet","text":"hi"}`,
+		},
+		{
+			name:  "start with effort",
+			frame: agentserver.Frame{Type: agentserver.FrameSessionStart, Cwd: "C:/w", Text: "hi", Effort: "high"},
+			want:  `{"cwd":"C:/w","effort":"high","text":"hi"}`,
+		},
+		{
+			name:  "resume with model and effort",
+			frame: agentserver.Frame{Type: agentserver.FrameSessionResume, Cwd: "C:/w", Fork: true, ClaudeSessionID: "sid-9", Model: "opus", Effort: "low"},
+			want:  `{"cwd":"C:/w","effort":"low","fork":true,"model":"opus","session_id":"sid-9"}`,
+		},
+		{
+			name:  "send with model and effort",
+			frame: agentserver.Frame{Type: agentserver.FrameMessageSend, Cwd: "C:/w", SessionRowID: "row-1", Text: "go", Model: "haiku", Effort: "medium"},
+			want:  `{"cwd":"C:/w","effort":"medium","model":"haiku","session_row_id":"row-1","text":"go"}`,
+		},
+		{
+			name:  "start without model effort keeps old bytes",
+			frame: agentserver.Frame{Type: agentserver.FrameSessionStart, Cwd: "C:/w", Text: "hi"},
+			want:  `{"cwd":"C:/w","text":"hi"}`,
+		},
+		{
+			name:  "set_model without model effort",
+			frame: agentserver.Frame{Type: agentserver.FrameSessionSetModel, SessionRowID: "row-1"},
+			want:  `{"session_row_id":"row-1"}`,
+		},
+		{
+			name:  "set_model with model and effort",
+			frame: agentserver.Frame{Type: agentserver.FrameSessionSetModel, SessionRowID: "row-1", Model: "default", Effort: "max"},
+			want:  `{"effort":"max","model":"default","session_row_id":"row-1"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			canon, err := CanonicalJSON(commandPayloadOf(tc.frame))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(canon))
+		})
+	}
 }

@@ -653,7 +653,8 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(wrapper.find('[data-testid="chat-session-error"]').exists()).toBe(false)
     expect(showToastMock).toHaveBeenCalledWith('boom')
   })
-})
+
+  })
 
 // —— 对话页头部的全屏按钮（竖屏全屏）：只支持 Fullscreen API 的环境渲染，
 //    点击切换，全屏中转“退出”；短编号/状态徽标等既有要素不被挤掉。 ——
