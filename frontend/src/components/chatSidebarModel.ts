@@ -518,17 +518,25 @@ export function isOpenState(state: string): boolean {
 // openConversationRows 置顶组的行视图：运行中/等你确认在前、空闲在后（活
 // 跃的行最可能是用户要处理的），组内按最近活动倒序；行解剖与树的已知行
 // 同源（knownRow：标题回退、活跃圆点、时间、cancellable），短标识的同名
-// 判定按组整表补。全部新数组/新对象，输入不被改动。
+// 判定按组整表补。matchedByKey 是目录分页里的电脑条目（键 = 会话键）：
+// 与树同一做法按 session_key 匹配，没改名的网页对话仍能拿第一句话当标
+// 题；拿不到就保持现状（不为它另发请求）。全部新数组/新对象，输入不被
+// 改动。
 export function openConversationRows(
   sessions: readonly SessionSummary[],
   now: Date,
   t: Translate,
+  matchedByKey: ReadonlyMap<string, ResumableSession> = new Map(),
 ): SidebarRowView[] {
   const rankOf = (session: SessionSummary): number =>
     session.state === 'running' || session.state === 'waiting' ? 0 : 1
+  const matchedOf = (session: SessionSummary): ResumableSession | undefined => {
+    const key = session.session_key ?? ''
+    return key === '' ? undefined : matchedByKey.get(key)
+  }
   const rows = [...sessions]
     .sort((a, b) => rankOf(a) - rankOf(b) || byActivityDesc(a, b))
-    .map((session) => knownRow(session, undefined, now, t))
+    .map((session) => knownRow(session, matchedOf(session), now, t))
   const titleCounts = new Map<string, number>()
   for (const row of rows) titleCounts.set(row.title, (titleCounts.get(row.title) ?? 0) + 1)
   return rows.map((row) => ({ ...row, showKey: row.shortKey !== '' && (titleCounts.get(row.title) ?? 0) > 1 }))

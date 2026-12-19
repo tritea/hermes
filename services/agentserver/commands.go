@@ -220,7 +220,8 @@ func (s *Service) StopSession(ctx context.Context, userID, rowID string) error {
 // 中断当前动作并吐 result，代理照常上报 idle，状态经既有轮次事件收敛。
 // 幂等：claude 对空闲进程 Interrupt 无害（research 第 7 节），重复点击/已
 // idle 再点都安全；代理侧行无存活进程回 unknown_session 错误帧，服务器只
-// 记日志（与 stop 同口径）。
+// 记日志。票 60 起 stop 不再同口径：它的无存活进程分支改为按“已结束”上
+// 报 session.state exited（打断后会话仍可继续，不该收敛成已结束）。
 func (s *Service) InterruptSession(ctx context.Context, userID, rowID string) error {
 	row, ok, err := s.loadAgentSession(ctx, userID, rowID)
 	if err != nil {

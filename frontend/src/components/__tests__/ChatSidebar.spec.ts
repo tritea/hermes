@@ -766,7 +766,7 @@ describe('新对话与停止全部（票 45 能力保留）', () => {
 // 契约：data-testid
 //   chat-side              侧栏根元素
 //   chat-sidebar-title     标题（对话）
-//   chat-fullscreen        全屏按钮（仅支持 Fullscreen API 的环境）
+//   chat-fullscreen        全屏按钮（标题栏唯一一颗；环境不支持也渲染，点击给说明）
 //   chat-refresh           刷新（代理、会话、文件夹索引）
 //   chat-new-session       新对话
 //   chat-tab-chat / chat-tab-local   页签

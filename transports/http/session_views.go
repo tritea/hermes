@@ -272,9 +272,9 @@ func (h *sessionViewHandlers) sendMessage(c *gin.Context) {
 
 // interruptSession 处理 POST /sessions/{id}/interrupt（票 21，spec 决策 33）：
 // 打断远程会话的当前生成——进程保留，claude 中断当前动作并回 result，状态
-// 随 idle 事件收敛；杀进程（结束会话）仍走会话详情的既有路径。校验链与
-// sendMessage 完全一致：登录用户、属主 404、source=agent 且代理在线 409
-// agent_offline；204 无正文。打断是止损通道，永远免二次验证（票 26）。
+// 随 idle 事件收敛；结束会话（杀进程）走 POST /sessions/{id}/stop（票 60）。
+// 校验链与 sendMessage 完全一致：登录用户、属主 404、source=agent 且代理在
+// 线 409 agent_offline；204 无正文。打断是止损通道，永远免二次验证（票 26）。
 //
 // @Summary     打断远程会话当前生成
 // @Description 给属主一条远程会话（source=agent）打断当前生成（票 21，spec 决策 33）：校验链与发送端点完全一致（属主 404、非代理会话或代理离线 409 agent_offline），经代理通道下发 session.interrupt 帧——代理只 Interrupt 不关 stdin，进程保留、会话回到可继续状态；claude 吐出的 result 照常落库，状态经既有轮次事件收敛。幂等：已 idle 再点无害（claude 对空闲进程 Interrupt 无害）。

@@ -3,7 +3,8 @@
 // 染成透明空白——所以用例必须断言 SVG 真的渲染出来，不能只看 testid）。
 // 支持时 aria-pressed/文案随全屏状态切换、点击走 useFullscreen（→ utils
 // 的 toggleFullscreen）；fullscreenchange 到来原地翻转不重挂。另两条集成
-// 用例钉侧栏两处头部的落位（第一层标题栏、第二层“⋯”菜单之前）。
+// 用例钉侧栏的落位：只有第一层标题栏那一颗，第二层头部不再放（票 61 审
+// 查：窄屏与 /chat?agent= 下两层头部上下叠着，两颗会撞车）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -184,8 +185,8 @@ describe('ChatFullscreenButton（共享按钮；票 61 起不随环境隐藏）'
   })
 })
 
-describe('侧栏两处头部的落位（第一层标题栏 / 第二层“⋯”之前）', () => {
-  it('第二层头部有全屏按钮，排在助手名之后、“⋯”菜单之前', async () => {
+describe('侧栏全屏钮的落位（只有第一层标题栏那一颗）', () => {
+  it('第二层头部不再放全屏按钮（票 61 审查：两层头部同屏不撞车）', async () => {
     stubFullscreen({ supported: true })
     const wrapper = mountSidebar('ag-1')
     await flush()
@@ -194,11 +195,13 @@ describe('侧栏两处头部的落位（第一层标题栏 / 第二层“⋯”�
     expect(header.exists()).toBe(true)
     const children = Array.from(header.element.children)
     const testIdOf = (el: Element): string => el.getAttribute('data-testid') ?? ''
-    expect(children.length).toBeGreaterThanOrEqual(4)
     expect(testIdOf(children[0]!)).toBe('chat-agent-back')
     expect(testIdOf(children[1]!)).toBe('chat-agent-title')
-    expect(testIdOf(children[2]!), '全屏钮在“⋯”菜单之前').toBe('chat-tree-fullscreen')
-    expect(children[3]!.className).toContain('chat-sidebar__menu-wrap')
+    expect(children[2]!.className).toContain('chat-sidebar__menu-wrap')
+    expect(header.find('[data-testid="chat-tree-fullscreen"]').exists(), '第二层头部没有全屏钮').toBe(false)
+    // 标题栏那颗仍在：进入助手后同屏恰好一颗。
+    expect(wrapper.findAll('button.chat-fullscreen')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="chat-fullscreen"]').exists()).toBe(true)
     // 既有契约不动：菜单本体仍在。
     expect(wrapper.find('[data-testid="chat-agent-menu"]').exists()).toBe(true)
   })

@@ -145,14 +145,12 @@ describe('票 55 审查样式契约', () => {
     expect(sidebar).toContain('inset: -8px')
   })
 
-  it('票 61 审查回带：桌面两层头部同屏只显一颗全屏钮——第二层那颗 ≥900px 隐藏（只给手机抽屉）', () => {
+  it('票 61 审查：侧栏只保留标题栏那一颗全屏钮，第二层头部不再放（两层头部同屏不撞车）', () => {
     const src = read('components/ChatSidebar.vue')
-    // 第二层头部的全屏钮挂窄屏专用类。
-    expect(src).toContain('chat-sidebar__fs-narrow')
-    // 隐藏规则：≥900px 整颗不渲染（display:none 连透明点击扩展区一起收）。
-    const rule = src.match(/\.chat-sidebar__fs-narrow\s*\{([^}]*)\}/)?.[1] ?? ''
-    expect(rule, '规则里要有桌面断点与隐藏声明').toContain('@media (min-width: 900px)')
-    expect(rule).toContain('display: none')
+    expect(src).not.toContain('chat-tree-fullscreen')
+    expect(src).not.toContain('chat-sidebar__fs-narrow')
+    // 标题栏那颗仍在（第一层两个层级都可见）。
+    expect(src).toContain('testid="chat-fullscreen"')
   })
 
   it('审查⑬：可读性下限——辅助文字不浅于第三档灰、不小于 12px', () => {

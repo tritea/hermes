@@ -47,6 +47,7 @@ const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)
 const listAgentFolders = vi.mocked(endpoints.listAgentFolders)
 const listResumableSessions = vi.mocked(endpoints.listResumableSessions)
 const stopSession = vi.mocked(endpoints.stopSession)
+const interruptSession = vi.mocked(endpoints.interruptSession)
 
 async function flush(times = 5): Promise<void> {
   for (let i = 0; i < times; i++) {
@@ -145,10 +146,12 @@ beforeEach(() => {
   listAgentFolders.mockReset()
   listResumableSessions.mockReset()
   stopSession.mockReset()
+  interruptSession.mockReset()
   listAgentProxies.mockResolvedValue([proxyRow()])
   listAgentFolders.mockResolvedValue([])
   listResumableSessions.mockResolvedValue(pageOf([]))
   stopSession.mockResolvedValue(undefined)
+  interruptSession.mockResolvedValue(undefined)
 })
 
 describe('置顶组“打开着的对话”（票 60）', () => {
@@ -266,6 +269,92 @@ describe('置顶组“打开着的对话”（票 60）', () => {
       vi.useRealTimers()
     }
   })
+
+  it('组里点 ■ 只打断这一轮：行仍留在组内', async () => {
+    stubListClaudeSessions([summaryRow({ id: 'running', state: 'running', display_name: '运行中' })], [])
+    const wrapper = mountSidebar()
+    await flush()
+
+    await wrapper.find('[data-testid="chat-open-row"] [data-testid="chat-row-stop"]').trigger('click')
+    await flush()
+    expect(interruptSession).toHaveBeenCalledWith('running')
+    expect(wrapper.find('[data-testid="chat-open-row"]').exists(), '打断不结束进程，行留在组里').toBe(true)
+  })
+
+  it('运行中的行点结束：结束前自己的轮次信号（取数时仍 running）不会让行闪回', async () => {
+    vi.useFakeTimers()
+    try {
+      const running = summaryRow({ id: 'running', state: 'running', display_name: '运行中' })
+      stubListClaudeSessions([running], [])
+      const wrapper = mountWithApp(ChatSidebar, {
+        props: { currentId: '', agentID: 'ag-1', refreshToken: 0 },
+      }) as VueWrapper
+      await flushFake()
+      await wrapper.find('[data-testid="chat-open-row"] [data-testid="chat-row-end"]').trigger('click')
+      await flushFake(2)
+      expect(wrapper.find('[data-testid="chat-open-row"]').exists()).toBe(false)
+
+      // 打断先吐 result → 轮次信号 → 取数时这一行还是 running。早清乐观标记
+      // 会让行闪回——标记只能由定时器那次强刷解除。
+      await wrapper.setProps({ refreshToken: 1 })
+      await flushFake(3)
+      expect(wrapper.find('[data-testid="chat-open-row"]').exists(), '轮次信号不得解除乐观标记').toBe(false)
+
+      // 定时强刷到达，服务端仍报 running（行被重新打开）→ 回到组里。
+      await vi.advanceTimersByTimeAsync(1600)
+      await flushFake(3)
+      expect(wrapper.find('[data-testid="chat-open-row"]').exists()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('结束前在途的取数晚于定时强刷返回：迟到回应丢弃，空闲行不卡回组里', async () => {
+    vi.useFakeTimers()
+    try {
+      const idleRow = summaryRow({ id: 'idle', state: 'idle', display_name: '空闲' })
+      let idleCall = 0
+      const pendingIdle: Array<(rows: SessionSummary[]) => void> = []
+      listClaudeSessions.mockImplementation((query: SessionListQuery = {}) => {
+        if (query.state !== 'idle') return Promise.resolve([])
+        idleCall += 1
+        if (idleCall === 1) return Promise.resolve([idleRow]) // 初始装配：行在组里
+        return new Promise<SessionSummary[]>((resolve) => {
+          pendingIdle.push(resolve)
+        })
+      })
+      const wrapper = mountWithApp(ChatSidebar, {
+        props: { currentId: '', agentID: 'ag-1', refreshToken: 0 },
+      }) as VueWrapper
+      await flushFake()
+      expect(wrapper.find('[data-testid="chat-open-row"]').exists()).toBe(true)
+
+      // 结束之前已在途的一次取数（轮次信号触发，挂起不返回）。
+      await wrapper.setProps({ refreshToken: 1 })
+      await flushFake()
+      expect(pendingIdle, '这一次 idle 取数挂起').toHaveLength(1)
+
+      // 点结束：调度 1.5s 后的强刷。
+      await wrapper.find('[data-testid="chat-open-row"] [data-testid="chat-row-end"]').trigger('click')
+      await flushFake(2)
+      expect(wrapper.find('[data-testid="chat-open-row"]').exists()).toBe(false)
+
+      // 定时强刷发起（第二次 idle 取数），以服务端为准：这条已结束，返回空。
+      await vi.advanceTimersByTimeAsync(1600)
+      await flushFake(2)
+      expect(pendingIdle).toHaveLength(2)
+      pendingIdle[1]!([])
+      await flushFake(3)
+
+      // 迟到的旧取数返回：旧快照里这一行还是 idle，必须在序号检查处丢弃
+      // （idle→ended 不发事件，旧快照落进缓存会把行永远卡在组里）。
+      pendingIdle[0]!([idleRow])
+      await flushFake(3)
+      expect(wrapper.find('[data-testid="chat-open-row"]').exists(), '迟到的旧快照不得让行回到组里').toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('树里的结束按钮（票 60）', () => {
@@ -301,5 +390,18 @@ describe('树里的结束按钮（票 60）', () => {
     expect(computer.exists()).toBe(true)
     expect(computer.find('[data-testid="chat-row-end"]').exists()).toBe(false)
     expect(computer.find('[data-testid="chat-row-stop"]').exists()).toBe(false)
+  })
+
+  it('树里的结束键调用 stopSession（按行 ID 结束进程）', async () => {
+    const treeRows = [summaryRow({ id: 'tree-running', state: 'running', display_name: '树运行中' })]
+    stubListClaudeSessions(treeRows, treeRows)
+    const wrapper = mountSidebar()
+    await flush()
+    await expandFolder(wrapper, '/x/hermes')
+
+    const row = wrapper.find('[data-testid="chat-row"][data-session-id="tree-running"]')
+    await row.find('[data-testid="chat-row-end"]').trigger('click')
+    await flush()
+    expect(stopSession).toHaveBeenCalledWith('tree-running')
   })
 })

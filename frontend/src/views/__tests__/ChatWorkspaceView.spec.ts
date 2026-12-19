@@ -730,7 +730,7 @@ describe('对话页全屏入口（AppHeader 提供，票 61）', () => {
     expect(button.attributes('title')).toBe('退出全屏')
   })
 
-  it('桌面双栏：页头不带全屏钮，侧栏可见的全屏按钮恰好一个（票 61 审查回带）', async () => {
+  it('桌面双栏：页头不带全屏钮，侧栏可见的全屏按钮恰好一个（票 61 审查）', async () => {
     stubWide(true)
     Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true })
     Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
@@ -739,15 +739,10 @@ describe('对话页全屏入口（AppHeader 提供，票 61）', () => {
     await flush()
 
     expect(wrapper.find('[data-testid="app-fullscreen"]').exists()).toBe(false)
-    // 桌面选中助手：侧栏两层头部都在 DOM，第一层标题栏与第二层各有一颗
-    // 全屏钮——第二层那颗标了窄屏专用类（chat-sidebar__fs-narrow），≥900px
-    // 由 CSS 隐藏（jsdom 不算布局，类在不在场是这里能钉的全部；规则本身
-    // 由 chat55 样式契约读源钉住）。可见的恰好一颗，testid 是第一层的
-    // chat-fullscreen。
+    // 侧栏只保留标题栏那一颗：第二层头部不再放全屏钮，桌面与窄屏都同屏
+    // 恰好一颗（进入助手后两层头部上下叠着，第二颗会撞车）。
     const buttons = wrapper.findAll('button.chat-fullscreen')
-    expect(buttons).toHaveLength(2)
-    const visible = buttons.filter((button) => !button.classes().includes('chat-sidebar__fs-narrow'))
-    expect(visible, '桌面可见的全屏按钮恰好一个').toHaveLength(1)
-    expect(visible[0]!.attributes('data-testid')).toBe('chat-fullscreen')
+    expect(buttons, '侧栏可见的全屏按钮恰好一个').toHaveLength(1)
+    expect(buttons[0]!.attributes('data-testid')).toBe('chat-fullscreen')
   })
 })

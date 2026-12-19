@@ -15,7 +15,7 @@ import { useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { listAgentFolders, listAgentProxies, listClaudeSessions } from '@/api/endpoints'
-import type { AgentFolder, AgentProxy, SessionSummary } from '@/api/schema'
+import type { AgentFolder, AgentProxy, ResumableSession, SessionSummary } from '@/api/schema'
 import ChatActionPanel from '@/components/ChatActionPanel.vue'
 import ChatAgentList from '@/components/ChatAgentList.vue'
 import ChatFullscreenButton from '@/components/ChatFullscreenButton.vue'
@@ -133,15 +133,6 @@ const rowBusyIds = computed<ReadonlySet<string>>(() => new Set([...actions.stopp
 // endBusyIds 行级结束的 busy 集（票 60）：结束键在途禁用防重复。
 const endBusyIds = computed<ReadonlySet<string>>(() => actions.endingIds.value)
 
-// —— 置顶组“打开着的对话”（票 60）：只在聊天页签的第二层取数；数据源
-//    与缓存装在 useChatOpenGroup。 ——
-const openGroup = useChatOpenGroup({
-  agentName: () => (selectedProxy.value === undefined ? '' : proxyDisplayName(selectedProxy.value)),
-  enabled: () => tab.value === 'chat' && level.value === 'assistant',
-  refreshToken: () => props.refreshToken ?? 0,
-  t,
-})
-
 // —— 会话树（装配与分页在 useChatSidebarTree）——
 const treeCtl = useChatSidebarTree({
   agentID: () => props.agentID ?? '',
@@ -152,6 +143,29 @@ const treeCtl = useChatSidebarTree({
   hiddenKeys: () => hiddenHookKeys.value,
   t,
   toast: (message) => showToast(message),
+})
+
+// resumableByKey 目录分页里的电脑条目（session_id = 会话键）：置顶组的行按
+// 它补回第一句话——与树里已知行的匹配同一把尺，不另发请求；没展开过的
+// 目录拿不到就保持“未命名对话”。
+const resumableByKey = computed<ReadonlyMap<string, ResumableSession>>(() => {
+  const out = new Map<string, ResumableSession>()
+  for (const page of Object.values(treeCtl.pages.value)) {
+    for (const item of page.items) {
+      if (!out.has(item.session_id)) out.set(item.session_id, item)
+    }
+  }
+  return out
+})
+
+// —— 置顶组“打开着的对话”（票 60）：只在聊天页签的第二层取数；数据源
+//    与缓存装在 useChatOpenGroup。 ——
+const openGroup = useChatOpenGroup({
+  agentName: () => (selectedProxy.value === undefined ? '' : proxyDisplayName(selectedProxy.value)),
+  enabled: () => tab.value === 'chat' && level.value === 'assistant',
+  refreshToken: () => props.refreshToken ?? 0,
+  matchedByKey: () => resumableByKey.value,
+  t,
 })
 
 // END_REFRESH_DELAY_MS 结束后的延迟强刷等待：进程退出、代理上报 exited、
@@ -359,9 +373,9 @@ onMounted(() => {
       <header class="chat-sidebar__head">
         <h1 class="chat-sidebar__title" data-testid="chat-sidebar-title">{{ t('chatSidebar.title') }}</h1>
         <div class="chat-sidebar__actions">
-          <!-- 全屏钮（共享组件；三处同拍。票 61 起环境不支持也照样渲染，
-               点击给一句说明）。桌面（≥900px）两层头部上下叠着时由这一颗
-               负责——第二层头部那颗用窄屏专用类在桌面隐藏。 -->
+          <!-- 全屏钮（共享组件）。票 61 起环境不支持也照样渲染，点击给一
+               句说明。侧栏只有这一颗：第二层头部不再放全屏钮（票 61 审
+               查：窄屏与 /chat?agent= 下两层头部上下叠着，两颗会撞车）。 -->
           <ChatFullscreenButton testid="chat-fullscreen" />
           <button
             type="button"
@@ -437,10 +451,6 @@ onMounted(() => {
             aria-hidden="true"
           ></span>{{ proxyDisplayName(selectedProxy) }}
         </span>
-        <!-- 全屏钮（共享组件）在“⋯”菜单之前。票 61 审查回带：桌面两层头
-             部同屏会撞出两颗——这颗只在窄屏（手机抽屉里页头那颗不可见）
-             渲染，≥900px 隐藏（规则见样式块）。 -->
-        <ChatFullscreenButton testid="chat-tree-fullscreen" class="chat-sidebar__fs-narrow" />
         <!-- 审查⑪：离线时“停止全部”没有意义——整个菜单按钮不渲染；按钮
              带 aria-haspopup/expanded，点外面或 Esc 收起（见脚本侧监听）。 -->
         <div v-if="selectedProxy.online === true" ref="menuWrapRef" class="chat-sidebar__menu-wrap">
@@ -716,16 +726,6 @@ onMounted(() => {
   &__menu-wrap {
     position: relative;
     flex: none;
-  }
-
-  // 票 61 审查回带：第二层头部的全屏钮是窄屏专用的——手机抽屉里第二层
-  // 只显示自己的头部，必须保留；桌面（≥900px）两层头部上下叠着，第一层
-  // 标题栏那颗在场，这里隐藏，同屏只显一颗（选择器带 .chat-sidebar 提一
-  // 档特异性，压过组件自身的 display: flex）。
-  .chat-sidebar__fs-narrow {
-    @media (min-width: 900px) {
-      display: none;
-    }
   }
 
   &__menu {

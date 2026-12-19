@@ -3,7 +3,7 @@
 // 与短标识同名判定一致）。输入数组不被改动。
 import { describe, expect, it } from 'vitest'
 import { openConversationRows } from '@/components/chatSidebarModel'
-import type { SessionSummary } from '@/api/schema'
+import type { ResumableSession, SessionSummary } from '@/api/schema'
 
 function row(overrides: Partial<SessionSummary> = {}): SessionSummary {
   const base: SessionSummary = {
@@ -57,6 +57,17 @@ describe('openConversationRows（置顶组的行视图）', () => {
     expect(byId.get('r')).toMatchObject({ active: true, cancellable: true, state: 'running', kind: 'known' })
     expect(byId.get('w')).toMatchObject({ active: true, cancellable: true, state: 'waiting' })
     expect(byId.get('i')).toMatchObject({ active: false, cancellable: false, state: 'idle' })
+  })
+
+  it('目录分页里有同键记录时，标题回退到第一句话（与树同一把尺）；没有就保持未命名', () => {
+    const target = row({ id: 'x', display_name: '', title: '', session_key: 'key-x' })
+    const matched = new Map<string, ResumableSession>([
+      ['key-x', { session_id: 'key-x', display_name: '', summary: '第一句话', created_at: '2026-12-19T00:00:00Z', interactive: false }],
+    ])
+    const withSummary = openConversationRows([target], now, t, matched)
+    expect(withSummary[0]!.title).toBe('第一句话')
+    const without = openConversationRows([target], now, t)
+    expect(without[0]!.title).toBe('「agentPanel.untitledSession」')
   })
 
   it('同名会话都带短标识（与树同一把尺），输入数组不被改动', () => {

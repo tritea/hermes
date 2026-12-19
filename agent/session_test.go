@@ -380,16 +380,29 @@ func TestSessionCrash_ReportsExited(t *testing.T) {
 	assert.Equal(t, 0, m.Count())
 }
 
-// 未知会话的 message.send / session.stop：回 unknown_session。
+// 未知会话的 message.send：回 unknown_session。session.stop 例外（票 60）：
+// 行上没有存活进程按“已经结束”收——只上报 session.state exited（行 ID 与
+// 会话键用帧里的值），不再回错误帧，服务器据此把空闲行收敛成已结束。
 func TestSessionCommands_UnknownSessionErrors(t *testing.T) {
 	m, up := newTestManager(t, nil)
 	m.HandleCommand(agentserver.Frame{Type: agentserver.FrameMessageSend, SessionRowID: "ghost", Text: "hi"})
 	frames := up.awaitFrames(t, 1)
+	assert.Equal(t, agentserver.FrameError, frames[0].Type)
 	assert.Equal(t, "unknown_session", frames[0].Error)
 
-	m.HandleCommand(agentserver.Frame{Type: agentserver.FrameSessionStop, SessionRowID: "ghost"})
+	m.HandleCommand(agentserver.Frame{
+		Type:            agentserver.FrameSessionStop,
+		SessionRowID:    "ghost",
+		ClaudeSessionID: "ghost-sid",
+	})
 	frames = up.awaitFrames(t, 2)
-	assert.Equal(t, "unknown_session", frames[1].Error)
+	assert.Equal(t, agentserver.FrameSessionState, frames[1].Type)
+	assert.Equal(t, agentserver.SessionStateExited, frames[1].State)
+	assert.Equal(t, "ghost", frames[1].SessionRowID)
+	assert.Equal(t, "ghost-sid", frames[1].ClaudeSessionID, "会话键用帧里的值")
+	for _, f := range frames[1:] {
+		assert.NotEqual(t, agentserver.FrameError, f.Type, "无存活进程的 stop 不再回错误帧")
+	}
 }
 
 // 重连重报：AnnounceStates 把现存会话状态再上报一遍（服务器下线误标后
