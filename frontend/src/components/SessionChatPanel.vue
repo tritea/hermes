@@ -3,9 +3,10 @@
 // 与编排全在这里：消息按 after=本地最大 seq 增量拉（agent.message 只是轻
 // 量信号），流式增量累积成临时气泡，发送走本地回显 + 服务端对账
 // （chatEchoModel），审批卡由 useChatPermCards 编排。渲染拆给三个小组件：
-// 时间线行 ChatTimelineRow（卡片/痕迹/回显/消息）、工具步骤组
-// ChatToolStepsBlock（相邻步骤收成一条默认收起的紧凑条）、输入区
-// ChatComposer（圆角容器 + 图标发送/停止，票 55）。
+// 时间线行 ChatTimelineRow（卡片/痕迹/回显/消息，票 56 起图片消息渲染成
+// 图片气泡）、过程组 ChatToolStepsBlock（一轮的叙述与步骤收成一条默认
+// 收起的紧凑条，票 62）、输入区 ChatComposer（圆角容器 + 图标发送/停止，
+// 票 55）、全屏看图 ChatImageLightbox（票 56，打开状态在面板）。
 //
 // composer 槽（票 15，spec 决策 21）：输入端以具名插槽交给调用方替换。
 // 票 48 A 起 hook 来源的对话只读（readOnly）：消息区照常，输入框/发送/
@@ -19,6 +20,7 @@ import { interruptSession, listSessionMessages, sendSessionMessage } from '@/api
 import type { AgentMessage, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import ChatComposer from '@/components/ChatComposer.vue'
+import ChatImageLightbox from '@/components/ChatImageLightbox.vue'
 import ChatPermissionCard from '@/components/ChatPermissionCard.vue'
 import ChatTimelineRow from '@/components/ChatTimelineRow.vue'
 import ChatToolStepsBlock from '@/components/ChatToolStepsBlock.vue'
@@ -289,12 +291,20 @@ const timelineItems = computed(() =>
   buildTimelineItems(sortedMessages.value, echoes.value, permCards.value, permTraces.value),
 )
 
-// —— 工具步骤组（票 55，spec 决策 65）——
-// 相邻的工具步骤消息收成一条默认收起的紧凑条；分组在 chatToolGroups 纯
-// 函数，折叠状态在这里维护（key 是组首条消息的 seq）。
+// —— 过程组（票 55 折叠条 → 票 62 过程组，spec 决策 65/69）——
+// 一轮之内的过程叙述与工具步骤收成一条默认收起的紧凑条，最后的回答留
+// 在组外；分组在 chatToolGroups 纯函数，折叠状态在这里维护（key 是组
+// 首条消息的 seq）。
 const groupedTimeline = computed(() => groupToolSteps(timelineItems.value))
 
-// expandedGroups 已展开的工具步骤组（默认全收起）；expandedResults 组内
+// —— 实时图片（票 56，ADR-0015）——
+// agentOnline 给图片气泡/全屏看图做在线判定（agentOffline 取反；未知按
+// 在线处理，取图自己用 409 收敛）。lightboxMessage 是全屏看图正在展示的
+// 占位消息（null = 关闭）；原图只在组件存活期持有，关闭即释放。
+const agentOnline = computed(() => props.agentOffline !== true)
+const lightboxMessage = ref<AgentMessage | null>(null)
+
+// expandedGroups 已展开的过程组（默认全收起）；expandedResults 组内
 // 结果行的二级折叠（按 seq，票 11 语义随迁）。全程新 Set（不可变约定）。
 const expandedGroups = ref<ReadonlySet<string>>(new Set())
 const expandedResults = ref<Set<number>>(new Set())
@@ -538,9 +548,12 @@ watch(
               v-else
               :item="entry"
               :deny-on-timeout="denyOnTimeout"
+              :sessionID="props.sessionID"
+              :agentOnline="agentOnline"
               @resend="(entry) => resendEcho(entry.echo)"
               @dismiss="(entry) => dismissEcho(entry.echo)"
               @decide="(item, body) => decidePerm(item.card, body)"
+              @expand-image="(message) => { lightboxMessage = message }"
             />
           </template>
 
@@ -567,6 +580,16 @@ watch(
           </div>
         </div>
       </div>
+
+      <!-- 全屏看图（票 56，ADR-0015）：从图片气泡点开；进入时才取原图，
+           关闭即释放（blob 只在组件存活期持有）。 -->
+      <ChatImageLightbox
+        v-if="lightboxMessage !== null"
+        :sessionID="props.sessionID"
+        :message="lightboxMessage"
+        :agentOnline="agentOnline"
+        @close="lightboxMessage = null"
+      />
     </div>
 
     <!-- 输入区（票 55）：圆角容器 + 图标发送/停止。运行中给“正在生成”

@@ -108,12 +108,30 @@ interface AttemptResult<T> {
   error: ApiError | null
 }
 
-// requestBlob 拉一个二进制资源（P2-01 的 CSV 导出）：带 Authorization 头，
-// 401 时按 request() 同一条链路续期一次再重试；成功返回 Blob（调用方
-// 负责触发下载），失败抛 ApiError（错误码取包络，非 JSON 回应按 internal）。
-export async function requestBlob(path: string): Promise<Blob> {
+// BlobProgress 是流式读二进制的进度：total 取响应的 Content-Length，
+// 服务端没给（分块流式）时为 null，进度条按不定长形态处理。
+export interface BlobProgress {
+  received: number
+  total: number | null
+}
+
+export interface FetchBlobOptions {
+  // accept 是请求的 Accept 头（CSV 导出与图片取图各自声明）。
+  accept?: string
+  // onProgress 给出时按读到的块上报进度；不给则一次读完不上报。
+  onProgress?: (p: BlobProgress) => void
+  // maxBytes 是内存防御上限：超过即中止读取并抛 413 payload_too_large
+  // （服务端有自己的上限，这里是客户端的双保险）。
+  maxBytes?: number
+}
+
+// fetchBlob 拉一个二进制资源为 blob（票 56 起为通用入口）：带 Authorization
+// 头，401 时按 request() 同一条链路续期一次再重试；错误回应是包络 JSON，
+// 取稳定错误码抛 ApiError（非 JSON 回应按 internal）。
+export async function fetchBlob(path: string, options: FetchBlobOptions = {}): Promise<Blob> {
+  const { accept = '*/*', onProgress, maxBytes } = options
   const fetchOnce = async (): Promise<Response> => {
-    const headers: Record<string, string> = { Accept: 'text/csv, */*' }
+    const headers: Record<string, string> = { Accept: accept }
     const token = getAccessToken()
     if (token !== null) headers.Authorization = `Bearer ${token}`
     return fetch(`${API_BASE}${path}`, { method: 'GET', headers })
@@ -140,7 +158,34 @@ export async function requestBlob(path: string): Promise<Blob> {
         : '服务端错误'
     throw new ApiError(res.status, code, message)
   }
-  return res.blob()
+  const lengthHeader = res.headers.get('Content-Length')
+  const total = lengthHeader !== null && lengthHeader !== '' ? Number(lengthHeader) : null
+  const chunks: Uint8Array[] = []
+  let received = 0
+  if (res.body !== null) {
+    const reader = res.body.getReader()
+    for (;;) {
+      const step = await reader.read()
+      if (step.done) break
+      if (step.value.length === 0) continue
+      received += step.value.length
+      if (maxBytes !== undefined && received > maxBytes) {
+        await reader.cancel().catch(() => undefined)
+        throw new ApiError(413, 'payload_too_large', '内容太大了，处理不了')
+      }
+      chunks.push(step.value)
+      onProgress?.({ received, total })
+    }
+  }
+  return new Blob(chunks as BlobPart[], { type: res.headers.get('Content-Type') ?? 'application/octet-stream' })
+}
+
+// requestBlob 拉一个二进制资源（P2-01 的 CSV 导出）：带 Authorization 头，
+// 401 时续期一次再重试；成功返回 Blob（调用方负责触发下载），失败抛
+// ApiError（错误码取包络，非 JSON 回应按 internal）。进度与上限由
+// fetchBlob 的调用方按需声明，这里保持既有行为（一次读完、不上报）。
+export function requestBlob(path: string): Promise<Blob> {
+  return fetchBlob(path, { accept: 'text/csv, */*' })
 }
 
 // attempt 发一次带凭证的请求并解析包络：网络失败按 0 状态错误，

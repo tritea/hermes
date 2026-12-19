@@ -457,6 +457,10 @@ export const sessionEventsListSchema = z.object({
 // 卡即可，不能让解析失败把整个消息流拉取打挂。
 export const agentMessageSchema = z.object({
   seq: z.number(),
+  // 票 56：消息行 ID（36 位 uuid，api.md 第 6 节的回应键）——实时图片按
+  // message_id 定位取图（ADR-0015）。旧服务端缺键时可选：消息流不因缺
+  // id 失败，取图侧对缺 id 的消息另有兜底定位（api/images）。
+  id: z.string().optional(),
   role: z.string(),
   content_type: z.string(),
   text: z.string(),

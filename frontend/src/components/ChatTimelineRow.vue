@@ -8,22 +8,31 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatPermissionCard from '@/components/ChatPermissionCard.vue'
+import ChatImageBubble from '@/components/ChatImageBubble.vue'
 import type { DecisionBody } from '@/api/endpoints'
+import type { AgentMessage } from '@/api/schema'
 import { traceLabelKey } from '@/components/chatPermissions'
 import { rejectionReasonKey } from '@/components/agentRejections'
 import { isStoppedMarker, turnEndOf } from '@/components/chatTimeline'
 import type { TimelineItem } from '@/components/chatTimeline'
+import { isImageMessage } from '@/api/images'
 import MarkdownBody from '@/components/MarkdownBody.vue'
 
 const props = defineProps<{
   item: TimelineItem
   denyOnTimeout: boolean
+  // sessionID 与 agentOnline 供图片气泡取图用（票 56）：未知在线按在线
+  // 处理，取图自己用 409 收敛。
+  sessionID?: string
+  agentOnline?: boolean
 }>()
 
 const emit = defineEmits<{
   resend: [echo: Extract<TimelineItem, { kind: 'echo' }>]
   dismiss: [echo: Extract<TimelineItem, { kind: 'echo' }>]
   decide: [card: Extract<TimelineItem, { kind: 'card' }>, body: DecisionBody]
+  // expandImage 点开图片气泡的全屏看图（面板持有一份打开状态）。
+  expandImage: [message: AgentMessage]
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
@@ -113,8 +122,18 @@ function onDecide(body: DecisionBody): void {
 
   <!-- 持久化消息行。 -->
   <template v-else>
-    <!-- 未知内容类型（含预留的 image）：占位卡（图片走票 56）。 -->
-    <div v-if="props.item.msg.content_type !== 'text'" class="session-chat__unsupported" data-testid="chat-unsupported">
+    <!-- 实时图片（票 56，ADR-0015）：content_type=image 的占位消息渲染成
+         图片气泡（滚到可见才取图），点开进全屏看图；占位解析不出的旧
+         数据/坏占位降级到下方“暂不支持”卡（schema.ts 头注的同一约定）。 -->
+    <ChatImageBubble
+      v-if="isImageMessage(props.item.msg)"
+      :sessionID="props.sessionID ?? ''"
+      :message="props.item.msg"
+      :agentOnline="props.agentOnline"
+      @expand="emit('expandImage', props.item.msg)"
+    />
+    <!-- 未知内容类型：占位卡。 -->
+    <div v-else-if="props.item.msg.content_type !== 'text'" class="session-chat__unsupported" data-testid="chat-unsupported">
       {{ t('sessions.chatUnsupported') }}
     </div>
     <div

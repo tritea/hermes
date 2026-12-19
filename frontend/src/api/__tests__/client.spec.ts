@@ -280,3 +280,44 @@ async function stubAndImport(): Promise<{ client: typeof import('@/api/client') 
   const client = await freshClient()
   return { client }
 }
+
+describe('fetchBlob（票 56 起的通用二进制入口）', () => {
+  it('带 Authorization 取 blob 并按块上报进度（total 取 Content-Length）', async () => {
+    const storage = await import('@/api/storage')
+    storage.setTokens('a1', 'r1')
+    const { fetchBlob } = await freshClient()
+    stubFetch((call) => {
+      if (call.url.endsWith('/files/blob')) {
+        expect(call.authorization).toBe('Bearer a1')
+        return new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Content-Length': '3' },
+        })
+      }
+      throw new Error(`unexpected ${call.url}`)
+    })
+
+    const progress: Array<{ received: number; total: number | null }> = []
+    const blob = await fetchBlob('/files/blob', { accept: 'image/*', onProgress: (p) => progress.push({ ...p }) })
+
+    expect(blob.size).toBe(3)
+    expect(blob.type).toBe('image/png')
+    expect(progress.at(-1)).toEqual({ received: 3, total: 3 })
+  })
+
+  it('超过 maxBytes 中止读取并抛 413 payload_too_large', async () => {
+    const storage = await import('@/api/storage')
+    storage.setTokens('a1', 'r1')
+    const { fetchBlob } = await freshClient()
+    stubFetch((call) => {
+      if (call.url.endsWith('/files/big')) {
+        return new Response(new Uint8Array([9, 9, 9, 9]), { status: 200, headers: { 'Content-Type': 'application/octet-stream' } })
+      }
+      throw new Error(`unexpected ${call.url}`)
+    })
+
+    const err = await fetchBlob('/files/big', { maxBytes: 2 }).catch((e: unknown) => e)
+    expect((err as ApiError).status).toBe(413)
+    expect((err as ApiError).code).toBe('payload_too_large')
+  })
+})

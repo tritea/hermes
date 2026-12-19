@@ -2,6 +2,7 @@
 // 字符串收（向前兼容）；畸形正文让对应 schema 失败而不是抛异常。
 import { describe, expect, it } from 'vitest'
 import {
+  agentMessageSchema,
   agentProxySchema,
   issuedLoginSchema,
   noticeItemSchema,
@@ -342,5 +343,18 @@ describe('notice session 块（票 03）', () => {
   it('旧载荷没有 session 键时容忍（.optional()）', () => {
     expect(noticeItemSchema.parse(noticeBase).session).toBeUndefined()
     expect(noticePayloadSchema.parse({ id: 'n1' }).session).toBeUndefined()
+  })
+})
+
+describe('agentMessageSchema', () => {
+  const base = { seq: 3, role: 'user', content_type: 'text', text: '正文', created_at: '2026-01-02T00:00:00Z' }
+
+  it('服务端回应带消息 id（取图按 message_id 定位，票 56）', () => {
+    const parsed = agentMessageSchema.parse({ ...base, id: '0f0e1d2c-3b4a-4958-8677-666655554444' })
+    expect(parsed.id).toBe('0f0e1d2c-3b4a-4958-8677-666655554444')
+  })
+
+  it('旧服务端缺 id 键时收下为 undefined（消息流不因缺 id 失败）', () => {
+    expect(agentMessageSchema.parse(base).id).toBeUndefined()
   })
 })
