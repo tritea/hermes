@@ -1,6 +1,7 @@
-// 竖屏全屏（remote-agent 票 45，spec 决策 51）：标题栏的全屏按钮在支持
-// Fullscreen API 的环境切换全屏；iOS Safari 不支持（document.fullscreen-
-// Enabled 缺省为假）时按钮整个隐藏，不摆一个点了没反应的控件。
+// 竖屏全屏（remote-agent 票 45，spec 决策 51；票 61 修订）：页头与侧栏
+// 头部的全屏按钮切换整页全屏。iOS Safari 等不支持的环境（document.
+// fullscreenEnabled 缺省为假）按钮照样渲染，不再整个隐藏——点击时由按
+// 钮组件给一句白话说明（换 Chrome 打开或添加到主屏幕）。
 // 判定在调用时读 document，不在模块加载期缓存——测试替换能力后立即生效。
 //
 // 竖屏锁定（像原生 app 的附带体验）：进入全屏后尝试 screen.orientation

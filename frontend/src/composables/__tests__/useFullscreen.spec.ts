@@ -1,7 +1,8 @@
-// useFullscreen 组合式用例：supported 是环境能力的读法；active 跟随
-// document 的 fullscreenchange（fullscreenElement 非空即真，jsdom 常缺
-// 该属性——缺了按不在全屏收）；监听每个调用方一份，卸载即摘；document
-// 没有事件能力（SSR/极老环境）时不挂监听也不出错。
+// useFullscreen 组合式用例：active 跟随 document 的 fullscreenchange
+// （fullscreenElement 非空即真，jsdom 常缺该属性——缺了按不在全屏收）；
+// 监听每个调用方一份，卸载即摘；document 没有事件能力（SSR/极老环境）
+// 时不挂监听也不出错。环境能力不在这里判（票 61：按钮组件点击时现读
+// isFullscreenSupported），所以没有 supported 这一项。
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
@@ -23,7 +24,7 @@ function mountHarness(): { wrapper: VueWrapper; state: FullscreenState } {
 }
 
 // stubDocument 摆 document 的全屏能力与当前状态（jsdom 原生都缺；
-// requestFullscreen 也得给——isFullscreenSupported 两个条件都要看）。
+// requestFullscreen 也得给——toggle 的点击路径靠它请求全屏）。
 function stubDocument(options: { supported?: boolean; element?: unknown } = {}): void {
   Object.defineProperty(document.documentElement, 'requestFullscreen', { value: vi.fn().mockResolvedValue(undefined), configurable: true })
   Object.defineProperty(document, 'fullscreenEnabled', { value: options.supported === true, configurable: true })
@@ -37,18 +38,6 @@ afterEach(() => {
 })
 
 describe('useFullscreen', () => {
-  it('supported 反映环境能力：不支持为假，支持为真', () => {
-    stubDocument({ supported: false })
-    const first = mountHarness()
-    expect(first.state.supported.value).toBe(false)
-    first.wrapper.unmount()
-
-    stubDocument({ supported: true })
-    const second = mountHarness()
-    expect(second.state.supported.value).toBe(true)
-    second.wrapper.unmount()
-  })
-
   it('active 初始为当前状态（不在全屏为假），随 fullscreenchange 翻转', async () => {
     stubDocument()
     const { wrapper, state } = mountHarness()
@@ -82,12 +71,11 @@ describe('useFullscreen', () => {
     expect(removeSpy).toHaveBeenCalledWith('fullscreenchange', handler)
   })
 
-  it('document 没有事件能力（SSR/极老环境）：不挂监听，能力照常返回', () => {
+  it('document 没有事件能力（SSR/极老环境）：不挂监听，状态照常可用', () => {
     stubDocument({ supported: true })
     Object.defineProperty(document, 'addEventListener', { value: undefined, configurable: true })
     try {
       const { wrapper, state } = mountHarness()
-      expect(state.supported.value).toBe(true)
       expect(state.active.value).toBe(false)
       expect(state.toggle, 'toggle 仍可用').toBeTypeOf('function')
       wrapper.unmount()
