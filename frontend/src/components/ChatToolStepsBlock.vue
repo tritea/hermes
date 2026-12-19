@@ -1,18 +1,20 @@
 <script setup lang="ts">
-// 工具步骤组（票 55，spec 决策 65）：相邻的工具步骤收成一条默认收起的紧凑
-// 条（“已执行 3 步 · Glob、Bash”），点开看每一步——展开态就是既有的步骤
-// 行（调用行一行摘要；结果行默认再折叠、点击展开才经 MarkdownBody 消毒
-// 渲染原文，XSS 面不变）。纯展示：分组在 chatToolGroups（纯函数），折叠
-// 状态由面板维护。
+// 过程组（票 55 相邻步骤 → 票 62 过程组，spec 决策 69）：一轮之内的过程
+// 叙述与工具步骤收成一条默认收起的紧凑条——带叙述写“过程 · 执行了 3 步
+// · Glob、Bash”，只有步骤保持“已执行 3 步 · Glob、Bash”；点开按原顺序
+// 看每句叙述与每一步——叙述整句经 MarkdownBody 消毒渲染，步骤行照旧
+// （调用行一行摘要；结果行默认再折叠、点击展开才进消毒通道，XSS 面不变）。
+// 纯展示：分组在 chatToolGroups（纯函数），折叠状态由面板维护。
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TimelineItem } from '@/components/chatTimeline'
+import { isNarrationItem } from '@/components/chatToolGroups'
 import { toolStepOfMessage } from '@/components/chatToolSteps'
 import type { ToolStep } from '@/components/chatToolSteps'
 import MarkdownBody from '@/components/MarkdownBody.vue'
 
 const props = defineProps<{
-  // items 组内的工具步骤消息项（都是识别为步骤的 message 项）。
+  // items 组内的过程成员（工具步骤或过程叙述的 message 项，原顺序）。
   items: readonly TimelineItem[]
   // expanded 组条是否展开（面板按 key 记忆）。
   expanded: boolean
@@ -55,7 +57,12 @@ function textOf(item: TimelineItem): string {
   return item.kind === 'message' ? item.msg.text : ''
 }
 
-// summary 摘要条的文案：“已执行 N 步 · 工具名、工具名”（票 55 的图样）。
+// narrationCount 组内过程叙述的条数（票 62）：决定摘要条文案与展开态的
+// 提示行——0 表示只有步骤的旧形态。
+const narrationCount = computed(() => props.items.filter((item) => isNarrationItem(item)).length)
+
+// summary 摘要条的文案：只有步骤时保持票 55 的“已执行 N 步 · 工具名、
+// 工具名”；带过程叙述的组换“过程 · 执行了 N 步 · 工具名”（票 62）。
 // N 只数调用（审查⑤：一次调用 + 它的结果是一步）；连接符按语言取
 //（审查⑭：中文顿号、英文逗号）。
 const summary = computed(() => {
@@ -64,7 +71,8 @@ const summary = computed(() => {
     .filter((name) => name !== '')
     .filter((name, index, all) => all.indexOf(name) === index)
   const calls = props.items.filter((item) => stepCallOf(item) !== null).length
-  return t('sessions.chatStepsSummary', { n: calls, tools: tools.join(t('sessions.chatStepsSeparator')) })
+  const key = narrationCount.value > 0 ? 'chatProcess.bar' : 'sessions.chatStepsSummary'
+  return t(key, { n: calls, tools: tools.join(t('sessions.chatStepsSeparator')) })
 })
 </script>
 
@@ -98,45 +106,55 @@ const summary = computed(() => {
       </svg>
     </button>
 
-    <!-- 展开态：组内每一步照旧渲染（调用行 / 可折叠的结果行）。 -->
+    <!-- 展开态：组内成员按原顺序渲染——过程叙述整句进消毒通道，步骤行
+         照旧（调用行 / 可折叠的结果行）；带叙述时顶部给一句提示。 -->
     <template v-if="props.expanded">
-      <div
-        v-for="item in props.items"
-        v-show="stepOf(item) !== null"
-        :key="seqOf(item)"
-        class="chat-steps__item"
-        :class="{ 'chat-steps__item--error': isErrorOf(item) }"
-        :data-step-kind="stepOf(item)?.kind"
-        data-testid="chat-tool-step"
-      >
-        <!-- 调用行：短工具名 + 参数摘要（一行，超长省略）。 -->
-        <div v-if="stepCallOf(item) !== null" class="chat-steps__line">
-          <span class="chat-steps__mark" aria-hidden="true">·</span>
-          <span class="chat-steps__tool">{{ stepCallOf(item)?.toolName }}</span>
-          <span class="chat-steps__args">{{ stepCallOf(item)?.rest }}</span>
-        </div>
-        <!-- 结果行：✓/✗ 标记 + 一行摘要；整行可点，展开/收起。 -->
-        <button
-          v-else
-          type="button"
-          class="chat-steps__line chat-steps__toggle"
-          :aria-expanded="props.expandedResults.has(seqOf(item)) ? 'true' : 'false'"
-          :title="props.expandedResults.has(seqOf(item)) ? t('sessions.chatStepCollapse') : t('sessions.chatStepExpand')"
-          data-testid="chat-tool-result-toggle"
-          @click="emit('toggleResult', seqOf(item))"
-        >
-          <span class="chat-steps__mark" aria-hidden="true">{{ stepResultOf(item)?.isError ? '✗' : '✓' }}</span>
-          <span class="chat-steps__args">{{ stepResultOf(item)?.rest }}</span>
-          <span class="chat-steps__hint">{{ props.expandedResults.has(seqOf(item)) ? t('sessions.chatStepCollapse') : t('sessions.chatStepExpand') }}</span>
-        </button>
-        <!-- 展开的原文：完整消息文本经 MarkdownBody（renderMarkdown 消毒
-             通道），折叠态完全不渲染——XSS 面不变。 -->
-        <MarkdownBody
-          v-if="stepResultOf(item) !== null && props.expandedResults.has(seqOf(item))"
-          class="chat-steps__body"
-          :text="textOf(item)"
-        />
+      <div v-if="narrationCount > 0" class="chat-steps__hintline" data-testid="chat-process-hint">
+        {{ t('chatProcess.expandedHint') }}
       </div>
+      <template v-for="item in props.items" :key="seqOf(item)">
+        <!-- 过程叙述行（票 62）：完整消息文本经 MarkdownBody（renderMarkdown
+             消毒通道）渲染；只在组展开时出现——折叠态不进消毒通道，XSS 面
+             不变。 -->
+        <div v-if="isNarrationItem(item)" class="chat-steps__narration" data-testid="chat-process-narration">
+          <MarkdownBody :text="textOf(item)" />
+        </div>
+        <div
+          v-else-if="stepOf(item) !== null"
+          class="chat-steps__item"
+          :class="{ 'chat-steps__item--error': isErrorOf(item) }"
+          :data-step-kind="stepOf(item)?.kind"
+          data-testid="chat-tool-step"
+        >
+          <!-- 调用行：短工具名 + 参数摘要（一行，超长省略）。 -->
+          <div v-if="stepCallOf(item) !== null" class="chat-steps__line">
+            <span class="chat-steps__mark" aria-hidden="true">·</span>
+            <span class="chat-steps__tool">{{ stepCallOf(item)?.toolName }}</span>
+            <span class="chat-steps__args">{{ stepCallOf(item)?.rest }}</span>
+          </div>
+          <!-- 结果行：✓/✗ 标记 + 一行摘要；整行可点，展开/收起。 -->
+          <button
+            v-else
+            type="button"
+            class="chat-steps__line chat-steps__toggle"
+            :aria-expanded="props.expandedResults.has(seqOf(item)) ? 'true' : 'false'"
+            :title="props.expandedResults.has(seqOf(item)) ? t('sessions.chatStepCollapse') : t('sessions.chatStepExpand')"
+            data-testid="chat-tool-result-toggle"
+            @click="emit('toggleResult', seqOf(item))"
+          >
+            <span class="chat-steps__mark" aria-hidden="true">{{ stepResultOf(item)?.isError ? '✗' : '✓' }}</span>
+            <span class="chat-steps__args">{{ stepResultOf(item)?.rest }}</span>
+            <span class="chat-steps__hint">{{ props.expandedResults.has(seqOf(item)) ? t('sessions.chatStepCollapse') : t('sessions.chatStepExpand') }}</span>
+          </button>
+          <!-- 展开的原文：完整消息文本经 MarkdownBody（renderMarkdown 消毒
+               通道），折叠态完全不渲染——XSS 面不变。 -->
+          <MarkdownBody
+            v-if="stepResultOf(item) !== null && props.expandedResults.has(seqOf(item))"
+            class="chat-steps__body"
+            :text="textOf(item)"
+          />
+        </div>
+      </template>
     </template>
   </div>
 </template>
@@ -288,6 +306,24 @@ const summary = computed(() => {
     background: var(--surface-2);
     color: var(--ink-2);
     font-size: var(--fs-12);
+  }
+
+  // 过程叙述行（票 62）：比正文气泡小一号、淡一档的普通文本——它是这轮
+  // 工作的旁白，不是回答；可读性下限同审查⑬（不浅于第三档灰）。
+  &__narration {
+    min-width: 0;
+    max-width: 100%;
+    color: var(--ink-2);
+    font-size: var(--fs-12);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  // 展开后的提示（票 62）：一行淡色小字，说明组里是这轮工作的经过。
+  &__hintline {
+    font-size: var(--fs-12);
+    color: var(--ink-3);
   }
 }
 </style>
