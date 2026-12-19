@@ -20,6 +20,7 @@ import ChatActionPanel from '@/components/ChatActionPanel.vue'
 import ChatAgentList from '@/components/ChatAgentList.vue'
 import ChatFullscreenButton from '@/components/ChatFullscreenButton.vue'
 import ChatNewConversationPanel from '@/components/ChatNewConversationPanel.vue'
+import ChatOpenGroup from '@/components/ChatOpenGroup.vue'
 import ChatSidebarTree from '@/components/ChatSidebarTree.vue'
 import { folderIndexCache, resetChatSidebarCache } from '@/components/chatSidebarCache'
 import {
@@ -31,6 +32,7 @@ import {
 } from '@/components/chatSidebarModel'
 import { useChatSidebarTree } from '@/components/useChatSidebarTree'
 import { useChatSidebarActions } from '@/components/useChatSidebarActions'
+import { useChatOpenGroup, resetOpenGroupCache } from '@/components/useChatOpenGroup'
 import { onlineAgents, proxyDisplayName } from '@/components/agentPanelModel'
 
 const props = defineProps<{
@@ -128,6 +130,17 @@ const activeCounts = computed<Record<string, number>>(() => {
 // rowBusyIds 行级停止的 busy 集（票 55 审查 ⑫）：在途与已落定（状态尚未
 // 回流）的行都保持按钮不可再点。
 const rowBusyIds = computed<ReadonlySet<string>>(() => new Set([...actions.stoppingIds.value, ...actions.stoppedIds.value]))
+// endBusyIds 行级结束的 busy 集（票 60）：结束键在途禁用防重复。
+const endBusyIds = computed<ReadonlySet<string>>(() => actions.endingIds.value)
+
+// —— 置顶组“打开着的对话”（票 60）：只在聊天页签的第二层取数；数据源
+//    与缓存装在 useChatOpenGroup。 ——
+const openGroup = useChatOpenGroup({
+  agentName: () => (selectedProxy.value === undefined ? '' : proxyDisplayName(selectedProxy.value)),
+  enabled: () => tab.value === 'chat' && level.value === 'assistant',
+  refreshToken: () => props.refreshToken ?? 0,
+  t,
+})
 
 // —— 会话树（装配与分页在 useChatSidebarTree）——
 const treeCtl = useChatSidebarTree({
@@ -141,6 +154,10 @@ const treeCtl = useChatSidebarTree({
   toast: (message) => showToast(message),
 })
 
+// END_REFRESH_DELAY_MS 结束后的延迟强刷等待：进程退出、代理上报 exited、
+// 服务器收敛行状态都要一点时间，立即强刷多半还是旧数据。
+const END_REFRESH_DELAY_MS = 1500
+
 // —— 行级动作与停止（useChatSidebarActions）——
 const actions = useChatSidebarActions({
   selectedProxy: () => selectedProxy.value,
@@ -150,6 +167,13 @@ const actions = useChatSidebarActions({
   afterStopAll: () => {
     treeCtl.resetPages() // 审查②：保留展开，各目录重取第一页
     void reloadSessionsQuiet()
+  },
+  // afterEnded 结束成功（票 60）：轮次信号不覆盖 session_ended/状态变化，
+  // 行不会自己从置顶组消失——置顶组由 hideUntilRefresh 乐观摘行并延迟强
+  // 刷（返回后以服务端为准）；树里的行状态走静默重拉。
+  afterEnded: (rowId) => {
+    void reloadSessionsQuiet()
+    openGroup.hideUntilRefresh(rowId, END_REFRESH_DELAY_MS)
   },
 })
 
@@ -237,12 +261,15 @@ watch(
 // —— 刷新 ——
 
 // refreshAll 手动刷新（票 45 能力保留）：助手、会话第一页与文件夹索引都
-// 重拉，清空两处缓存与分页；展开中的目录重取第一页。
+// 重拉，清空两处缓存与分页；展开中的目录重取第一页。票 60：置顶组快照
+// 缓存一并清掉并绕缓存强刷一次。
 async function refreshAll(): Promise<void> {
   resetChatSidebarCache()
+  resetOpenGroupCache()
   treeCtl.resetPages() // 审查②：保留展开，展开中的目录重取第一页
   await loadProxies()
   await loadSessions()
+  void openGroup.reload()
   for (const path of treeCtl.expandedRealPaths()) void treeCtl.ensureFirstPage(path)
 }
 
@@ -332,7 +359,9 @@ onMounted(() => {
       <header class="chat-sidebar__head">
         <h1 class="chat-sidebar__title" data-testid="chat-sidebar-title">{{ t('chatSidebar.title') }}</h1>
         <div class="chat-sidebar__actions">
-          <!-- 全屏钮（共享组件，环境不支持整个不渲染；三处同拍）。 -->
+          <!-- 全屏钮（共享组件；三处同拍。票 61 起环境不支持也照样渲染，
+               点击给一句说明）。桌面（≥900px）两层头部上下叠着时由这一颗
+               负责——第二层头部那颗用窄屏专用类在桌面隐藏。 -->
           <ChatFullscreenButton testid="chat-fullscreen" />
           <button
             type="button"
@@ -408,8 +437,10 @@ onMounted(() => {
             aria-hidden="true"
           ></span>{{ proxyDisplayName(selectedProxy) }}
         </span>
-        <!-- 全屏钮（共享组件）在“⋯”菜单之前：第二层也能进出全屏。 -->
-        <ChatFullscreenButton testid="chat-tree-fullscreen" />
+        <!-- 全屏钮（共享组件）在“⋯”菜单之前。票 61 审查回带：桌面两层头
+             部同屏会撞出两颗——这颗只在窄屏（手机抽屉里页头那颗不可见）
+             渲染，≥900px 隐藏（规则见样式块）。 -->
+        <ChatFullscreenButton testid="chat-tree-fullscreen" class="chat-sidebar__fs-narrow" />
         <!-- 审查⑪：离线时“停止全部”没有意义——整个菜单按钮不渲染；按钮
              带 aria-haspopup/expanded，点外面或 Esc 收起（见脚本侧监听）。 -->
         <div v-if="selectedProxy.online === true" ref="menuWrapRef" class="chat-sidebar__menu-wrap">
@@ -447,6 +478,19 @@ onMounted(() => {
       <!-- 离线/索引失败：第二层一行提示，不阻塞已有行（票 45）。 -->
       <p v-if="offlineHint" class="chat-sidebar__hint" data-testid="chat-agent-offline">{{ t('chatSidebar.foldersOffline') }}</p>
 
+      <!-- 置顶组“打开着的对话”（票 60）：该助手名下还占着进程的对话平铺
+           在树的最上面，活跃在前空闲在后；空组整组不渲染。 -->
+      <ChatOpenGroup
+        v-if="tab === 'chat' && level === 'assistant' && openGroup.rows.value.length > 0"
+        :rows="openGroup.rows.value"
+        :current-id="props.currentId"
+        :stopping-ids="rowBusyIds"
+        :ending-ids="endBusyIds"
+        @open="(row) => actions.openRow(row, '')"
+        @stop="actions.stopRow"
+        @end="actions.endRow"
+      />
+
       <!-- 首页加载失败：错误态与重试（树自己的骨架/空态在 ChatSidebarTree）。 -->
       <div v-if="sessionsState === 'error'" class="chat-sidebar__error" data-testid="chat-list-error">
         <p class="chat-sidebar__error-text">{{ t('common.loadFailed') }}</p>
@@ -462,9 +506,11 @@ onMounted(() => {
         :local="tab === 'local'"
         :current-id="props.currentId"
         :stopping-ids="rowBusyIds"
+        :ending-ids="endBusyIds"
         @toggle="treeCtl.toggleFolder"
         @open="actions.openRow"
         @stop="actions.stopRow"
+        @end="actions.endRow"
         @load-more="treeCtl.loadMore"
         @scroll="treeCtl.onTreeScroll"
         @new-conversation="newOpen = true"
@@ -670,6 +716,16 @@ onMounted(() => {
   &__menu-wrap {
     position: relative;
     flex: none;
+  }
+
+  // 票 61 审查回带：第二层头部的全屏钮是窄屏专用的——手机抽屉里第二层
+  // 只显示自己的头部，必须保留；桌面（≥900px）两层头部上下叠着，第一层
+  // 标题栏那颗在场，这里隐藏，同屏只显一颗（选择器带 .chat-sidebar 提一
+  // 档特异性，压过组件自身的 display: flex）。
+  .chat-sidebar__fs-narrow {
+    @media (min-width: 900px) {
+      display: none;
+    }
   }
 
   &__menu {

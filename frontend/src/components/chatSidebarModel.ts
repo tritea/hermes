@@ -507,6 +507,33 @@ export function assistantActiveCount(sessions: readonly SessionSummary[], agentN
   ).length
 }
 
+// —— 票 60：置顶组“打开着的对话”（GLOSSARY：running/waiting/idle 都算
+//    ——空闲的也占着一个并发名额，直到被“结束”）——
+
+// isOpenState 会话是否“打开着”（还占着进程与并发名额的三种状态）。
+export function isOpenState(state: string): boolean {
+  return state === 'running' || state === 'waiting' || state === 'idle'
+}
+
+// openConversationRows 置顶组的行视图：运行中/等你确认在前、空闲在后（活
+// 跃的行最可能是用户要处理的），组内按最近活动倒序；行解剖与树的已知行
+// 同源（knownRow：标题回退、活跃圆点、时间、cancellable），短标识的同名
+// 判定按组整表补。全部新数组/新对象，输入不被改动。
+export function openConversationRows(
+  sessions: readonly SessionSummary[],
+  now: Date,
+  t: Translate,
+): SidebarRowView[] {
+  const rankOf = (session: SessionSummary): number =>
+    session.state === 'running' || session.state === 'waiting' ? 0 : 1
+  const rows = [...sessions]
+    .sort((a, b) => rankOf(a) - rankOf(b) || byActivityDesc(a, b))
+    .map((session) => knownRow(session, undefined, now, t))
+  const titleCounts = new Map<string, number>()
+  for (const row of rows) titleCounts.set(row.title, (titleCounts.get(row.title) ?? 0) + 1)
+  return rows.map((row) => ({ ...row, showKey: row.shortKey !== '' && (titleCounts.get(row.title) ?? 0) > 1 }))
+}
+
 // SectionData 是装配渲染段时要注入的一份目录数据：badge 会话数（null =
 // 首屏还没加载到，不摆数字）、rows 行视图、loading/loaded/hasMore 分页
 // 状态、expandable 可展开（票 52：范围外的目录没有箭头也不取数）——由

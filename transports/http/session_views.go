@@ -34,6 +34,9 @@ func registerClaudeSessionRoutes(api gin.IRouter, deps Deps) {
 	// 票 23 C0：发消息是"发起动作"，挂每用户限流；打断是安全操作，不限流。
 	g.POST("/sessions/:id/messages", limit, h.sendMessage)
 	g.POST("/sessions/:id/interrupt", h.interruptSession)
+	// 票 60：结束远程会话（进程退出）与打断同一待遇——止损动作，随时能
+	// 停手，不限流、免签、免邮箱安全验证（见 stepup.go 的门放行）。
+	g.POST("/sessions/:id/stop", h.stopSession)
 	// 票 58：切换模型/推理强度（发起动作，与发消息同组限流；处理器内
 	// requireStepUp 与签名透传）。
 	g.POST("/sessions/:id/model", limit, h.switchModel)
@@ -286,6 +289,34 @@ func (h *sessionViewHandlers) sendMessage(c *gin.Context) {
 // @Router      /api/v1/sessions/{id}/interrupt [post]
 func (h *sessionViewHandlers) interruptSession(c *gin.Context) {
 	if err := h.agents.InterruptSession(c.Request.Context(), userIDOf(c), c.Param("id")); err != nil {
+		writeServiceError(c, h.log, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// stopSession 处理 POST /sessions/{id}/stop（票 60，spec 决策 67）：结束
+// 远程会话——代理 Interrupt 并关 stdin，进程在当前轮结束后退出，行收敛
+// "已结束"、释放并发名额；之后给该对话发消息会自动重新打开。校验链与
+// interruptSession 完全一致：登录用户、属主 404、source=agent 且代理在线
+// 409 agent_offline；204 无正文。与打断同待遇的止损通道：免二次验证
+// （stepup.go 的门放行）、不限流、不要求指令签名。行上没有存活进程
+// （远程助手重启留下的空闲行）时，代理按"已经结束"上报 exited（票 60 的
+// 代理侧改动），行照常收敛。
+//
+// @Summary     结束远程会话
+// @Description 给属主一条远程会话（source=agent）结束进程（票 60，spec 决策 67）：校验链与打断端点完全一致（会话未知或不属当前用户 404、非代理会话或代理离线 409 agent_offline），经代理通道下发 session.stop——代理 Interrupt 并关 stdin，进程退出、行收敛"已结束"、释放并发名额。与打断同一待遇的止损通道：免邮箱安全验证、不限流、不要求指令签名；未配对的设备同样能结束。幂等：行上没有存活进程（远程助手重启留下的空闲行）时，代理按已结束上报 session.state exited，不再回错误
+// @Tags        会话
+// @Produce     json
+// @Security    BearerAuth
+// @Param       id   path     string true "会话行 ID"
+// @Success     204  {object} httpx.Envelope
+// @Failure     401  {object} httpx.Envelope "unauthorized"
+// @Failure     404  {object} httpx.Envelope "not_found：会话不存在或不属于当前用户"
+// @Failure     409  {object} httpx.Envelope "agent_offline：非代理会话，或代理离线"
+// @Router      /api/v1/sessions/{id}/stop [post]
+func (h *sessionViewHandlers) stopSession(c *gin.Context) {
+	if err := h.agents.StopSession(c.Request.Context(), userIDOf(c), c.Param("id")); err != nil {
 		writeServiceError(c, h.log, err)
 		return
 	}

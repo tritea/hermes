@@ -684,6 +684,10 @@ func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
 // 进程退出后由会话循环上报 exited。票 23：本机审计记录远程发起的停止。
 // 票 39：stop 也是“代理侧发起的打断”——仅 running 轮置位请求标记，打断
 // 痕迹与收尾 result 走“已停止”证据链（见 stopmarker.go）。
+// 票 60：行上没有存活进程（远程助手重启后留下的空闲行）不再回
+// unknown_session——按“已经结束”收：上报 session.state exited（行 ID 与
+// 会话键用帧里的值），服务器据此把行收敛成“已结束”；审计照常落，与有
+// 进程的 stop 同口径。
 func (m *SessionManager) handleStop(frame agentserver.Frame) {
 	m.mu.Lock()
 	sess, ok := m.sessions[frame.SessionRowID]
@@ -694,15 +698,15 @@ func (m *SessionManager) handleStop(frame agentserver.Frame) {
 		m.requestStopLocked(sess) // 票 39：running/spawning 轮置位（见 stopmarker.go）
 	}
 	m.mu.Unlock()
-	if !live {
-		m.sessionError(frame, "unknown_session")
-		return
-	}
 	m.cfg.Audit.Record(AuditEntry{
 		Action:       "session.stop",
 		SessionRowID: frame.SessionRowID,
 		ClientIP:     frame.ClientIP,
 	})
+	if !live {
+		m.reportStateByID(frame.SessionRowID, frame.ClaudeSessionID, stateExited)
+		return
+	}
 	_ = sess.proc.Interrupt()
 	_ = sess.proc.CloseStdin()
 }
@@ -715,7 +719,9 @@ func (m *SessionManager) handleStop(frame agentserver.Frame) {
 // stop = Interrupt+CloseStdin（打断后进程在当前轮结束即退出，web 可
 // resume）；interrupt = claude code 的 Esc 等价（下一轮零启动成本）。
 // 幂等：claude 对空闲进程 Interrupt 无害（已 idle 再点安全）；行无存活
-// 进程回 unknown_session（服务器只记日志，与 stop 同口径）。
+// 进程回 unknown_session（服务器只记日志）——票 60 起 stop 的无存活进程
+// 分支改为按“已结束”上报 exited，两者不再同口径：interrupt 后会话仍可
+// 继续，不该收敛成已结束。
 // 票 39：interrupt 也是“代理侧发起的打断”——仅 running 轮置位请求标记
 // （打断痕迹与收尾 result 走“已停止”证据链，见 stopmarker.go）；标记的
 // 清除只由收尾 result 或 finishSession 完成。

@@ -74,6 +74,12 @@ vi.mock('vue-router', () => ({
 }))
 
 const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)
+
+// sidebarListCalls 只数侧栏自己的列表拉取（不带 state 的调用）：票 60 起
+// 置顶组按 state 各取一次打开着的对话，不该混进侧栏刷新的计数。
+function sidebarListCalls(): number {
+  return listClaudeSessions.mock.calls.filter((call) => call[0]?.state === undefined).length
+}
 const getClaudeSession = vi.mocked(endpoints.getClaudeSession)
 const listSessionMessages = vi.mocked(endpoints.listSessionMessages)
 const sendSessionMessage = vi.mocked(endpoints.sendSessionMessage)
@@ -164,7 +170,7 @@ describe('等待审批徽标与 request 事件收敛（票 09）', () => {
     expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('等待审批')
     // request 事件也触发详情+列表刷新（决策 15：快照随事件收敛）。
     expect(getClaudeSession).toHaveBeenLastCalledWith('sess-a')
-    expect(listClaudeSessions).toHaveBeenCalledTimes(2)
+    expect(sidebarListCalls()).toBe(2)
     // 面板不重挂（静默刷新）。
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
   })
@@ -232,7 +238,7 @@ describe('服务端主动结束的事件收敛（票 35）', () => {
 
     expect(getClaudeSession).toHaveBeenLastCalledWith('sess-a')
     expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('已结束')
-    expect(listClaudeSessions).toHaveBeenCalledTimes(2)
+    expect(sidebarListCalls()).toBe(2)
     // 不是拒绝语义：只走静默重拉，不弹提示。
     expect(showToastMock).not.toHaveBeenCalled()
   })

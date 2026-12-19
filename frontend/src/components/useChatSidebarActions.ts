@@ -6,7 +6,7 @@
 import { ref } from 'vue'
 import { showConfirmDialog } from 'vant'
 import { ApiError } from '@/api/client'
-import { interruptSession, resumeAgentSession, stopAllAgentSessions } from '@/api/endpoints'
+import { interruptSession, resumeAgentSession, stopAllAgentSessions, stopSession } from '@/api/endpoints'
 import type { AgentProxy } from '@/api/schema'
 import { resumablePageCache } from '@/components/chatSidebarCache'
 import type { SidebarRowView } from '@/components/chatSidebarModel'
@@ -25,6 +25,9 @@ export interface ChatSidebarActionsDeps {
   openSession: (id: string) => void
   // afterStopAll 停止全部成功后的收尾：清分页状态并静默重拉列表。
   afterStopAll: () => void
+  // afterEnded 结束成功后的收尾（票 60）：乐观摘行与延迟强刷由侧栏编排
+  // （置顶组与树的数据都归它管）。
+  afterEnded: (rowId: string) => void
 }
 
 export function useChatSidebarActions(deps: ChatSidebarActionsDeps) {
@@ -33,6 +36,10 @@ export function useChatSidebarActions(deps: ChatSidebarActionsDeps) {
   const stoppingIds = ref<ReadonlySet<string>>(new Set())
   const stoppedIds = ref<ReadonlySet<string>>(new Set())
   const stoppingAll = ref(false)
+  // endingIds 结束在途的行（票 60）：按钮禁用防重复。成功后不落“已结束”
+  // 记忆——重复点击也只是把幂等的 stop 再发一次（行不在场按已结束收敛），
+  // 行从置顶组消失靠状态事件回流，落定标记反而会卡住“重新打开”的行。
+  const endingIds = ref<ReadonlySet<string>>(new Set())
 
   // —— 行级停止（票 45 ⑥）：失败必须 toast 服务端文案 ——
 
@@ -48,6 +55,23 @@ export function useChatSidebarActions(deps: ChatSidebarActionsDeps) {
       deps.toast(err instanceof ApiError ? err.message : deps.t('sessions.chatStopFailed'))
     } finally {
       stoppingIds.value = new Set([...stoppingIds.value].filter((id) => id !== row.id))
+    }
+  }
+
+  // —— 行级结束（票 60）：进程退出，行收敛“已结束”并释放并发名额 ——
+
+  async function endRow(row: SidebarRowView): Promise<void> {
+    if (endingIds.value.has(row.id)) return
+    endingIds.value = new Set([...endingIds.value, row.id])
+    try {
+      await stopSession(row.id)
+      // 成功即收尾（票 60）：轮次信号不覆盖 session_ended/状态变化，行不
+      // 会自己从置顶组消失——乐观摘行与延迟强刷交给 afterEnded。
+      deps.afterEnded(row.id)
+    } catch (err) {
+      deps.toast(err instanceof ApiError ? err.message : deps.t('chatEnd.endFailed'))
+    } finally {
+      endingIds.value = new Set([...endingIds.value].filter((id) => id !== row.id))
     }
   }
 
@@ -198,10 +222,12 @@ export function useChatSidebarActions(deps: ChatSidebarActionsDeps) {
     stoppingIds,
     stoppedIds,
     stoppingAll,
+    endingIds,
     actionRow,
     actionFolder,
     actionBusy,
     stopRow,
+    endRow,
     stopAll,
     openRow,
     closeAction,

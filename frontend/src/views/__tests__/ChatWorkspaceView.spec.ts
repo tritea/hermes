@@ -75,6 +75,12 @@ const listResumableSessions = vi.mocked(endpoints.listResumableSessions)
 const listAgentDirs = vi.mocked(endpoints.listAgentDirs)
 const stopAllAgentSessions = vi.mocked(endpoints.stopAllAgentSessions)
 
+// sidebarListCalls 只数侧栏自己的列表拉取（不带 state 的调用）：票 60 起
+// 置顶组按 state 各取一次打开着的对话，不该混进侧栏刷新的计数。
+function sidebarListCalls(): number {
+  return listClaudeSessions.mock.calls.filter((call) => call[0]?.state === undefined).length
+}
+
 const { pushMock, replaceMock } = vi.hoisted(() => ({ pushMock: vi.fn(), replaceMock: vi.fn() }))
 
 // routeParams 用 Vue ref 做可换壳：视图在 computed 里读 route.params.id
@@ -574,7 +580,7 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
     expect(wrapper.find('.van-loading').exists()).toBe(false)
     // 列表徽标同拍保真。
-    expect(listClaudeSessions).toHaveBeenCalledTimes(2)
+    expect(sidebarListCalls()).toBe(2)
   })
 
   // 评审：/chat 没有打开的对话时 listVersion 从不 +1，侧栏徽标永远不更新。
@@ -584,11 +590,11 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
     routeParams.value = {}
     const wrapper = mountWorkspace()
     await flush()
-    expect(listClaudeSessions).toHaveBeenCalledTimes(1)
+    expect(sidebarListCalls()).toBe(1)
 
     dispatchEvent(agentMessageEvent('sess-a', 1))
     await flush()
-    expect(listClaudeSessions, 'agent.message 让侧栏重拉第一页').toHaveBeenCalledTimes(2)
+    expect(sidebarListCalls(), 'agent.message 让侧栏重拉第一页').toBe(2)
 
     dispatchEvent({
       seq: 5,
@@ -598,7 +604,7 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
       created_at: '2026-01-02T00:12:00Z',
     })
     await flush()
-    expect(listClaudeSessions, '一轮结束提醒也算').toHaveBeenCalledTimes(3)
+    expect(sidebarListCalls(), '一轮结束提醒也算').toBe(3)
     expect(wrapper.find('[data-testid="chat-pick-empty"]').exists()).toBe(true)
   })
 
@@ -724,7 +730,7 @@ describe('对话页全屏入口（AppHeader 提供，票 61）', () => {
     expect(button.attributes('title')).toBe('退出全屏')
   })
 
-  it('桌面双栏：页头不带全屏钮，侧栏树层自带的一个在场（同屏恰好一个）', async () => {
+  it('桌面双栏：页头不带全屏钮，侧栏可见的全屏按钮恰好一个（票 61 审查回带）', async () => {
     stubWide(true)
     Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true })
     Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
@@ -733,6 +739,15 @@ describe('对话页全屏入口（AppHeader 提供，票 61）', () => {
     await flush()
 
     expect(wrapper.find('[data-testid="app-fullscreen"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-tree-fullscreen"]').exists()).toBe(true)
+    // 桌面选中助手：侧栏两层头部都在 DOM，第一层标题栏与第二层各有一颗
+    // 全屏钮——第二层那颗标了窄屏专用类（chat-sidebar__fs-narrow），≥900px
+    // 由 CSS 隐藏（jsdom 不算布局，类在不在场是这里能钉的全部；规则本身
+    // 由 chat55 样式契约读源钉住）。可见的恰好一颗，testid 是第一层的
+    // chat-fullscreen。
+    const buttons = wrapper.findAll('button.chat-fullscreen')
+    expect(buttons).toHaveLength(2)
+    const visible = buttons.filter((button) => !button.classes().includes('chat-sidebar__fs-narrow'))
+    expect(visible, '桌面可见的全屏按钮恰好一个').toHaveLength(1)
+    expect(visible[0]!.attributes('data-testid')).toBe('chat-fullscreen')
   })
 })

@@ -17,12 +17,15 @@ defineProps<{
   local: boolean
   currentId: string
   stoppingIds: ReadonlySet<string>
+  // endingIds 结束在途的行 ID 集合（票 60），层层下传。
+  endingIds: ReadonlySet<string>
 }>()
 
 const emit = defineEmits<{
   toggle: [path: string]
   open: [row: SidebarRowView, folderPath: string]
   stop: [row: SidebarRowView]
+  end: [row: SidebarRowView]
   loadMore: [path: string]
   scroll: [event: Event]
   newConversation: []
@@ -66,9 +69,11 @@ const { t } = useI18n({ useScope: 'global' })
         :depth="0"
         :current-id="currentId"
         :stopping-ids="stoppingIds"
+        :ending-ids="endingIds"
         @toggle="(path: string) => emit('toggle', path)"
         @open="(row: SidebarRowView, path: string) => emit('open', row, path)"
         @stop="(row: SidebarRowView) => emit('stop', row)"
+        @end="(row: SidebarRowView) => emit('end', row)"
         @load-more="(path: string) => emit('loadMore', path)"
       />
     </template>

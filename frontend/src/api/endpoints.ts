@@ -510,6 +510,18 @@ export function interruptSession(sessionID: string): Promise<void> {
   }).then(() => undefined)
 }
 
+// stopSession 结束远程会话（remote-agent 票 60，spec 决策 67）：进程退出、
+// 行收敛“已结束”、释放并发名额；之后给该对话发消息会自动重新打开。止损
+// 通道：免邮箱安全验证、不限流、不要求签名。幂等：行上没有存活进程（远程
+// 助手重启留下的空闲行）时按已结束收敛，重复点击无害。
+export function stopSession(sessionID: string): Promise<void> {
+  return request({
+    method: 'POST',
+    path: `/sessions/${sessionID}/stop`,
+    schema: voidSchema,
+  }).then(() => undefined)
+}
+
 // —— 远程代理面板（remote-agent 票 05，spec 3.11）——
 // 后端端点由后续票实现（路径/形状以此处注释为准）：代理面板与新建远程
 // 会话的四个接口都挂在 /agent 前缀下，与代理 WS 通道（ADR-0013）同一

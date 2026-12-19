@@ -19,6 +19,8 @@ withDefaults(
     currentId: string
     // stoppingIds 停止在途/已落定的行 ID 集合，层层下传。
     stoppingIds: ReadonlySet<string>
+    // endingIds 结束在途的行 ID 集合（票 60），层层下传。
+    endingIds: ReadonlySet<string>
   }>(),
   { depth: 0 },
 )
@@ -27,6 +29,7 @@ const emit = defineEmits<{
   toggle: [path: string]
   open: [row: SidebarRowView, folderPath: string]
   stop: [row: SidebarRowView]
+  end: [row: SidebarRowView]
   loadMore: [path: string]
 }>()
 
@@ -110,8 +113,11 @@ defineOptions({ name: 'ChatFolderNode' })
         :depth="depth + 1"
         :current="row.kind === 'known' && row.id === currentId"
         :stopping="stoppingIds.has(row.id)"
+        :ending="endingIds.has(row.id)"
+        :endable="row.cancellable"
         @open="emit('open', row, section.node.path)"
         @stop="emit('stop', row)"
+        @end="emit('end', row)"
       />
       <p v-if="section.loading" class="chat-folder__note" data-testid="chat-folder-loading">
         {{ t('chatSidebar.loadingMore') }}
@@ -128,9 +134,11 @@ defineOptions({ name: 'ChatFolderNode' })
         :depth="depth + 1"
         :current-id="currentId"
         :stopping-ids="stoppingIds"
+        :ending-ids="endingIds"
         @toggle="(path: string) => emit('toggle', path)"
         @open="(row: SidebarRowView, path: string) => emit('open', row, path)"
         @stop="(row: SidebarRowView) => emit('stop', row)"
+        @end="(row: SidebarRowView) => emit('end', row)"
         @load-more="(path: string) => emit('loadMore', path)"
       />
       <!-- 底部“加载更多”（票 55）：显式一行，滚动到底也会自动续页。 -->
