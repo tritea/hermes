@@ -143,11 +143,14 @@ func stepUpStatusPayload(st servicesauth.StepUpStatus) gin.H {
 // 全局拦截器零改动。未启用 step-up 时服务层直接放行（服务已 no-op）。
 func requireStepUpGate(deps Deps) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 止损通道免验证（票 23/26，spec 决策 52 澄清；票 60 增补“结束”）：
-		// 打断当前生成与结束会话都是“停下来”，不是读——验证卡住时用户仍
-		// 必须能止损。拦的是读与写，不包括停止与结束。
+		// 止损通道免验证（票 23/26，spec 决策 52 澄清；票 60 增补“结束”与
+		// “停止全部”）：打断当前生成、结束单条对话与停止全部都是“停下来”，
+		// 不是读——验证卡住时用户仍必须能止损。api.md 第 154 行本来就写明
+		// stop-all 永远免拦截，此前门里漏了它（单条能停、全部却 403）。
 		if c.Request.Method == http.MethodPost &&
-			(strings.HasSuffix(c.FullPath(), "/interrupt") || strings.HasSuffix(c.FullPath(), "/stop")) {
+			(strings.HasSuffix(c.FullPath(), "/interrupt") ||
+				strings.HasSuffix(c.FullPath(), "/stop") ||
+				strings.HasSuffix(c.FullPath(), "/stop-all")) {
 			c.Next()
 			return
 		}
