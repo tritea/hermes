@@ -114,6 +114,34 @@ security:
 
 **只读跟随（票 65）**：本机对话与可续开列表里电脑上的条目不必接管也可点“看进展”（`POST /agent/sessions/follow`），内容落在只读跟随行上；清理规则：关联了本机行的跟随行与原本机行同寿（本机行到期时一并删除），没有关联的跟随行按普通已结束会话的规则到期删除（再点“看进展”时重建行并重新同步尾部），已接管的行回归普通规则。
 
+### 接入 hook（推荐，票 66）
+
+让这台电脑上的 Claude Code 会话把 hook 事件报给 Hermes，同时不让范围外的对话离开电脑：不再需要手工把模板合并进 Claude Code 的设置，由 `hermes-agent --hooks add` 把四条命令型 hook（`UserPromptSubmit`、`PermissionRequest`、`Stop`、`SessionEnd`）合并进用户级设置文件，命令指向本机 `hermes-agent` 可执行文件的绝对路径，经 `hermes-agent --config <agent.yaml> hook <event>` 判断后再转发到 `/api/v1/hooks/{event}`。
+
+1. 在网页创建一把 **hooks 用途**的接入码。
+2. 配置接入码：写进 `agent.yaml` 的 `hooks.token`，或运行 `--hooks add` 时按提示粘贴（写进 `hooks.token_file`，缺省 `~/.hermes-agent/hooks_token`，0600）。两处都不打印、不进日志、不进审计，也不会写进 Claude Code 的设置文件。
+3. 运行 `hermes-agent --config <agent.yaml> --hooks add`：交互终端先打印目标文件、备份位置与要加的条目，等一行 `y`/`yes` 确认后才写；stdin 不是终端时须加 `--yes`，否则只打印计划并退出码 2。目标文件是 `CLAUDE_CONFIG_DIR` 非空时的 `<CLAUDE_CONFIG_DIR>/settings.json`，否则 `~/.claude/settings.json`（不存在则新建）。只增删自己那几段（`command` 指向 `hermes-agent` 且 `args` 含 `hook` 的条目），其余键原样保留——整份文件按规范格式重排，原件先备份到 `~/.hermes-agent/backups/claude-settings.<YYYYMMDD-HHMMSS>.json`（0600，目录 0700），再以同目录临时文件 + rename 原子写入。
+4. `hermes-agent --config <agent.yaml> --hooks status` 看状态：已加/未加（每个事件的条目数）、条目指向的可执行文件在不在（路径变了会提示重跑 `add`）、接入码是否已配置及其来源、允许的文件夹清单。`--hooks remove` 只删自己的条目（交互确认，非交互加 `--yes`）。`--hooks add/remove/status` 不需要代理 Token、不连服务器。
+5. 没有接入码时 `--hooks add` 不写条目（否则每个事件都会转发出一次失败）：交互时提示粘贴并校验 `hermes_` 前缀，非交互时退出码 2 并说明去网页创建。设置文件带注释、尾逗号等不是严格 JSON 的内容时不硬改：退出码 2，打印四条配置让用户手工粘贴。
+
+规矩：
+
+- **只对允许的文件夹生效**：转发 hook 按 hook 输入的 `cwd`（缺失用 `CLAUDE_PROJECT_DIR`）与 `agent.yaml` 的 `folders` 比对（与服务器、代理同一把尺子），范围外不联网、不落审计，本机照常弹窗。远程助手自己起的会话带 `HERMES_AGENT_SESSION=1` 标记，转发时直接放行、不重复上报。
+- 转发失败（Hermes 不可达、超时、非 2xx、回应不是 JSON 对象）一律放行、不重试，记本机审计 `hook.relay_failed` 与 stderr 一行；退出码恒为 0，不会拦住 Claude Code 的调用。
+- 第一次启动时如果没有加过 hook 也没有记录过选择，交互终端会问一次要不要接入（选择记在 `~/.hermes-agent/hooks_setup.json`）；stdin 不是终端时只打印一句提示，不写记录。
+- 范围内的会话一经上报，服务器会自动为它建/复用只读跟随行（票 66 方案 E），不用在网页上点“看进展”。
+
+`agent.yaml` 的 `hooks` 段：
+
+```yaml
+server: "wss://<域名>"        # 与控制台同一个域名
+hooks:
+  token: "<hooks 用途的接入码>"  # 明文；不参与代理通道自己的接入码
+  token_file: ""              # 可选：接入码文件路径，缺省 ~/.hermes-agent/hooks_token（0600）
+security:
+  server_fingerprint: ""      # 可选：私有 CA/自签证书时填 SHA-256 指纹做钉扎
+```
+
 ### 通道：TLS 与证书指纹
 
 - 代理连**非本机回环地址**（不是 `localhost`/`127.0.0.1`/`::1`）一律要求 `wss://`，明文 `ws://` 直接拒绝；本机回环保留明文（本地开发）。
@@ -242,6 +270,9 @@ server:
 
 ```yaml
 server: "wss://<域名>"        # 与控制台同一个域名
+hooks:
+  token: "<hooks 用途的接入码>"  # 票 66：转发 hook 用；不参与代理通道自己的接入码
+  token_file: ""              # 可选：接入码文件路径，缺省 ~/.hermes-agent/hooks_token（0600）
 security:
   server_fingerprint: ""      # 可选：私有 CA/自签证书时填 SHA-256 指纹做钉扎
 ```

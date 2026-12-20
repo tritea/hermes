@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -28,11 +30,23 @@ type Config struct {
 	// Models 是可选模型与推理强度清单（票 58）：本机文件，网页与服务器都
 	// 改不了；整段不写 = 内置默认（三个档位 + “默认” + 四档推理强度）。
 	Models ModelsConfig `yaml:"models"`
+	// Hooks 是转发 hook 用的接入码配置（票 66）：只上报用途的接入码，与代
+	// 理自己的 token 分开；不参与代理通道认证。
+	Hooks HooksConfig `yaml:"hooks"`
 }
 
-// loadConfig 装配配置：默认值 → YAML（可选）→ flags 覆盖。flags 用零值
-// 表示“未提供”（路径类空串、数值 0），由调用方保证只传非零覆盖。
-func loadConfig(path string, overrides Config) (Config, error) {
+// HooksConfig 是 agent.yaml 的 hooks 段（票 66）：接入码明文或接入码文件
+// 路径（缺省 ~/.hermes-agent/hooks_token，0600）。两处都不打印、不进日志、
+// 不进审计、不进 Claude Code 的设置文件。
+type HooksConfig struct {
+	Token     string `yaml:"token"`      // hooks 用途的接入码明文（hermes_…，purpose=hooks）
+	TokenFile string `yaml:"token_file"` // 接入码文件路径（可选；多实例与测试用）
+}
+
+// decodeConfig 读配置文件（可选）、剥 BOM、落默认值与词汇校验（票 66 从
+// loadConfig 抽出）：不做 server/token 必填，供 loadConfig 与转发 hook 的
+// loadRelayConfig 共用。
+func decodeConfig(path string) (Config, error) {
 	cfg := Config{
 		MaxSessions: DefaultMaxSessions,
 		ClaudePath:  DefaultClaudePath,
@@ -44,7 +58,9 @@ func loadConfig(path string, overrides Config) (Config, error) {
 		}
 		// WHY 剥 BOM：Windows 编辑器常存 UTF-8 BOM，YAML 解析认不出第一个键。
 		if err := yaml.Unmarshal(bytes.TrimPrefix(raw, []byte("\xEF\xBB\xBF")), &cfg); err != nil {
-			return cfg, fmt.Errorf("failed to parse config %s: %w", path, err)
+			// 不把 yaml 库的原始错误文本带出去：类型不对时它会原样引用配置
+			// 里的值（可能包括 hooks 接入码），而错误会写到 stderr 被界面看到。
+			return cfg, fmt.Errorf("failed to parse config %s: %s", path, sanitizeYAMLError(err))
 		}
 	}
 	if cfg.MaxSessions <= 0 {
@@ -72,6 +88,56 @@ func loadConfig(path string, overrides Config) (Config, error) {
 	// 票 58：模型清单的启动校验（与 security 同款——配置错了就拒绝启动，
 	// 不留一份半可用的清单给远程用户挑）。
 	if err := validateModels(cfg.Models); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+// loadRelayConfig 读转发 hook 用的配置（票 66）：与 loadConfig 同一套解析
+// 与校验，只要求 server 非空，不要求代理 Token（转发只用 hooks 用途的接
+// 入码，代理自己的接入码不参与）。
+func loadRelayConfig(path string) (Config, error) {
+	cfg, err := decodeConfig(path)
+	if err != nil {
+		return cfg, err
+	}
+	if cfg.Server == "" {
+		return cfg, fmt.Errorf("缺少服务器地址：--config 或配置文件的 server 键")
+	}
+	if path != "" {
+		baseDir := filepath.Dir(absPath(path))
+		cfg.Hooks.TokenFile = resolveRelConfigPath(baseDir, cfg.Hooks.TokenFile)
+		cfg.Security.AuditLog = resolveRelConfigPath(baseDir, cfg.Security.AuditLog)
+	}
+	return cfg, nil
+}
+
+// yamlLineRe 从 yaml 库错误文本里只取行号（票 66 审查项 6）。
+var yamlLineRe = regexp.MustCompile(`line (\d+)`)
+
+// sanitizeYAMLError 把 yaml 解析错误收敛成“行号或无行号”的说明：不包含
+// 出错的原始值（错误文本里的值可能是接入码）。
+func sanitizeYAMLError(err error) string {
+	if m := yamlLineRe.FindStringSubmatch(err.Error()); len(m) == 2 {
+		return "YAML 解析失败（第 " + m[1] + " 行）"
+	}
+	return "YAML 解析失败（无行号）"
+}
+
+// resolveRelConfigPath 把配置里的相对路径按 agent.yaml 所在目录解析成绝对
+// 路径（转发进程的工作目录是对话的项目目录，相对路径绝不能落到项目里）。
+func resolveRelConfigPath(baseDir, p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(baseDir, p)
+}
+
+// loadConfig 装配配置：默认值 → YAML（可选）→ flags 覆盖。flags 用零值
+// 表示“未提供”（路径类空串、数值 0），由调用方保证只传非零覆盖。
+func loadConfig(path string, overrides Config) (Config, error) {
+	cfg, err := decodeConfig(path)
+	if err != nil {
 		return cfg, err
 	}
 	// security.max_sessions 在顶层未显式覆盖时生效（票 23）：flags > 顶层

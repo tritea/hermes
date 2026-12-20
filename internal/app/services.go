@@ -329,6 +329,9 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Hooks:        cfg.Hooks,
 		Log:          deps.Log,
 	})
+	// 票 66 方案 E：ingest 先于 agentSvc 构造，自动跟随经函数适配器晚绑定
+	// 到 agentSvc.AutoFollowFromHook；闭包内判 nil，装配完成前不调用。
+	var autoFollow func(ctx context.Context, userID, hookTokenID, localRowID, sessionKey, cwd string)
 	ingestSvc := servicesingest.New(servicesingest.Config{
 		Clock:        deps.Clock,
 		Sessions:     sessionrepo.NewStore(db),
@@ -337,7 +340,12 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Instructions: instructionsSvc,
 		Turns:        turnsSvc,
 		Notices:      noticesSvc,
-		Log:          deps.Log,
+		FollowTrigger: servicesingest.FollowTriggerFunc(func(ctx context.Context, userID, hookTokenID, localRowID, sessionKey, cwd string) {
+			if autoFollow != nil {
+				autoFollow(ctx, userID, hookTokenID, localRowID, sessionKey, cwd)
+			}
+		}),
+		Log: deps.Log,
 	})
 	settingsSvc := servicessettings.New(servicessettings.Config{
 		Clock: deps.Clock,
@@ -413,6 +421,8 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		// ——尽力而为，未接线时只记日志。
 		SecurityAlerts: alertAdapter{svc: noticesSvc},
 	})
+	// 票 66 方案 E：ingest 的 FollowTrigger 晚绑定到刚才构造好的远程助手服务。
+	autoFollow = agentSvc.AutoFollowFromHook
 	// 首次初始化（票 01）：管理员不存在时提供一次性初始化码、状态查询
 	// 与提交接口。用户创建复用 account，登录发行复用 auth。
 	setupSvc, err := servicessetup.New(servicessetup.Config{

@@ -89,3 +89,30 @@ func DefaultPairSessionFile() string {
 	}
 	return filepath.Join(home, agentConfigDirName, "pair_session.json")
 }
+
+// DefaultHooksTokenFile 是 hooks 用途接入码文件的缺省路径（票 66，0600）。
+func DefaultHooksTokenFile() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".hermes-agent", "hooks_token")
+	}
+	return filepath.Join(home, agentConfigDirName, "hooks_token")
+}
+
+// DefaultHooksChoiceFile 是第一次启动询问的选择记录缺省路径（票 66，0600）。
+func DefaultHooksChoiceFile() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".hermes-agent", "hooks_setup.json")
+	}
+	return filepath.Join(home, agentConfigDirName, "hooks_setup.json")
+}
+
+// DefaultHooksBackupDir 是设置文件备份目录的缺省路径（票 66，0700）。
+func DefaultHooksBackupDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".hermes-agent", "backups")
+	}
+	return filepath.Join(home, agentConfigDirName, "backups")
+}

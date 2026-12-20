@@ -401,10 +401,17 @@ const agentReadLimit = 1 << 20
 // （归一冒号/空白/大小写后），替代 CA 链验证。指纹钉扎比 CA 链更严：证书
 // 被任何 CA 签发但指纹不符的中间人一律拒绝。
 func (c *Client) httpTransport() *http.Client {
-	if strings.TrimSpace(c.cfg.ServerFingerprint) == "" {
+	return pinnedHTTPTransport(c.cfg.ServerFingerprint)
+}
+
+// pinnedHTTPTransport 是 HTTP 客户端的包级构造（票 23 的指纹钉扎；票 66
+// 抽成包级供转发 hook 复用，行为不变）：默认不走系统代理；指纹非空时校验
+// 叶子证书 SHA-256（归一冒号/空白/大小写后），替代 CA 链验证。
+func pinnedHTTPTransport(fingerprint string) *http.Client {
+	if strings.TrimSpace(fingerprint) == "" {
 		return &http.Client{Transport: &http.Transport{}}
 	}
-	want := normalizeFingerprint(c.cfg.ServerFingerprint)
+	want := normalizeFingerprint(fingerprint)
 	return &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{
 			// WHY InsecureSkipVerify：指纹钉扎本身就是验证——叶子证书的

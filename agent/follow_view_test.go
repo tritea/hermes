@@ -258,7 +258,9 @@ func TestFollow_UnspawnedEntryUploadsImmediately(t *testing.T) {
 	fake := clock.NewFake(start)
 	m, up := newTestManager(t, func(c *SessionConfig) {
 		c.Clock = fake
-		c.Security.TranscriptWatchInterval = watchInterval
+		// 监视间隔为 0：登记时不启动监视协程，由用例自己逐拍轮询（两者并存
+		// 会同时读写同一个监视器）。
+		c.Security.TranscriptWatchInterval = 0
 		c.WatchForeignGrace = time.Millisecond
 		c.WatchForeignProbation = time.Hour
 		c.WatchExitGrace = 30 * time.Second
@@ -272,7 +274,11 @@ func TestFollow_UnspawnedEntryUploadsImmediately(t *testing.T) {
 		})
 		entry := m.follow[rowID]
 		m.syncFollowEntry(<-m.followSyncs)
-		entry.w.lastPath = entry.w.targetPath()
+		w := m.newWatcher(entry)
+		m.mu.Lock()
+		entry.w = w
+		m.mu.Unlock()
+		w.lastPath = w.targetPath()
 		return entry
 	}
 	direct := register("row-unspawned", true)

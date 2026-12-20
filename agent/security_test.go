@@ -124,6 +124,7 @@ func TestBuildClaudeEnv(t *testing.T) {
 	assert.Contains(t, env, "PATH=/usr/bin")
 	assert.Contains(t, env, "DISABLE_AUTOUPDATER=1")
 	assert.Contains(t, env, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1")
+	assert.Contains(t, env, "HERMES_AGENT_SESSION=1", "票 66：远程助手自己的进程带环境标记")
 	assert.Contains(t, env, "FAKE_CLAUDE_PERMISSIONS=1", "前缀规则放行 FAKE_CLAUDE_*")
 	for _, secret := range []string{"AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "DATABASE_URL", "HERMES_TOKEN", "CUSTOM_SECRET"} {
 		assert.NotContains(t, joined, secret+"=", "密钥类变量 %s 不可见", secret)
@@ -140,10 +141,11 @@ func TestBuildClaudeEnv(t *testing.T) {
 	strict := buildClaudeEnv([]string{"MY_TOOLBOX_FLAG=1"}, DefaultEnvAllow)
 	assert.NotContains(t, strings.Join(strict, "\n"), "MY_TOOLBOX_FLAG")
 
-	// 空宿主环境也有两条固定注入。
+	// 空宿主环境也有三条固定注入。
 	bare := buildClaudeEnv(nil, DefaultEnvAllow)
 	assert.Contains(t, bare, "DISABLE_AUTOUPDATER=1")
 	assert.Contains(t, bare, "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1")
+	assert.Contains(t, bare, "HERMES_AGENT_SESSION=1")
 }
 
 // TestClassifyRisk 代理侧风险分级（票 23）：单一事实源是

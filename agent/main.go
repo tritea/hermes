@@ -53,11 +53,26 @@ func run() int {
 		flagIdentity   = flag.String("identity-file", "", "本机身份密钥路径（默认 ~/.hermes-agent/agent_identity.key）")
 		flagPairedFile = flag.String("paired-devices-file", "", "已配对设备清单路径（默认 ~/.hermes-agent/paired_devices.json）")
 		flagPairSess   = flag.String("pair-session-file", "", "一次性配对会话路径（默认 ~/.hermes-agent/pair_session.json）")
+		// 票 66：本机 hook 开关（不需要 server/token，短路的独立分支）。
+		flagHooks = flag.String("hooks", "", "本机开关：add | remove | status（管理写进 Claude Code 设置文件的转发 hook）")
+		flagYes   = flag.Bool("yes", false, "--hooks add/remove 非交互确认写入")
 	)
 	flag.Var(&folders, "folder", "白名单目录，可重复（权威配置，spec 3 决策 6）")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	// 票 66：转发 hook 与 --hooks 开关（不需要 server/token，短路分支）。
+	if flag.NArg() >= 1 && flag.Arg(0) == "hook" {
+		exe, _ := os.Executable()
+		return runHookRelayGuarded(relayInput{Args: append([]string{"--config", *flagConfig}, flag.Args()...),
+			Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Getenv: os.Getenv, Exe: exe})
+	}
+	if *flagHooks != "" {
+		exe, _ := os.Executable()
+		return runHooksSwitch(hooksSwitchInput{Action: *flagHooks, ConfigPath: *flagConfig, Folders: folders, Yes: *flagYes,
+			Getenv: os.Getenv, Exe: exe, Interactive: stdinIsTerminal()}, os.Stdin, os.Stdout, os.Stderr)
+	}
 
 	// 急停开关（票 23）：不需要 server/token，短路的独立分支。
 	if *flagPause || *flagResume {
@@ -105,6 +120,11 @@ func run() int {
 		return 1
 	}
 	fmt.Printf("claude version: %s\n", versionLine)
+
+	// 票 66：第一次启动问一次要不要把 Hermes 的 hook 加进 Claude Code。
+	exe, _ := os.Executable()
+	promptHooksSetup(hooksSetupInput{ConfigPath: *flagConfig, Config: cfg, Exe: exe, Getenv: os.Getenv,
+		Interactive: stdinIsTerminal()}, os.Stdin, os.Stdout, os.Stderr)
 
 	// 本机审计（票 23）：CLI 缺省 ~/.hermes-agent/audit.jsonl；配置显式
 	// 给了路径（含测试的空串语义由单测自管）以配置为准。

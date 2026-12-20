@@ -146,3 +146,50 @@ func TestLoadConfig_TranscriptWatchProbation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2*time.Second, cfg.Security.TranscriptWatchProbation)
 }
+
+// TestDecodeConfig_HooksSection 票 66：hooks.token 与 hooks.token_file 解析；
+// loadRelayConfig 只要求 server，不要求代理 Token；loadConfig 行为不变。
+func TestDecodeConfig_HooksSection(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(
+		"server: https://x\nfolders:\n  - C:/work\nhooks:\n  token: hermes_hooks\n  token_file: C:/cfg/hooks_token\n"), 0o600))
+
+	cfg, err := loadRelayConfig(path)
+	require.NoError(t, err, "loadRelayConfig 不要求代理 Token")
+	assert.Equal(t, "https://x", cfg.Server)
+	assert.Equal(t, []string{"C:/work"}, cfg.Folders)
+	assert.Equal(t, HooksConfig{Token: "hermes_hooks", TokenFile: "C:/cfg/hooks_token"}, cfg.Hooks)
+
+	_, err = loadConfig(path, Config{})
+	require.Error(t, err, "loadConfig 仍要求代理 Token")
+	assert.Contains(t, err.Error(), "Token")
+
+	// decodeConfig 不做必填校验、落默认值。
+	decoded, err := decodeConfig(path)
+	require.NoError(t, err)
+	assert.Equal(t, DefaultMaxSessions, decoded.MaxSessions)
+	assert.Equal(t, DefaultClaudePath, decoded.ClaudePath)
+
+	// loadRelayConfig 仍要求 server。
+	require.NoError(t, os.WriteFile(path, []byte("token: hermes_agent\n"), 0o600))
+	_, err = loadRelayConfig(path)
+	require.Error(t, err)
+}
+
+// TestDecodeConfig_ParseErrorHidesRawValue 票 66 审查项 6：类型不对时
+// yaml 库的错误文本可能原样带上值（例如接入码）；报错只能给行号/键名。
+func TestDecodeConfig_ParseErrorHidesRawValue(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(
+		"server: https://x\nmax_sessions: super_secret_value\n"), 0o600))
+	_, err := decodeConfig(path)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "super_secret_value", "错误信息不得带出原始值")
+	assert.Contains(t, err.Error(), "行", "给出错行号即可")
+
+	_, err = loadRelayConfig(path)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "super_secret_value")
+}

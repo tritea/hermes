@@ -492,14 +492,16 @@ func bareToolNames(rules []string) []string {
 // 剥离凭据，research §12.3）。
 func buildClaudeEnv(hostEnv []string, allow []string) []string {
 	fold := runtime.GOOS == "windows" // Windows 环境变量名大小写不敏感
-	out := make([]string, 0, len(hostEnv)+2)
+	out := make([]string, 0, len(hostEnv)+3)
 	for _, entry := range hostEnv {
 		key, _, _ := strings.Cut(entry, "=")
 		if envKeyAllowed(key, allow, fold) {
 			out = append(out, entry)
 		}
 	}
-	for _, fixed := range []string{"DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1"} {
+	// 票 66：HERMES_AGENT_SESSION=1 标记远程助手自己起的进程，转发 hook 第一
+	// 道判断据此整段跳过（用户自己配的其他 hook 不受影响）。
+	for _, fixed := range []string{"DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1", hookSessionEnv + "=1"} {
 		fixedKey, _, _ := strings.Cut(fixed, "=")
 		if !envKeyAllowed(fixedKey, allow, fold) || !envHas(out, fixedKey, fold) {
 			out = append(out, fixed)

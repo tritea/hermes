@@ -72,31 +72,54 @@ type NoticeCoordinator interface {
 	NotifyPermissionPromptSeen(ctx context.Context, in notices.PermissionPromptSeenInput) (*model.Notice, error)
 }
 
+// FollowTrigger 是会话登记之后的只读跟随接缝（票 66 方案 E）：四个核心事件
+// 在 registerSession 成功且会话行有 cwd 时调用，由装配层晚绑定到
+// agentserver.AutoFollowFromHook。触发在独立协程里异步执行（ctx 带独立的
+// 短超时、不随请求取消），不阻塞、不影响上报的回应；实现方不返回错误；可为
+// nil（不自动跟随）。
+type FollowTrigger interface {
+	OnHookSessionRegistered(ctx context.Context, userID, hookTokenID, localRowID, sessionKey, cwd string)
+}
+
+// FollowTriggerFunc 把普通函数适配成 FollowTrigger；nil 安全（不做事）。
+type FollowTriggerFunc func(ctx context.Context, userID, hookTokenID, localRowID, sessionKey, cwd string)
+
+// OnHookSessionRegistered 实现 FollowTrigger；函数值为 nil 时直接返回。
+func (f FollowTriggerFunc) OnHookSessionRegistered(ctx context.Context, userID, hookTokenID, localRowID, sessionKey, cwd string) {
+	if f == nil {
+		return
+	}
+	f(ctx, userID, hookTokenID, localRowID, sessionKey, cwd)
+}
+
 // Config 是构造参数。Requests 为 nil 时按“协调不可用”处理：需要等待的
 // 路径也立即回空回应（失败即退回，Claude Code 回到本来的行为）。
 // Instructions、Turns、Notices 同理：各自的送达、窗口与提醒降级为空回应。
+// FollowTrigger 可为 nil：不自动跟随本机对话。
 type Config struct {
-	Clock        clock.Clock
-	Sessions     SessionStore
-	Events       HookEventStore
-	Requests     RequestCoordinator
-	Instructions InstructionClaimer
-	Turns        TurnCoordinator
-	Notices      NoticeCoordinator
-	Log          *slog.Logger
+	Clock         clock.Clock
+	Sessions      SessionStore
+	Events        HookEventStore
+	Requests      RequestCoordinator
+	Instructions  InstructionClaimer
+	Turns         TurnCoordinator
+	Notices       NoticeCoordinator
+	FollowTrigger FollowTrigger
+	Log           *slog.Logger
 }
 
 // Service 是 hook 接收的服务。
 type Service struct {
-	clock        clock.Clock
-	sessions     SessionStore
-	events       HookEventStore
-	requests     RequestCoordinator // 可为 nil：降级为立即回空回应
-	instructions InstructionClaimer // 可为 nil：不送达排队指令
-	turns        TurnCoordinator    // 可为 nil：Stop 登记后立即回空回应
-	notices      NoticeCoordinator  // 可为 nil：提醒分支降级为立即回空回应
-	reportLimit  *ratelimit.Limiter // 每个 Token 每分钟 120 次
-	log          *slog.Logger
+	clock         clock.Clock
+	sessions      SessionStore
+	events        HookEventStore
+	requests      RequestCoordinator // 可为 nil：降级为立即回空回应
+	instructions  InstructionClaimer // 可为 nil：不送达排队指令
+	turns         TurnCoordinator    // 可为 nil：Stop 登记后立即回空回应
+	notices       NoticeCoordinator  // 可为 nil：提醒分支降级为立即回空回应
+	followTrigger FollowTrigger      // 可为 nil：不自动跟随本机对话
+	reportLimit   *ratelimit.Limiter // 每个 Token 每分钟 120 次
+	log           *slog.Logger
 }
 
 // New 按配置构造服务。限流桶随服务一起创建，键按 Token 区分
@@ -106,15 +129,16 @@ func New(cfg Config) *Service {
 		cfg.Log = slog.Default()
 	}
 	return &Service{
-		clock:        cfg.Clock,
-		sessions:     cfg.Sessions,
-		events:       cfg.Events,
-		requests:     cfg.Requests,
-		instructions: cfg.Instructions,
-		turns:        cfg.Turns,
-		notices:      cfg.Notices,
-		reportLimit:  ratelimit.NewLimiter(cfg.Clock, HookReportLimitPerTokenPerMinute, time.Minute),
-		log:          cfg.Log,
+		clock:         cfg.Clock,
+		sessions:      cfg.Sessions,
+		events:        cfg.Events,
+		requests:      cfg.Requests,
+		instructions:  cfg.Instructions,
+		turns:         cfg.Turns,
+		notices:       cfg.Notices,
+		followTrigger: cfg.FollowTrigger,
+		reportLimit:   ratelimit.NewLimiter(cfg.Clock, HookReportLimitPerTokenPerMinute, time.Minute),
+		log:           cfg.Log,
 	}
 }
 

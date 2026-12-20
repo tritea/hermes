@@ -65,6 +65,7 @@ func (s *Service) Ingest(ctx context.Context, in Input) (model.HookResponse, mod
 		return s.finish(ctx, in, eventName, model.HookOutcomeFailed, "", start, model.EmptyHookResponse())
 	}
 	sess := s.registerSession(ctx, in, fresh, patch)
+	s.triggerFollow(ctx, in, eventName, sess)
 	// 本机确认提醒（票 P2-02）在“本地先处理判定”之前分派：pending 请求
 	// 存在恰好说明 PermissionRequest 已经接住了这次确认，去重查询必须
 	// 赶在过期之前看（S1 的过期会把同会话还挂着的请求标成已在本地处理）。
@@ -333,6 +334,46 @@ func (s *Service) registerSession(ctx context.Context, in Input, fresh *model.Cl
 		return nil
 	}
 	return row
+}
+
+// isFollowTriggerEvent 报告事件是否是自动跟随的四个核心事件（票 66 方案 E）：
+// 两个附加提醒事件不触发。
+func isFollowTriggerEvent(eventName string) bool {
+	switch eventName {
+	case model.HookEventUserPromptSubmit, model.HookEventPermissionRequest,
+		model.HookEventStop, model.HookEventSessionEnd:
+		return true
+	}
+	return false
+}
+
+// followTriggerTimeout 是自动跟随触发的独立上限：触发在独立协程里执行，
+// 脱离请求的取消信号，最多占用这么久。
+const followTriggerTimeout = 5 * time.Second
+
+// triggerFollow 在会话登记成功之后通知只读跟随接缝（票 66 方案 E，契约
+// §1.5）：只在四个核心事件、会话行有 cwd 时调用。触发在独立协程里异步
+// 执行，用 context.WithoutCancel 保留请求 ctx 的值但不随请求取消，再带
+// 独立的短超时；不阻塞、不影响上报的回应。实现方不返回错误，恐慌只记日志
+// （失败即退回）。
+func (s *Service) triggerFollow(ctx context.Context, in Input, eventName string, sess *model.ClaudeSession) {
+	if s.followTrigger == nil || sess == nil || sess.CWD == "" || !isFollowTriggerEvent(eventName) {
+		return
+	}
+	trigger := s.followTrigger
+	userID, hookTokenID := in.Token.UserID, in.Token.ID
+	localRowID, sessionKey, cwd := sess.ID, sess.SessionKey, sess.CWD
+	triggerCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), followTriggerTimeout)
+	go func() {
+		defer cancel()
+		defer func() {
+			if r := recover(); r != nil {
+				s.log.Error("follow trigger panicked",
+					"event", eventName, "session_id", localRowID, "err", r)
+			}
+		}()
+		trigger.OnHookSessionRegistered(triggerCtx, userID, hookTokenID, localRowID, sessionKey, cwd)
+	}()
 }
 
 // planSession 把一条事件翻译成“新行 + 改动”：会话状态只写

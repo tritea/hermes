@@ -89,6 +89,15 @@ models:
 # 项目级 .claude/settings.json 不参与（清单按助手上报，没有 cwd），所以标签可能
 # 与实际用的模型不一致；行为由参数值决定，标签错了不影响对话。
 
+# ===== 转发 hook 用的接入码（票 66；整段不写 = 用 --hooks add 时粘贴并存进本机文件） =====
+# `hermes-agent --hooks add` 把 Hermes 的 hook 加进这台电脑的 Claude Code；
+# 这台电脑上、允许的文件夹里的对话就会上报到 Hermes（范围外的不上报）。
+# 转发时用的是下面这枚接入码：网页「接入码」页创建，用途选「hooks」（只上报）。
+# 它与上面的 token（远程助手）不是同一枚；不会写进 Claude Code 的设置文件。
+hooks:
+  token: "hermes_REPLACE_with_hooks_token"   # hooks 用途的 API Token；留空 = 读 token_file
+  token_file: ""                             # 接入码文件路径；空=~/.hermes-agent/hooks_token（--hooks add 粘贴的值存在这里，0600）
+
 # ===== 本机文件说明（security 段的五个路径；默认都在 ~/.hermes-agent/） =====
 # 下面逐项说明：谁创建、何时创建、内容是什么、权限、如何查看/备份/重置。
 # 它们只存在于代理所在电脑，不上传服务器；可用上面 security.* 的同名键改路径。
