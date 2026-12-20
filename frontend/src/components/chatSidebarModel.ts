@@ -1,22 +1,12 @@
-// 聊天式侧栏的纯逻辑（remote-agent 票 45，spec 决策 51）：页签过滤、文件夹
-// 成树（已知会话的目录 ∪ 文件夹索引，按路径嵌套、空目录不出现）、文件夹
-// 里的行视图（已知行 + 仅电脑行、同键去重）与分页停点。组件只渲染这里的
-// 结果；输入数组与对象全程不被改动（不可变约定，单测钉住）。
-import type { AgentFolder, ResumableSession, SessionSummary } from '@/api/schema'
-import { resumableTitle, resumableShortKey } from '@/components/agentPanelModel'
-import {
-  groupLabel,
-  isRemoteSession,
-  pathInSubtree,
-  relativeLabel,
-  sessionActivityISO,
-  type Translate,
-} from '@/components/chatWorkspaceModel'
-import { formatDate } from '@/utils/format'
-
-// SidebarTab 是侧栏的两个页签：聊天（远程来源）与本机对话（hook 来源）。
-// 两者不混在一起（票 45 设计）。
-export type SidebarTab = 'chat' | 'local'
+// 聊天侧栏的纯逻辑（remote-agent 票 45，spec 决策 51；票 68 统一成一种
+// 对话）：文件夹成树（对话的目录 ∪ 文件夹索引，按路径嵌套、空目录不出现）、
+// 文件夹里的行视图（已知对话 + 仅电脑条目，按 conversation_id 合并去重）
+// 与分页停点。组件只渲染这里的结果；输入数组与对象全程不被改动（不可变
+// 约定，单测钉住）。
+import type { Conversation } from '@/api/conversationSchema'
+import type { AgentFolder, ResumableSession } from '@/api/schema'
+import { conversationRowView, mergeConversationRows } from '@/components/conversationModel'
+import { groupLabel, pathInSubtree, type Translate } from '@/components/chatWorkspaceModel'
 
 // normalizePath 目录比较键：分隔符归一到 '/'、去尾斜杠、大小写不敏感
 // （Windows 路径语义，与 chatWorkspaceModel.pathInSubtree 同一口径）。
@@ -25,28 +15,10 @@ export function normalizePath(path: string): string {
   return path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
 }
 
-// sessionFolder 会话归属目录：cwd 缺省回退空串（兜底组，组头文案由组件
+// sessionFolder 对话归属目录：cwd 缺省回退空串（兜底组，组头文案由组件
 // 用 i18n 补）。
-export function sessionFolder(session: SessionSummary): string {
+export function sessionFolder(session: { cwd?: string }): string {
   return session.cwd ?? ''
-}
-
-// sessionsForTab 页签过滤：聊天=远程来源（source=agent）；本机对话=其余
-// （hook 与旧服务端缺键）。全部新数组，输入不改动。
-export function sessionsForTab(sessions: readonly SessionSummary[], tab: SidebarTab): SessionSummary[] {
-  return sessions.filter((session) => (tab === 'chat' ? isRemoteSession(session) : !isRemoteSession(session)))
-}
-
-// assistantSessions 聊天页签的已知行按选中助手过滤（票 52）：token_name 是
-// 会话的助手归属，与工作台按 token 名对照同一把尺子。tokenName 为空（旧
-// 服务端缺键/没有助手上下文）不过滤——无法区分就不做猜测。全部新数组，
-// 输入不被改动。
-export function assistantSessions(
-  sessions: readonly SessionSummary[],
-  tokenName: string,
-): SessionSummary[] {
-  if (tokenName === '') return [...sessions]
-  return sessions.filter((session) => (session.token_name ?? '') === tokenName)
 }
 
 // folderCoveredBy 目录是否落在任一允许根的子村里（票 52）：与 pathInSubtree
@@ -60,14 +32,13 @@ export function folderCoveredBy(folders: readonly string[], path: string): boole
 // 目录 ∪ 本页已知会话的目录；同一目录两种拼写（大小写/分隔符）只算一次，
 // 保留首次出现的原样路径。
 //
-// 计数只数“本页已知行”，不抄索引计数（评审）：索引用的是电脑上的全部
-// 记录（hook 会话也在内），聊天页签只渲染远程行——抄过来会出现“文件夹写着
-// 7、展开只有 2”。聊天页签的徽标改用该目录首屏加载后的服务端 total（组件
-// 负责），模型给的这个 count 只在“本机对话”页签直接展示（那一页的行本来
-// 就是全量已知行，不会再变）。输出按归一路径排序。
+// 计数只数已加载的对话行（索引先记 0，只为让目录出现），不抄索引计数
+// （评审）：索引用的是电脑上的全部记录，与已加载的对话行数不同。展开后的
+// 徽标改用接口回应里的 total（组件负责）；模型给的这个 count 用于首屏、
+// 范围外与兜底目录的行数展示。输出按归一路径排序。
 export function folderEntries(
   index: readonly AgentFolder[],
-  sessions: readonly SessionSummary[],
+  sessions: readonly { cwd?: string }[],
 ): AgentFolder[] {
   const byKey = new Map<string, AgentFolder>()
   // 索引先建目录（计数从 0 起，只表示“这个目录要出现”）。
@@ -294,35 +265,12 @@ export function compactFolderTree(
   return compact(nodes)
 }
 
-// hookSessionKeys 已加载的 hooks 会话键（source ≠ agent，去空）：聊天页签
-// 的兜底过滤用（票 47）——可续开扫描会把 hook 会话的 transcript 也列出来
-// （服务端升级前），这些条目归“本机对话”，不该在聊天页签冒充可接管的历史
-// （点进去也没有可进入的会话行）。输入数组不被改动。
-export function hookSessionKeys(sessions: readonly SessionSummary[]): Set<string> {
-  const keys = new Set<string>()
-  for (const session of sessions) {
-    if (isRemoteSession(session)) continue
-    if (session.session_key !== undefined && session.session_key !== '') keys.add(session.session_key)
-  }
-  return keys
-}
-
-// knownSessionKeys 已知远程会话的会话键集合（去空）：用于把“电脑上还有
-// 记录”的已知行识别出来（可“继续对话”也可“复制一份”），以及同键去重。
-export function knownSessionKeys(sessions: readonly SessionSummary[]): Set<string> {
-  const keys = new Set<string>()
-  for (const session of sessions) {
-    if (session.session_key !== undefined && session.session_key !== '') keys.add(session.session_key)
-  }
-  return keys
-}
-
-// SidebarRowView 是一行会话的展示视图：把判定与文案一次拼好，模板只渲染。
-// kind=known 是 Hermes 已知的会话行（点开继续）；kind=computer 是只在电脑
-// 上有记录的对话（点开接管/复制）。onComputer 标记已知行在电脑上仍有记录
-// （多给一个“复制一份”动作）。票 55 的行解剖：active 只管活跃圆点（运行
-// 中与等你确认都算活跃，票 55 审查 ④）、showKey 只在同名会话旁为真——
-// 状态词/待处理数/助手名不再进侧栏行。
+// SidebarRowView 是一行对话的展示视图：把判定与文案一次拼好，模板只渲染。
+// kind=known 是 Hermes 已知的对话行（点开直接进入）；kind=computer 是只在
+// 电脑上有记录的对话（点开时建只读跟随行再进入）。driver 是服务器算的
+// “谁在驱动”（chatConversation.state.* 的取值，票 68 规划 §3 C2）；
+// agentOnline 是服务器给的 driver.agent_online（状态词据此回退“没在跑”，
+// 组件不写死在线）。
 export interface SidebarRowView {
   key: string
   kind: 'known' | 'computer'
@@ -333,145 +281,28 @@ export interface SidebarRowView {
   showKey: boolean
   state: string
   active: boolean
-  remote: boolean
+  driver: string
+  agentOnline: boolean
   onlyComputer: boolean
   onComputer: boolean
   cancellable: boolean
   time: string
   timeTitle: string
-  known: SessionSummary | null
+  known: Conversation | null
   resumable: ResumableSession | null
 }
 
-// activityValue 活动时刻毫秒值：解析不出（或都缺）返回 0，排序沉底。
-function activityValue(session: SessionSummary): number {
-  const iso = sessionActivityISO(session)
-  if (iso === '') return 0
-  const parsed = Date.parse(iso)
-  return Number.isNaN(parsed) ? 0 : parsed
-}
-
-// byActivityDesc 组内排序：最近活动倒序，并列按 id 字典序（输出确定）。
-function byActivityDesc(a: SessionSummary, b: SessionSummary): number {
-  return activityValue(b) - activityValue(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-}
-
-// byCreatedDesc 电脑条目排序：最近创建的在前，并列按会话 ID（输出确定）。
-function byCreatedDesc(a: ResumableSession, b: ResumableSession): number {
-  const ta = Date.parse(a.created_at ?? '')
-  const tb = Date.parse(b.created_at ?? '')
-  const va = Number.isNaN(ta) ? 0 : ta
-  const vb = Number.isNaN(tb) ? 0 : tb
-  return vb - va || (a.session_id < b.session_id ? -1 : a.session_id > b.session_id ? 1 : 0)
-}
-
-// timeParts 时间取值：空串不渲染；悬停给绝对时刻（与既有列表行同一契约）。
-function timeParts(iso: string, now: Date, t: Translate): { time: string; timeTitle: string } {
-  if (iso === '') return { time: '', timeTitle: '' }
-  return { time: relativeLabel(iso, now, t), timeTitle: formatDate(iso) }
-}
-
-// sessionRowTitle 会话行的标题（票 55，spec 决策 65）：有标题用标题，没有
-// 用对话的第一句话（可续开扫描带回的摘要，仅当电脑上有同键记录时拿得到，
-// 不为它发新请求），再没有叫“未命名对话”。项目名不再当侧栏行标题——同一
-// 文件夹里的会话全叫项目名分不出谁是谁。
-function sessionRowTitle(session: SessionSummary, firstMessage: string, t: Translate): string {
-  if (session.title !== undefined && session.title !== '') return session.title
-  if (firstMessage !== '') return firstMessage
-  return t('agentPanel.untitledSession')
-}
-
-// knownRow 已知会话行的视图。
-function knownRow(session: SessionSummary, matched: ResumableSession | undefined, now: Date, t: Translate): SidebarRowView {
-  const state = session.state ?? 'idle'
-  const iso = sessionActivityISO(session)
-  const { time, timeTitle } = timeParts(iso, now, t)
-  return {
-    key: `known-${session.id}`,
-    kind: 'known',
-    id: session.id,
-    title: sessionRowTitle(session, matched?.summary ?? '', t),
-    summary: matched?.summary ?? '',
-    shortKey: session.short_key,
-    showKey: false, // 同名判定在 folderRows 里按文件夹整表补
-    state,
-    // 活跃（票 55 审查 ④）：running 与 waiting（等你确认）都给圆点；
-    // waiting 的圆点在行组件里换警示色。
-    active: state === 'running' || state === 'waiting',
-    remote: isRemoteSession(session),
-    onlyComputer: false,
-    onComputer: matched !== undefined,
-    // 行级停止（票 32 语义随迁）：活动（running/waiting）的远程行才有止损键。
-    cancellable: isRemoteSession(session) && (state === 'running' || state === 'waiting'),
-    time,
-    timeTitle,
-    known: session,
-    resumable: matched ?? null,
-  }
-}
-
-// computerRow 只在电脑上有记录的行（票 45）。票 47 纠正语义：interactive
-// 是“终端交互会话”（true=不是代理托管、续开要分叉），不是“Hermes 认得
-// 它”。电脑条目没有 Hermes 会话行 ID（进入对话只能按行 ID 找），所以动作
-// 只有接管/复制——无论 interactive 取什么值都标“仅电脑”，不存在“继续”。
-function computerRow(item: ResumableSession, now: Date, t: Translate): SidebarRowView {
-  const { time, timeTitle } = timeParts(item.created_at ?? '', now, t)
-  return {
-    key: `computer-${item.session_id}`,
-    kind: 'computer',
-    id: item.session_id,
-    title: resumableTitle(item, t),
-    summary: item.summary ?? '',
-    shortKey: resumableShortKey(item.session_id),
-    showKey: false, // 同名判定在 folderRows 里按文件夹整表补
-    state: '',
-    active: false,
-    remote: true,
-    onlyComputer: true,
-    onComputer: false,
-    cancellable: false,
-    time,
-    timeTitle,
-    known: null,
-    resumable: item,
-  }
-}
-
-// folderRows 合成一个文件夹的行（票 45）：已知行按活动倒序在前；只在电脑
-// 上有记录的条目按时间倒序在后。同一会话键同时出现在两处时只显示一条
-// （去重到已知行，并挂上电脑上的那条以便“复制一份”）。
-//
-// hiddenKeys 是已加载 hooks 会话的会话键（票 47 兜底）：命中的电脑条目
-// 直接不参与（服务端升级前扫描会把 hook transcript 混进来）。只影响电脑
-// 条目，已知行照常。
-//
-// 票 55：短标识只在同名会话旁显示——文件夹内标题出现两次及以上的行
-// showKey 置真（判据按文件夹整表数，渲染在 ChatSidebarRow）。
+// folderRows 合成一个文件夹的行（票 68 统一对话）：已知对话行按接口顺序
+// 在前（服务端已按 updated_at 倒序），扫描条目按 conversation_id 并到对应
+// 行上；没有 conversation_id 的条目成“只在电脑上”的电脑行，按创建时间
+// 倒序在后。同名会话的短标识整表判定在 mergeConversationRows 里做。
 export function folderRows(
-  known: readonly SessionSummary[],
+  known: readonly Conversation[],
   page: readonly ResumableSession[],
   now: Date,
   t: Translate,
-  hiddenKeys: ReadonlySet<string> = new Set(),
 ): SidebarRowView[] {
-  const visible = page.filter((item) => !hiddenKeys.has(item.session_id))
-  const byKey = new Map<string, ResumableSession>()
-  for (const item of visible) byKey.set(item.session_id, item)
-  const matched = new Set<string>()
-  const knownRows = [...known].sort(byActivityDesc).map((session) => {
-    const key = session.session_key ?? ''
-    const item = key === '' ? undefined : byKey.get(key)
-    if (item !== undefined) matched.add(item.session_id)
-    return knownRow(session, item, now, t)
-  })
-  const computerRows = visible
-    .filter((item) => !matched.has(item.session_id))
-    .sort(byCreatedDesc)
-    .map((item) => computerRow(item, now, t))
-  const rows = [...knownRows, ...computerRows]
-  const titleCounts = new Map<string, number>()
-  for (const row of rows) titleCounts.set(row.title, (titleCounts.get(row.title) ?? 0) + 1)
-  return rows.map((row) => ({ ...row, showKey: row.shortKey !== '' && (titleCounts.get(row.title) ?? 0) > 1 }))
+  return mergeConversationRows(known, page, now, t)
 }
 
 // pageHasMore 分页停点（票 45）：offset + 本页条数 >= total 即到底。
@@ -485,27 +316,7 @@ export function nextOffset(page: { offset: number; items: readonly unknown[] }):
   return page.offset + page.items.length
 }
 
-// —— 票 55：助手行与递归渲染段 ——
-
-// assistantSessionCount 助手行“N 个对话”的 N（票 55）：该助手名下已知的
-// 远程对话数——会话列表首页现成的 token_name 字段对照助手名，不新增请求。
-// 输入数组不被改动。
-export function assistantSessionCount(sessions: readonly SessionSummary[], agentName: string): number {
-  if (agentName === '') return 0
-  return sessions.filter((session) => isRemoteSession(session) && (session.token_name ?? '') === agentName).length
-}
-
-// assistantActiveCount 助手行“M 个进行中”的活跃口径（票 55 审查 ④）：
-// running 与 waiting（等你确认）都算进行中——只靠助手的 running_sessions
-// 快照会漏掉等你确认的对话。与快照取大由组件负责（快照是权威总数，首页
-// 分页可能只看到其中一部分）。
-export function assistantActiveCount(sessions: readonly SessionSummary[], agentName: string): number {
-  if (agentName === '') return 0
-  return sessions.filter(
-    (session) => isRemoteSession(session) && (session.token_name ?? '') === agentName &&
-      (session.state === 'running' || session.state === 'waiting'),
-  ).length
-}
+// —— 票 55：递归渲染段 ——
 
 // —— 票 60：置顶组“打开着的对话”（GLOSSARY：running/waiting/idle 都算
 //    ——空闲的也占着一个并发名额，直到被“结束”）——
@@ -515,28 +326,32 @@ export function isOpenState(state: string): boolean {
   return state === 'running' || state === 'waiting' || state === 'idle'
 }
 
-// openConversationRows 置顶组的行视图：运行中/等你确认在前、空闲在后（活
-// 跃的行最可能是用户要处理的），组内按最近活动倒序；行解剖与树的已知行
-// 同源（knownRow：标题回退、活跃圆点、时间、cancellable），短标识的同名
-// 判定按组整表补。matchedByKey 是目录分页里的电脑条目（键 = 会话键）：
-// 与树同一做法按 session_key 匹配，没改名的网页对话仍能拿第一句话当标
-// 题；拿不到就保持现状（不为它另发请求）。全部新数组/新对象，输入不被
-// 改动。
+// openConversationRows 置顶组的行视图（票 68：数据源是统一对话列表的
+// {agent_id, open: 1}）：state 为 running/waiting 的在前、空闲在后（活跃
+// 的行最可能是用户要处理的），组内按最近更新时间（driver.updated_at，
+// 缺省回退 created_at）倒序；行视图与树同源（conversationRowView），短
+// 标识的同名判定按组整表补。matchedByKey 是目录分页里的电脑条目（键 =
+// conversation_id）：与树同一做法按对话匹配，没改名的对话仍能拿第一句话
+// 当标题；拿不到就保持现状（不为它另发请求）。全部新数组/新对象，输入
+// 不被改动。
 export function openConversationRows(
-  sessions: readonly SessionSummary[],
+  sessions: readonly Conversation[],
   now: Date,
   t: Translate,
   matchedByKey: ReadonlyMap<string, ResumableSession> = new Map(),
 ): SidebarRowView[] {
-  const rankOf = (session: SessionSummary): number =>
+  const rankOf = (session: Conversation): number =>
     session.state === 'running' || session.state === 'waiting' ? 0 : 1
-  const matchedOf = (session: SessionSummary): ResumableSession | undefined => {
-    const key = session.session_key ?? ''
-    return key === '' ? undefined : matchedByKey.get(key)
+  const activityValue = (session: Conversation): number => {
+    const iso = session.driver.updated_at !== '' ? session.driver.updated_at : session.created_at
+    const parsed = Date.parse(iso)
+    return Number.isNaN(parsed) ? 0 : parsed
   }
+  const byActivityDesc = (a: Conversation, b: Conversation): number =>
+    activityValue(b) - activityValue(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   const rows = [...sessions]
     .sort((a, b) => rankOf(a) - rankOf(b) || byActivityDesc(a, b))
-    .map((session) => knownRow(session, matchedOf(session), now, t))
+    .map((session) => conversationRowView(session, matchedByKey.get(session.id), now, t))
   const titleCounts = new Map<string, number>()
   for (const row of rows) titleCounts.set(row.title, (titleCounts.get(row.title) ?? 0) + 1)
   return rows.map((row) => ({ ...row, showKey: row.shortKey !== '' && (titleCounts.get(row.title) ?? 0) > 1 }))
@@ -553,6 +368,8 @@ export interface SectionData {
   loaded: boolean
   hasMore: boolean
   expandable: boolean
+  // stale 扫描页是远程助手离线时的最后快照（票 68 审查）：目录下给说明。
+  stale: boolean
 }
 
 // TreeSection 是递归渲染的一个文件夹段（票 55）：folder 行 +（展开时的）
@@ -568,6 +385,7 @@ export interface TreeSection {
   loading: boolean
   loaded: boolean
   hasMore: boolean
+  stale: boolean
   children: TreeSection[]
 }
 
@@ -599,6 +417,7 @@ export function sectionTree(
       loading: data.loading,
       loaded: data.loaded,
       hasMore: data.hasMore,
+      stale: data.stale,
       children: isOpen ? sectionTree(node.children, expanded, depth + 1, resolve) : [],
     })
   }

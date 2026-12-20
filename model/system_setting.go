@@ -133,4 +133,8 @@ type ClaudeSessionView struct {
 	// （本机行或只读跟随行）；代理行（view_only=false）为 nil，不适用。
 	// 读视图层拼装，库里没有对应列。
 	Interject *InterjectView
+	// Conversation 是对话的读取模型（票 68）：详情读取时补齐，把同一会话
+	// 键下的网页行与本机行归成一条对话（任一行 ID 打开得到同一份块）。
+	// 读视图层拼装，库里没有对应列。
+	Conversation *ConversationView
 }

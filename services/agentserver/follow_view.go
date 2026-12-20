@@ -154,6 +154,11 @@ func (s *Service) followTarget(ctx context.Context, userID string, in FollowInpu
 	if purpose != model.APITokenPurposeHooks {
 		return "", "", "", "", "", services.NewError(409, model.CodeConflict, "这不是本机对话，不能按本机对话跟随")
 	}
+	if local.AgentID != "" {
+		// 子代理行（agent_id 非空）是独立对话，不走本机对话跟随入口，
+		// 避免建出的跟随行把子代理并进主会话。
+		return "", "", "", "", "", services.NewError(409, model.CodeConflict, "子代理的对话不能这样打开")
+	}
 	return local.SessionKey, local.CWD, local.ProjectName, local.Title, local.ID, nil
 }
 

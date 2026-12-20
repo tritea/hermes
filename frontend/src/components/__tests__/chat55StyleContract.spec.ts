@@ -162,7 +162,8 @@ describe('票 55 审查样式契约', () => {
     const steps = read('components/ChatToolStepsBlock.vue')
     expect(steps).not.toContain('color: var(--ink-4)')
 
-    for (const rel of ['components/ChatActionPanel.vue', 'components/ChatNewConversationPanel.vue']) {
+    // 票 68 起动作面板与侧栏菜单分别由 ChatConversationActions.vue、ChatSidebarMenu.vue 承担。
+    for (const rel of ['components/ChatConversationActions.vue', 'components/ChatSidebarMenu.vue', 'components/ChatNewConversationPanel.vue']) {
       const src = read(rel)
       expect(src, rel).not.toContain('var(--fs-11)')
       expect(src, rel).not.toContain('color: var(--ink-4)')

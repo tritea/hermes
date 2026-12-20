@@ -119,6 +119,10 @@ defineOptions({ name: 'ChatFolderNode' })
         @stop="emit('stop', row)"
         @end="emit('end', row)"
       />
+      <!-- 票 68 审查：扫描页是离线时的最后快照（stale=true）时给一句说明。 -->
+      <p v-if="section.stale" class="chat-folder__note" data-testid="chat-folder-stale">
+        {{ t('chatConversation.staleScanNote') }}
+      </p>
       <p v-if="section.loading" class="chat-folder__note" data-testid="chat-folder-loading">
         {{ t('chatSidebar.loadingMore') }}
       </p>

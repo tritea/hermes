@@ -197,7 +197,7 @@ describe('侧栏全屏钮的落位（只有第一层标题栏那一颗）', () =
     const testIdOf = (el: Element): string => el.getAttribute('data-testid') ?? ''
     expect(testIdOf(children[0]!)).toBe('chat-agent-back')
     expect(testIdOf(children[1]!)).toBe('chat-agent-title')
-    expect(children[2]!.className).toContain('chat-sidebar__menu-wrap')
+    expect(children[2]!.className).toContain('chat-sidebar-menu__wrap')
     expect(header.find('[data-testid="chat-tree-fullscreen"]').exists(), '第二层头部没有全屏钮').toBe(false)
     // 标题栏那颗仍在：进入助手后同屏恰好一颗。
     expect(wrapper.findAll('button.chat-fullscreen')).toHaveLength(1)

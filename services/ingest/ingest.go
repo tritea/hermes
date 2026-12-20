@@ -14,6 +14,7 @@ import (
 	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/clock"
 	"git.podcode.net/podcode/hermes/pkg/ratelimit"
+	"git.podcode.net/podcode/hermes/pkg/realtime"
 	"git.podcode.net/podcode/hermes/services"
 	"git.podcode.net/podcode/hermes/services/instructions"
 	"git.podcode.net/podcode/hermes/services/notices"
@@ -29,6 +30,10 @@ const HookReportLimitPerTokenPerMinute = 120
 // 全部方法带属主条件，唯一键是 (api_token_id, session_key, agent_id)。
 type SessionStore interface {
 	UpsertClaudeSessionByKey(ctx context.Context, fresh *model.ClaudeSession, patch model.ClaudeSessionPatch) (*model.ClaudeSession, bool, error)
+	// GetClaudeSessionByKey 按唯一键取属主的一条会话（票 68 审查第 14 条：
+	// 读 prior 行判断状态/last_event_at 是否变化 → session.updated 事件）。
+	// 查不到返回 model.ErrNotFound（新建路径的常态）。
+	GetClaudeSessionByKey(ctx context.Context, userID, tokenID, sessionKey, agentID string) (*model.ClaudeSession, error)
 }
 
 // HookEventStore 是入口记录的仓储能力，由 repository/hookevent.Store 实现。
@@ -105,7 +110,19 @@ type Config struct {
 	Turns         TurnCoordinator
 	Notices       NoticeCoordinator
 	FollowTrigger FollowTrigger
-	Log           *slog.Logger
+	// Feed 是用户事件流的写入能力（票 68 审查第 14 条）：会话新建或
+	// state/last_event_at 变化时发一条 session.updated。缺省不发。
+	Feed FeedAppender
+	// Bus 是进程内事件总线（pkg/realtime）：Feed.Append 提交后往它发一条
+	// 唤醒。缺省不发。
+	Bus *realtime.Bus
+	Log *slog.Logger
+}
+
+// FeedAppender 是用户事件流的写入能力，由 services/userfeed.Service 实现
+// （接口定义在使用方，与 agentserver 的 FeedAppender 同形）。
+type FeedAppender interface {
+	Append(ctx context.Context, userID string, typ model.UserEventType, refID string, payload map[string]any) (model.UserEvent, error)
 }
 
 // Service 是 hook 接收的服务。
@@ -118,6 +135,8 @@ type Service struct {
 	turns         TurnCoordinator    // 可为 nil：Stop 登记后立即回空回应
 	notices       NoticeCoordinator  // 可为 nil：提醒分支降级为立即回空回应
 	followTrigger FollowTrigger      // 可为 nil：不自动跟随本机对话
+	feed          FeedAppender       // 可为 nil：不发 session.updated
+	bus           *realtime.Bus      // 可为 nil：不唤醒事件总线
 	reportLimit   *ratelimit.Limiter // 每个 Token 每分钟 120 次
 	log           *slog.Logger
 }
@@ -137,6 +156,8 @@ func New(cfg Config) *Service {
 		turns:         cfg.Turns,
 		notices:       cfg.Notices,
 		followTrigger: cfg.FollowTrigger,
+		feed:          cfg.Feed,
+		bus:           cfg.Bus,
 		reportLimit:   ratelimit.NewLimiter(cfg.Clock, HookReportLimitPerTokenPerMinute, time.Minute),
 		log:           cfg.Log,
 	}

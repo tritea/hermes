@@ -3,6 +3,7 @@
 // 字符串收——服务端新增类型时旧前端只是忽略它，不能让解析失败把
 // 长轮询打进退避循环；分发时按已知类型走各自分支。
 import { z } from 'zod'
+import { conversationSchema } from '@/api/conversationSchema'
 
 export const envelopeSchema = z.object({
   success: z.boolean(),
@@ -449,6 +450,9 @@ export const sessionDetailSchema = sessionSummarySchema.extend({
   // 票 67：插话块（只读形态才有值；非只读的代理行服务端回 null，旧服务端
   // 缺键同样按 null 收——没有输入框的既有行为不变）。
   interject: interjectSchema.nullable().default(null).optional(),
+  // 票 68：统一对话块（§2.3；老服务端缺键/无归属助手按 null 收，存量
+  // fixture 不补也能通过）。
+  conversation: conversationSchema.nullable().default(null).optional(),
 })
 
 export const sessionsListSchema = z.object({
@@ -546,6 +550,8 @@ export const resumableSessionSchema = z.object({
   created_at: z.string().default('').optional(),
   interactive: z.boolean().default(false).optional(),
   folder: z.string().default('').optional(),
+  // 票 68（§2.2）：该会话键对应对话的规范行 ID；null = 只在电脑上。
+  conversation_id: z.string().nullable().default(null).optional(),
 })
 
 // 新建/续开的回应（POST /agent/sessions、POST /agent/sessions/resume）：
@@ -578,6 +584,10 @@ export const resumablePageSchema = z.object({
   total: z.number().default(0),
   offset: z.number().default(0),
   limit: z.number().default(0),
+  // 票 68（§2.2）：stale=代理离线、回的是最后一次扫描快照；scanned_at 是
+  // 那次扫描时刻。旧服务端缺键按 false / 空串收。
+  stale: z.boolean().default(false).optional(),
+  scanned_at: z.string().default('').optional(),
 })
 
 export const agentDirPageSchema = z.object({

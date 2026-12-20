@@ -64,6 +64,23 @@ type AgentSessionAdmin interface {
 	// last_event_at 最新的在前（票 67 插话的本机行解析：页面行是只读跟随行
 	// 时按会话键找本机行；多个 hooks 接入码同键多行时取最近的一条）。
 	ListHookRowsBySessionKey(ctx context.Context, userID, sessionKey string) ([]model.ClaudeSession, error)
+	// ListWebRowsByToken 列出属主某代理 Token 名下 agent_id 为空的联网页行
+	// （含只读跟随行，票 68 可续开的 conversation_id 解析）。
+	ListWebRowsByToken(ctx context.Context, userID, tokenID string) ([]model.ClaudeSession, error)
+	// ListHookRowsLinkedToToken 列出被该 Token 网页行 follows_session_id
+	// 指向的本机行（票 68）。
+	ListHookRowsLinkedToToken(ctx context.Context, userID, tokenID string) ([]model.ClaudeSession, error)
+	// ListUnlinkedHookRows 列出没有任何跟随行指向的 hooks 主行（票 68）。
+	ListUnlinkedHookRows(ctx context.Context, userID string) ([]model.ClaudeSession, error)
+	// ListHookMainRows 列出属主全部 hooks 主行（agent_id 为空，票 68 审查
+	// 第 4 条：统一归属规则按归属助手筛选本机成员）。
+	ListHookMainRows(ctx context.Context, userID string) ([]model.ClaudeSession, error)
+	// ListFollowRowsByUser 列出属主全部带 follows_session_id 指向的网页行，
+	// 最新创建的在前（票 68 审查第 4 条）。
+	ListFollowRowsByUser(ctx context.Context, userID string) ([]model.ClaudeSession, error)
+	// ListHookSubAgentRows 列出属主 hooks 用途的子代理行（agent_id 非空，
+	// 票 68 审查第 8 条：指向子代理行的跟随行不并进主会话）。
+	ListHookSubAgentRows(ctx context.Context, userID string) ([]model.ClaudeSession, error)
 	// CreateViewOnlyRow 插入只读跟随行（票 65）：撞唯一键时回读既有行并返回
 	// created=false（不改既有行）。
 	CreateViewOnlyRow(ctx context.Context, row *model.ClaudeSession) (*model.ClaudeSession, bool, error)

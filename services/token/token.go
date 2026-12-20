@@ -58,6 +58,9 @@ type Config struct {
 	Settings  SettingsReader
 	Audit     AuditRecorder
 	Tx        Transactor
+	// OnRevoked 是令牌成功撤销后的回调（票 68 审查第 7 条：清理该令牌的
+	// 可续开扫描快照）。可选；由装配层晚绑定到 agentserver。
+	OnRevoked func(tokenID string)
 	Log       *slog.Logger
 }
 
@@ -70,6 +73,7 @@ type Service struct {
 	settings  SettingsReader
 	audit     AuditRecorder
 	tx        Transactor
+	onRevoked func(tokenID string)
 	log       *slog.Logger
 }
 
@@ -86,6 +90,7 @@ func New(cfg Config) *Service {
 		settings:  cfg.Settings,
 		audit:     cfg.Audit,
 		tx:        cfg.Tx,
+		onRevoked: cfg.OnRevoked,
 		log:       cfg.Log,
 	}
 }

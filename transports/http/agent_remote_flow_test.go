@@ -598,14 +598,15 @@ func TestAgentResumeSession_ImportHistoryFlag(t *testing.T) {
 }
 
 // 可续开查询：HTTP 等待 WS 往返；interactive 由服务端按“是否存在 purpose=agent
-// Token 名下的同键会话行”计算，不采信代理上报。hook 归属的条目整条剔除（票 47，
-// spec 决策 53：hook 会话归「本机对话」，不进聊天页签的可续开列表）。
+// Token 名下的同键会话行”计算，不采信代理上报。票 68：不再剔除 hook 归属的
+// 条目，每条标注 conversation_id（有跟随行/本机行=规范行 ID，没有为 null）。
 func TestAgentResumable_QueryReportAndInteractive(t *testing.T) {
 	k := testkit.New(t)
 	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "resumable@example.com")
-	// 代理托管的会话行 → interactive=false（原地续开）。
+	// 代理托管的会话行 → interactive=false（原地续开），conversation_id 是它。
 	seedAgentTokenSession(t, k, userID, "row-agent-owned", "agent-sid", tokenID)
-	// hook 记录的终端会话行 → interactive=true（必须分叉）。
+	// hook 记录的终端会话行 → interactive=true（必须分叉）；无跟随行但目录
+	// 被该助手覆盖 → conversation_id 是本机行。
 	hookPlain := k.CreateAPIToken("本机 hook")
 	hookTokenID := agentTokenRowID(t, k, hookPlain[len("hermes_"):][:12])
 	seedAgentTokenSession(t, k, userID, "row-hook-owned", "hook-sid", hookTokenID)
@@ -637,25 +638,28 @@ func TestAgentResumable_QueryReportAndInteractive(t *testing.T) {
 	env := decodeEnvelope(t, <-done)
 	require.True(t, env.Success)
 	var items []struct {
-		SessionID   string `json:"session_id"`
-		DisplayName string `json:"display_name"`
-		Summary     string `json:"summary"`
-		CreatedAt   string `json:"created_at"`
-		Interactive bool   `json:"interactive"`
-		Folder      string `json:"folder"`
+		SessionID      string  `json:"session_id"`
+		DisplayName    string  `json:"display_name"`
+		Summary        string  `json:"summary"`
+		CreatedAt      string  `json:"created_at"`
+		Interactive    bool    `json:"interactive"`
+		Folder         string  `json:"folder"`
+		ConversationID *string `json:"conversation_id"`
 	}
 	require.NoError(t, json.Unmarshal(env.Data, &items))
-	// hook-sid 虽被代理报上来，但服务端按 purpose=hooks 的归属行把它剔除（票 47）。
-	require.Len(t, items, 2)
+	require.Len(t, items, 3, "票 68：hook 归属的条目不再剔除")
 	assert.Equal(t, "agent-sid", items[0].SessionID)
 	assert.False(t, items[0].Interactive, "代理托管的会话原地续开")
 	assert.Equal(t, "代理会话", items[0].DisplayName)
 	assert.Equal(t, "2026-12-09T10:00:00Z", items[0].CreatedAt)
 	assert.Equal(t, remoteFolder, items[0].Folder, "folder 按报告逐条透传（票 13）")
-	for _, item := range items {
-		assert.NotEqual(t, "hook-sid", item.SessionID, "hook 归属的条目不进可续开列表（票 47）")
-	}
-	assert.True(t, items[1].Interactive, "未记录的会话按终端交互会话处理")
+	require.NotNil(t, items[0].ConversationID)
+	assert.Equal(t, "row-agent-owned", *items[0].ConversationID)
+	assert.True(t, items[1].Interactive, "hook 终端会话必须分叉")
+	require.NotNil(t, items[1].ConversationID)
+	assert.Equal(t, "row-hook-owned", *items[1].ConversationID, "只有本机行时规范行是本机行")
+	assert.True(t, items[2].Interactive, "未记录的会话按终端交互会话处理")
+	assert.Nil(t, items[2].ConversationID, "没有任何行的条目 conversation_id 为 null")
 }
 
 // 可续开查询的拒绝：白名单外目录 409，不下发查询帧。
@@ -761,6 +765,19 @@ func TestAgentFollow_Flow(t *testing.T) {
 	authenticate(t, ws, plain)
 	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
 	waitAnnounced(t, k, tokenID)
+	// 票 68 审查第 3、5 条：announce 触发一轮按助手的补齐，它会为已播种的
+	// 本机行建跟随行并下发 session.follow。消费补齐帧后，后续的
+	// readAgentFrame 只会读到显式 follow 的帧。
+	var backfillFrame agentFrame
+	require.Eventually(t, func() bool {
+		f, err := readAgentFrame(t, ws)
+		if err != nil {
+			return false
+		}
+		backfillFrame = f
+		return f.Type == "session.follow"
+	}, 3*time.Second, 10*time.Millisecond, "补齐协程应下发 session.follow")
+	_ = backfillFrame
 
 	type followResult struct {
 		FollowSessionID string `json:"follow_session_id"`

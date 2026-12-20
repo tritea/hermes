@@ -30,6 +30,12 @@ const router = useRouter()
 
 const sessionID = computed(() => (typeof route.params.id === 'string' ? route.params.id : ''))
 const session = ref<SessionDetail | null>(null)
+// chatTargetID 打开对话的落点（票 68）：详情 conversation 块的规范行 ID；
+// 旧服务端缺块/无值回退当前行 ID。
+const chatTargetID = computed(() => {
+  const canonical = session.value?.conversation?.id ?? ''
+  return canonical !== '' ? canonical : sessionID.value
+})
 const instructions = ref<Instruction[]>([])
 const events = ref<SessionEvent[]>([])
 const eventsLoaded = ref(false)
@@ -177,7 +183,7 @@ async function refresh(): Promise<void> {
     // 已去 source 门）。replace 掉带参中间态，返回键不会落回 detail?tab=
     // chat 再弹一次。
     if (route.query.tab === 'chat') {
-      void router.replace(`/chat/${sessionID.value}`)
+      void router.replace(`/chat/${chatTargetID.value}`)
       return
     }
   } catch (err) {
@@ -194,7 +200,7 @@ async function refresh(): Promise<void> {
 // 留一个明确入口——所有来源的会话都跳 /chat/{id}（hook 会话在工作台里
 // 是过程痕迹 + 分叉续开卡）。
 function openChat(): void {
-  void router.push(`/chat/${sessionID.value}`)
+  void router.push(`/chat/${chatTargetID.value}`)
 }
 
 // 初始页签（票 05）：默认收件箱（票 15 起没有对话页签可落，?tab=chat 的

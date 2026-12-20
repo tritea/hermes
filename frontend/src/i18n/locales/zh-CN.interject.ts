@@ -10,7 +10,6 @@ export default {
     noteIdle: '电脑上的对话现在是空闲的，这句话要等它下次跑完一轮才会带到',
     noteEnded: '电脑上的这个会话已经关了，再打开它跑完一轮才会带到',
     noteOffline: '电脑上的远程助手不在线，恢复后才能留话',
-    noteNoFollow: '还没看进展：点“看进展”后，电脑上的最新内容会显示在这里',
     queued: '留给电脑上的对话，一轮结束时送达',
     deliveredTurnEnd: '已送达：电脑上的对话接着做了',
     deliveredFollowup: '已送达：电脑上的对话按这句话继续了',

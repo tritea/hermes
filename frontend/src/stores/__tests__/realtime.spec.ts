@@ -53,4 +53,19 @@ describe('realtime store', () => {
     expect(store.events).toEqual([])
     expect(store.lastSeq).toBe(0)
   })
+
+  it('marks replay events so callers can tell historical catch-up from live events', () => {
+    const store = useRealtimeStore()
+    store.apply(event(1), true)
+    store.apply(event(2))
+    expect(store.lastReplaySeq).toBe(1)
+    expect(store.isReplay(store.events[0]!)).toBe(true)
+    expect(store.isReplay(store.events[1]!)).toBe(false)
+    // 补数据越过 2 后，同一 seq 也不会再当新事件提示。
+    store.apply(event(2), true)
+    expect(store.lastReplaySeq).toBe(2)
+    expect(store.isReplay(store.events[1]!)).toBe(true)
+    store.reset()
+    expect(store.lastReplaySeq).toBe(0)
+  })
 })

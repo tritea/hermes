@@ -52,6 +52,23 @@ func (s *Store) GetAPITokenByID(ctx context.Context, userID, tokenID string) (*m
 	return &tok, nil
 }
 
+// PublicIDOf 取属主一条 Token 行的 public_id（票 68：详情 conversation 块的
+// agent_id 由网页行的接入码反查）。不存在或不属于该用户返回 model.ErrNotFound。
+func (s *Store) PublicIDOf(ctx context.Context, userID, tokenID string) (string, error) {
+	var publicID string
+	err := dbtx.From(ctx, s.db).Model(&model.APIToken{}).
+		Select("public_id").
+		Where("user_id = ? AND id = ?", userID, tokenID).
+		Scan(&publicID).Error
+	if err != nil {
+		return "", fmt.Errorf("failed to get api token public id: %w", err)
+	}
+	if publicID == "" {
+		return "", fmt.Errorf("API Token %s 不存在: %w", tokenID, model.ErrNotFound)
+	}
+	return publicID, nil
+}
+
 // GetAPITokenByPublicID 按唯一业务键 public_id 定位 Token（hook 鉴权入口，
 // 与 login_sessions 的 refresh_hash 同一先例）。查不到返回 model.ErrNotFound。
 func (s *Store) GetAPITokenByPublicID(ctx context.Context, publicID string) (*model.APIToken, error) {

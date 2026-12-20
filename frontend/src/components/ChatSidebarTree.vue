@@ -12,9 +12,6 @@ defineProps<{
   sections: readonly TreeSection[]
   // loading 首页还在拉（骨架屏，票 55：加载用骨架屏不用转圈）。
   loading: boolean
-  // local 本机对话页签（审查⑩）：空态换本机文案、不给“新对话”（那是
-  // 远程新建面板的入口）。
-  local: boolean
   currentId: string
   stoppingIds: ReadonlySet<string>
   // endingIds 结束在途的行 ID 集合（票 60），层层下传。
@@ -41,15 +38,14 @@ const { t } = useI18n({ useScope: 'global' })
       <span v-for="i in 7" :key="i" class="chat-tree__bone" :style="{ width: `${88 - (i % 3) * 14}%` }"></span>
     </div>
 
-    <!-- 空态（票 55）：远程对话页签给“这台电脑还没有对话 + 新对话”；
-         本机页签（审查⑩）换本机文案、不给新建远程入口。 -->
+    <!-- 空态（票 55；票 68 去掉页签后只剩一种空态）：“这台电脑还没有对话
+         + 新对话”。 -->
     <ChatEmptyHint
       v-else-if="sections.length === 0"
-      :text="local ? t('chatSidebar.emptyLocal') : t('chatSidebar.emptyComputer')"
+      :text="t('chatSidebar.emptyComputer')"
       data-testid="chat-list-empty"
     >
       <van-button
-        v-if="!local"
         size="small"
         round
         plain

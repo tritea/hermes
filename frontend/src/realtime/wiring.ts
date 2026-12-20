@@ -17,10 +17,10 @@ let offRecovered: (() => void) | null = null
 let offStepUpUnlocked: (() => void) | null = null
 
 // dispatchEvent 把一条事件分发给各 store：realtime 记流（保序、未知类型
-// 忽略），已知类型再各自精化。
-export function dispatchEvent(ev: StreamEvent): void {
+// 忽略），已知类型再各自精化。replay=true 是页面首次加载的历史补数据。
+export function dispatchEvent(ev: StreamEvent, replay = false): void {
   const realtime = useRealtimeStore()
-  realtime.apply(ev)
+  realtime.apply(ev, replay)
   useRequestsStore().applyEvent(ev)
   useNoticesStore().applyEvent(ev)
 }

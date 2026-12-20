@@ -1,31 +1,24 @@
-// 置顶组“打开着的对话”的数据装配（票 60，spec 决策 67）：这台电脑（选
-// 中助手）上还占着进程的远程对话（running/waiting/idle，GLOSSARY：空闲
-// 的也占并发名额）用现有 `GET /sessions?state=` 各取一次（limit 100），按
-// token_name 对照助手名过滤（与树的已知行同一把尺子，assistantSessions），
-// 行序在 chatSidebarModel.openConversationRows 里排好。切换助手与轮次信号
-// （refreshToken）变化时重取；三份请求合一份短时小缓存（与
-// resumablePageCache 同款做法，协议不动）——路由来回重挂侧栏不重拉。
+// 置顶组“打开着的对话”的数据装配（票 60，spec 决策 67；票 68 统一对话：
+// 数据源换成 GET /agent/conversations?agent_id=&open=1）：该助手名下还占
+// 着进程的对话（网页行未结束），limit 100，行序在 chatSidebarModel 的
+// openConversationRows 里排好。切换助手与轮次信号（refreshToken）变化时
+// 重取；缓存按 agent_id，短时小缓存（与 resumablePageCache 同款做法）——
+// 路由来回重挂侧栏不重拉。
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { ComputedRef } from 'vue'
-import { listClaudeSessions } from '@/api/endpoints'
-import type { ResumableSession, SessionSummary } from '@/api/schema'
+import { listConversations } from '@/api/agentConversations'
+import type { Conversation } from '@/api/conversationSchema'
+import type { ResumableSession } from '@/api/schema'
 import { createMemoryCache } from '@/utils/memoryCache'
-import {
-  assistantSessions,
-  openConversationRows,
-  sessionsForTab,
-  type SidebarRowView,
-} from '@/components/chatSidebarModel'
+import { openConversationRows, type SidebarRowView } from '@/components/chatSidebarModel'
 import type { Translate } from '@/components/chatWorkspaceModel'
 
-// OPEN_STATES 打开着的对话的三种状态；OPEN_PAGE_LIMIT 服务端单页上限（票
-// 60 的现状：/sessions?state= 只收单值，limit 最大 100）。
-const OPEN_STATES = ['running', 'waiting', 'idle'] as const
+// OPEN_PAGE_LIMIT 打开着的对话单页上限（服务端上限 100）。
 const OPEN_PAGE_LIMIT = 100
 
-// openGroupCache：助手名 → 该助手打开着的对话快照。模块级——路由来回会
-// 重挂侧栏，实例内的缓存活不过一次导航；60 秒 TTL 与条数上限用默认值。
-const openGroupCache = createMemoryCache<string, SessionSummary[]>()
+// openGroupCache：agent_id → 该助手打开着的对话快照。模块级——路由来回
+// 会重挂侧栏，实例内的缓存活不过一次导航；60 秒 TTL 与条数上限用默认值。
+const openGroupCache = createMemoryCache<string, Conversation[]>()
 
 // resetOpenGroupCache 清空置顶组的快照缓存：手动刷新可调（与
 // resetChatSidebarCache 同一角色），测试也用它隔离用例。
@@ -34,14 +27,14 @@ export function resetOpenGroupCache(): void {
 }
 
 export interface ChatOpenGroupDeps {
-  // agentName 选中助手的展示名（会话按 token_name 对照）。
-  agentName: () => string
-  // enabled 置顶组只在聊天页签的第二层取数。
+  // agentID 选中助手的 agent_id（接口按它取列表）。
+  agentID: () => string
+  // enabled 置顶组只在第二层取数。
   enabled: () => boolean
   // refreshToken 父层的轮次信号计数：变化时跳过缓存重取（状态保真）。
   refreshToken: () => number
-  // matchedByKey 目录分页里的电脑条目（session_id = 会话键）：置顶组按
-  // 它补回第一句话（与树的已知行同一把尺，不为它另发请求）。
+  // matchedByKey 目录分页里的电脑条目（键 = conversation_id）：置顶组按
+  // 它补回第一句话（与树同一把尺，不为它另发请求）。
   matchedByKey: () => ReadonlyMap<string, ResumableSession>
   t: Translate
 }
@@ -57,10 +50,9 @@ export interface ChatOpenGroup {
 }
 
 export function useChatOpenGroup(deps: ChatOpenGroupDeps): ChatOpenGroup {
-  // open 最近一次快照（三份状态查询合并、去重后的全集）。取数失败保留
-  // 旧快照——置顶组是辅助视图，树里的已知行仍可用（与
-  // reloadSessionsQuiet 同一取舍，不闪空、不弹错）。
-  const open = ref<SessionSummary[]>([])
+  // open 最近一次快照。取数失败保留旧快照——置顶组是辅助视图，树里的已
+  // 知行仍可用（与 reloadSessionsQuiet 同一取舍，不闪空、不弹错）。
+  const open = ref<Conversation[]>([])
   // hiddenIds 结束成功后的乐观摘行标记（票 60）：点“结束”到状态事件/强
   // 刷回流之间有个窗口，快照还是旧的，行会多留一会儿——本地先摘掉。标记
   // 只由定时器那次强刷成功落定时解除，其余取数一律不动它：运行中的行点结
@@ -90,10 +82,10 @@ export function useChatOpenGroup(deps: ChatOpenGroupDeps): ChatOpenGroup {
   // 强刷多半还是旧数据（进程退出、代理上报、服务器收敛都要时间）；那次强
   // 刷成功落定才解除标记，以服务端为准——被新消息重新打开的行会回来。
   function hideUntilRefresh(rowId: string, delayMs: number): void {
-    const name = deps.agentName()
-    if (name !== '') {
-      const cached = openGroupCache.get(name)
-      if (cached !== undefined) openGroupCache.set(name, cached.filter((item) => item.id !== rowId))
+    const agentId = deps.agentID()
+    if (agentId !== '') {
+      const cached = openGroupCache.get(agentId)
+      if (cached !== undefined) openGroupCache.set(agentId, cached.filter((item) => item.id !== rowId))
     }
     hide(rowId)
     if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
@@ -105,12 +97,12 @@ export function useChatOpenGroup(deps: ChatOpenGroupDeps): ChatOpenGroup {
 
   // load 取一次快照：force=false 先查缓存；force=true（轮次信号）绕过
   // 缓存直取。settleHidden 只给定时器那次强刷用——它是唯一解除乐观标记
-  // 的路径。助手切换在途的回应按助手名拦下；序号不是最新的迟到回应丢弃。
+  // 的路径。助手切换在途的回应按 agent_id 拦下；序号不是最新的迟到回应丢弃。
   async function load(force: boolean, settleHidden = false): Promise<void> {
-    const name = deps.agentName()
-    if (!deps.enabled() || name === '') return
+    const agentId = deps.agentID()
+    if (!deps.enabled() || agentId === '') return
     if (!force) {
-      const cached = openGroupCache.get(name)
+      const cached = openGroupCache.get(agentId)
       if (cached !== undefined) {
         open.value = cached
         return
@@ -118,20 +110,12 @@ export function useChatOpenGroup(deps: ChatOpenGroupDeps): ChatOpenGroup {
     }
     const mySeq = ++requestSeq
     try {
-      const pages = await Promise.all(OPEN_STATES.map((state) => listClaudeSessions({ state, limit: OPEN_PAGE_LIMIT })))
+      const page = await listConversations({ agent_id: agentId, open: 1, limit: OPEN_PAGE_LIMIT })
       // 迟到的旧回应：已有更新的请求在途/已落定，丢弃（不落缓存、不清标记）。
       if (mySeq !== requestSeq) return
-      if (deps.agentName() !== name) return
-      // 三份按行 ID 去重合并（state 单值本不该重，防御性去重；不可变）。
-      const byId = new Map<string, SessionSummary>()
-      for (const page of pages) {
-        for (const item of page) {
-          if (!byId.has(item.id)) byId.set(item.id, item)
-        }
-      }
-      const merged = [...byId.values()]
-      open.value = merged
-      openGroupCache.set(name, merged)
+      if (deps.agentID() !== agentId) return
+      open.value = page.items
+      openGroupCache.set(agentId, page.items)
       if (settleHidden) hiddenIds.value = new Set()
     } catch {
       // best-effort：静默失败可接受（保留旧快照与乐观标记，不置错误态）。
@@ -141,7 +125,7 @@ export function useChatOpenGroup(deps: ChatOpenGroupDeps): ChatOpenGroup {
   // 助手切换：乐观标记属于上一个助手的行，换人即作废（同一个人切走再切回
   // 时，行以服务端快照为准，不该被旧标记永久藏住）。
   watch(
-    () => deps.agentName(),
+    () => deps.agentID(),
     () => {
       hiddenIds.value = new Set()
     },
@@ -149,7 +133,7 @@ export function useChatOpenGroup(deps: ChatOpenGroupDeps): ChatOpenGroup {
 
   // 助手/层变化：用缓存（切回刚看过的助手不重拉）；轮次信号：绕过缓存。
   watch(
-    () => `${deps.enabled() ? '1' : '0'}|${deps.agentName()}`,
+    () => `${deps.enabled() ? '1' : '0'}|${deps.agentID()}`,
     () => {
       void load(false)
     },
@@ -164,12 +148,7 @@ export function useChatOpenGroup(deps: ChatOpenGroupDeps): ChatOpenGroup {
 
   const rows = computed<SidebarRowView[]>(() => {
     const visible = open.value.filter((item) => !hiddenIds.value.has(item.id))
-    return openConversationRows(
-      assistantSessions(sessionsForTab(visible, 'chat'), deps.agentName()),
-      new Date(),
-      deps.t,
-      deps.matchedByKey(),
-    )
+    return openConversationRows(visible, new Date(), deps.t, deps.matchedByKey())
   })
 
   return { rows, hideUntilRefresh, reload: () => load(true) }

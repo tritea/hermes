@@ -467,10 +467,10 @@ func TestInboundErrorFrameIsSilent(t *testing.T) {
 	assert.Len(t, h.conn.snapshot(), 1, "error 帧不应产生回应帧")
 }
 
-// TestSendMessage_RejectsViewOnlyRow 票 65 审查：只读跟随行不能被直接发话——
-// SendMessage 在读取行后回 409 conflict，不下发 message.send（接管只走
-// session.resume）。
-func TestSendMessage_RejectsViewOnlyRow(t *testing.T) {
+// TestSendMessage_AllowsViewOnlyRow 票 68 §2.4：放开对只读跟随行的发话拦截
+// （“在网页上继续”就是往这种行发第一条消息）；帧照旧带 Cwd 与行 ID，代理
+// 侧自动续开并受 60 秒守卫保护。
+func TestSendMessage_AllowsViewOnlyRow(t *testing.T) {
 	h := newCommandHarness(t)
 	h.sessions.mu.Lock()
 	row := h.sessions.rows["row-1"]
@@ -480,12 +480,21 @@ func TestSendMessage_RejectsViewOnlyRow(t *testing.T) {
 	h.connect(t)
 
 	err := h.svc.SendMessage(context.Background(), agentToken.UserID, "row-1", "接着聊", agentserver.ModelChoice{})
-	require.Error(t, err)
-	assert.Equal(t, 409, statusOfErr(t, err))
-	assert.Equal(t, model.CodeConflict, codeOfErr(t, err))
+	require.NoError(t, err, "只读跟随行可以发话")
 
-	time.Sleep(50 * time.Millisecond)
-	for _, f := range h.conn.snapshot() {
-		assert.NotEqual(t, agentserver.FrameMessageSend, f.Type, "只读行不得下发 message.send")
-	}
+	var sent *agentserver.Frame
+	require.Eventually(t, func() bool {
+		for _, f := range h.conn.snapshot() {
+			if f.Type == agentserver.FrameMessageSend {
+				cp := f
+				sent = &cp
+				return true
+			}
+		}
+		return false
+	}, time.Second, 5*time.Millisecond, "应下发 message.send 帧")
+	assert.Equal(t, "row-1", sent.SessionRowID, "帧指向只读跟随行")
+	assert.Equal(t, "sess-key-1", sent.ClaudeSessionID)
+	assert.Equal(t, `C:/work/demo`, sent.Cwd, "帧带行上的目录（代理按它定位 transcript 与续开）")
+	assert.Equal(t, "接着聊", sent.Text)
 }

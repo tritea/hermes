@@ -135,12 +135,25 @@ func (s *Service) Interject(ctx context.Context, userID string, in InterjectInpu
 	}
 }
 
-// interjectLocalRow 解析插话挂靠的本机行（规划 §0 第 2 条）：页面行是 hooks
-// 用途的本机行 → 就是它；页面行是只读跟随行 → 取同一会话键下属主 hooks 用
-// 途里 last_event_at 最新的一条；没有 → 409 conflict（没有装 Hermes hook，
-// 指令只在 hook 事件到达时才有送达时机）。页面行是 view_only=false 的代理
-// 行（已接管或普通远程对话）→ 409 conflict：直接发消息即可，不走插话。
-// Token 用途查不到（接入码已删除）→ 409 conflict，与详情的不可插话一致。
+// latestMainHookRow 从 ListHookRowsBySessionKey 的结果（last_event_at 最新
+// 的在前）里取第一条主行（agent_id 为空；子代理行不参与）。没有返回 false。
+func latestMainHookRow(rows []model.ClaudeSession) (model.ClaudeSession, bool) {
+	for i := range rows {
+		if rows[i].AgentID == "" {
+			return rows[i], true
+		}
+	}
+	return model.ClaudeSession{}, false
+}
+
+// interjectLocalRow 解析插话挂靠的本机行（规划 §0 第 2 条 + 票 68 审查
+// 第 13 条）：页面行是 hooks 用途的本机行 → 就是它；页面行是只读跟随行
+// → 取同一会话键下属主 hooks 用途里 last_event_at 最新的主行；没有 →
+// 409 conflict（没有装 Hermes hook）。页面行是 view_only=false 的代理行：
+// 网页进程还在驱动（running/waiting）→ 409 conflict "直接发消息即可"；
+// 进程没在驱动（idle/ended）→ 与只读跟随行同一规则按本机主行给出（电脑上
+// 的窗口可能在写，可以留话）。Token 用途查不到（接入码已删除）→ 409
+// conflict，与详情的不可插话一致。
 func (s *Service) interjectLocalRow(ctx context.Context, userID, sessionID string) (*model.ClaudeSession, error) {
 	if s.sessions == nil || s.sessionAdmin == nil {
 		return nil, internalErr()
@@ -152,15 +165,19 @@ func (s *Service) interjectLocalRow(ctx context.Context, userID, sessionID strin
 		}
 		return nil, fmt.Errorf("failed to load interject session row: %w", err)
 	}
-	if row.ViewOnly {
+	resolveHookRow := func() (*model.ClaudeSession, error) {
 		rows, err := s.sessionAdmin.ListHookRowsBySessionKey(ctx, userID, row.SessionKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list hook rows for interject: %w", err)
 		}
-		if len(rows) == 0 {
+		picked, ok := latestMainHookRow(rows)
+		if !ok {
 			return nil, services.NewError(409, model.CodeConflict, interjectNoHookMsg)
 		}
-		return &rows[0], nil
+		return &picked, nil
+	}
+	if row.ViewOnly {
+		return resolveHookRow()
 	}
 	purpose, err := s.sessions.TokenPurposeByID(ctx, userID, row.APITokenID)
 	if err != nil {
@@ -170,9 +187,13 @@ func (s *Service) interjectLocalRow(ctx context.Context, userID, sessionID strin
 	case model.APITokenPurposeHooks:
 		return row, nil
 	case model.APITokenPurposeAgent:
-		// view_only=false 的代理行是远程对话（含接管目标行）：发消息照旧走
-		// message.send，不适用插话。
-		return nil, services.NewError(409, model.CodeConflict, interjectTakenOverMsg)
+		driving := row.EndedAt == nil &&
+			(row.State == model.ClaudeSessionStateRunning || row.State == model.ClaudeSessionStateWaiting)
+		if driving {
+			// 网页进程在驱动：直接发消息即可，不走插话。
+			return nil, services.NewError(409, model.CodeConflict, interjectTakenOverMsg)
+		}
+		return resolveHookRow()
 	default:
 		// 接入码已删除（Token 行查不到，用途为空串）或其他未知用途：hooks
 		// 接入码没了，Stop 不会再落到这行上——与详情的 enabled=false 一致，

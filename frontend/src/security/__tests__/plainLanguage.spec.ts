@@ -27,6 +27,8 @@ import enUSInterject from '@/i18n/locales/en-US.interject'
 import zhCNInterject from '@/i18n/locales/zh-CN.interject'
 import enUSHoldInterject from '@/i18n/locales/en-US.holdInterject'
 import zhCNHoldInterject from '@/i18n/locales/zh-CN.holdInterject'
+import enUSConversation from '@/i18n/locales/en-US.conversation'
+import zhCNConversation from '@/i18n/locales/zh-CN.conversation'
 
 // CJK 术语按子串匹配；拉丁词按整词边界匹配（避免误伤 consequence、
 // seconds 之类无关词）。pattern 命中即违规，why 说明白话替代词。
@@ -128,6 +130,8 @@ describe('主流程文案术语清零（票 18，spec 决策 27）', () => {
     ['en-US.interject', enUSInterject],
     ['zh-CN.holdInterject', zhCNHoldInterject],
     ['en-US.holdInterject', enUSHoldInterject],
+    ['zh-CN.conversation', zhCNConversation],
+    ['en-US.conversation', enUSConversation],
   ]
 
   it('分票文案模块（票 56/60/61/62/64 的新文件）同样不含术语词', () => {
@@ -137,12 +141,13 @@ describe('主流程文案术语清零（票 18，spec 决策 27）', () => {
   })
 
   // 票 67 审查修复 5：英文撤销是祈使式、按钮名与实际一致、无未引用的词条。
-  it('插话文案（票 67）：英文用词与按钮一致，未引用词条已删', () => {
+  // 票 68：“看进展”入口与 noteNoFollow 已删。
+  it('插话文案（票 67/68）：英文用词与按钮一致，未引用词条已删', () => {
     const zh = (zhCNInterject as { chatInterject: Record<string, string> }).chatInterject
     const en = (enUSInterject as { chatInterject: Record<string, string> }).chatInterject
     expect(en.revoke).toBe('Revoke')
-    expect(en.noteNoFollow).toContain('View progress')
-    expect(en.noteNoFollow).not.toContain('Follow along')
+    expect('noteNoFollow' in zh).toBe(false)
+    expect('noteNoFollow' in en).toBe(false)
     expect('takenOver' in zh).toBe(false)
     expect('takenOver' in en).toBe(false)
   })

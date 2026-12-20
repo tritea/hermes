@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"git.podcode.net/podcode/hermes/model"
 )
 
 // SameDir 报告两个目录是否是同一个目录：两侧都按平台语义清理后比较。
@@ -59,12 +61,12 @@ type announcedEntry struct {
 // 与其他业务帧同一严格 seq 门（票 07）：重复/乱序/跳号的上报不登记也不
 // 推进水位——修复前无条件 *watermark = frame.Seq 跳号推进，会吞掉紧随其后
 // 的合法业务帧。返回给代理的错误帧（nil 表示成功）。
-func (s *Service) handleAnnounce(tokenID string, frame Frame, watermark *int64) *Frame {
+func (s *Service) handleAnnounce(tok model.APIToken, frame Frame, watermark *int64) *Frame {
 	if frame.Seq != *watermark+1 {
 		return nil
 	}
 	s.annMu.Lock()
-	s.announced[tokenID] = announcedEntry{
+	s.announced[tok.ID] = announcedEntry{
 		whitelist: AnnouncedWhitelist{
 			Folders:       append([]string(nil), frame.Folders...),
 			ClaudeVersion: frame.ClaudeVersion,
@@ -81,7 +83,36 @@ func (s *Service) handleAnnounce(tokenID string, frame Frame, watermark *int64) 
 	}
 	s.annMu.Unlock()
 	*watermark = frame.Seq
+	// 票 68：白名单快照已登记，通知登记方（内部协程，不阻塞读循环）。
+	s.fireAnnounceHook(tok)
 	return nil
+}
+
+// SetAnnounceHook 登记 whitelist.announce 成功登记后的回调（票 68：按助手
+// 令牌在白名单快照首次到位后补一轮）。回调在独立协程里执行并 recover
+// 恐慌，不阻塞帧处理；只保留最后一个，nil 清除。
+func (s *Service) SetAnnounceHook(fn func(tok model.APIToken)) {
+	s.announceHookMu.Lock()
+	s.announceHook = fn
+	s.announceHookMu.Unlock()
+}
+
+// fireAnnounceHook 异步触发登记的回调。读循环不被回调的耗时或恐慌拖住。
+func (s *Service) fireAnnounceHook(tok model.APIToken) {
+	s.announceHookMu.RLock()
+	fn := s.announceHook
+	s.announceHookMu.RUnlock()
+	if fn == nil {
+		return
+	}
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.log.Error("announce hook panicked", "token_id", tok.ID, "err", r)
+			}
+		}()
+		fn(tok)
+	}()
 }
 
 // Announced 取某 Token 当前连接上报的白名单；没有当前连接的有效上报

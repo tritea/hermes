@@ -1,29 +1,24 @@
-// 聊天侧栏纯逻辑（remote-agent 票 45，spec 决策 51）：文件夹成树（已知
-// 会话的目录 ∪ 文件夹索引，按路径嵌套、空目录不出现）、页签互不混入、
-// 已知行与“仅电脑”行的去重与动作可选项、分页停点。全部纯函数，输入不被
-// 改动。
+// 聊天侧栏纯逻辑（remote-agent 票 45，spec 决策 51；票 68 统一成一种
+// 对话）：文件夹成树（对话的目录 ∪ 文件夹索引，按路径嵌套、空目录不出现）、
+// 已知对话与“只在电脑上”条目按 conversation_id 合并去重、分页停点。全部
+// 纯函数，输入不被改动。
 import { describe, expect, it } from 'vitest'
+import type { Conversation } from '@/api/conversationSchema'
 import type { AgentFolder, ResumableSession, SessionSummary } from '@/api/schema'
 import {
-  assistantActiveCount,
-  assistantSessionCount,
-  assistantSessions,
   collectMorePaths,
   compactFolderTree,
   folderCoveredBy,
   folderEntries,
   folderRows,
   folderTree,
-  hookSessionKeys,
   indexOwnCounts,
-  knownSessionKeys,
   mergedFolderLabel,
   MERGED_LABEL_MAX,
   normalizePath,
   pageHasMore,
   sectionTree,
   sessionFolder,
-  sessionsForTab,
   visibleFolders,
   withInheritedAncestors,
   type FolderNode,
@@ -60,27 +55,31 @@ function entry(folder: string): ResumableSession {
     created_at: '2026-01-02T00:00:00Z',
     interactive: false,
     folder,
+    conversation_id: null,
   }
 }
 
-// resumableInteractive 造一条“Hermes 认得但不在已知分页里”的电脑条目。
-function resumableInteractive(): ResumableSession {
+// conversation 统一对话列表的条目（票 68；缺省“没在跑”）。
+function conversation(overrides: Partial<Conversation> = {}): Conversation {
   return {
-    ...entry('/x/hermes'),
-    session_id: 'uuid-interactive',
-    summary: '摘要 interactive',
-    interactive: true,
-  }
-}
-
-// resumableManaged 造一条 interactive=false 的电脑条目（代理托管，但不在
-// 已加载的 /sessions 第一页里）。
-function resumableManaged(): ResumableSession {
-  return {
-    ...entry('/x/hermes'),
-    session_id: 'uuid-managed',
-    summary: '摘要 managed',
-    interactive: false,
+    id: 'conv-1',
+    session_key: 'key-1',
+    cwd: '/x/hermes',
+    project_name: 'hermes',
+    title: '统一对话',
+    display_name: '统一对话',
+    short_key: 'c3d4',
+    sub_agent: false,
+    web_session_id: 'web-1',
+    local_session_id: 'local-1',
+    view_only: false,
+    state: 'idle',
+    pending_requests: 0,
+    driver: { state: 'none', agent_online: true, updated_at: '2026-01-02T00:30:00Z' },
+    created_at: '2026-01-01T00:00:00Z',
+    agent_id: 'ag-1',
+    row_ids: ['web-1', 'local-1'],
+    ...overrides,
   }
 }
 
@@ -167,6 +166,7 @@ describe('folderEntries / folderTree（票 45 ①）', () => {
       loaded: true,
       hasMore: path === '/x/hermes',
       expandable: true,
+      stale: false,
     })
     const sections = sectionTree(tree, new Set(['/x/hermes']), 0, resolve)
     expect(sections).toHaveLength(1)
@@ -182,33 +182,7 @@ describe('folderEntries / folderTree（票 45 ①）', () => {
   })
 })
 
-describe('页签过滤（票 45 ④ / ⑨）', () => {
-  it('聊天 = 远程来源；本机对话 = hook 来源；互不混入', () => {
-    const sessions = [
-      session({ id: 'remote', source: 'agent' }),
-      session({ id: 'local', source: 'hook' }),
-      session({ id: 'legacy', source: undefined }),
-    ]
-    expect(sessionsForTab(sessions, 'chat').map((s) => s.id)).toEqual(['remote'])
-    expect(sessionsForTab(sessions, 'local').map((s) => s.id)).toEqual(['local', 'legacy'])
-  })
-
-  // 票 52：助手是列表的划分单位——聊天页签的已知行按选中助手过滤
-// （token_name 与助手名同一把尺子）；没有助手名（旧服务端/没有助手）就
-// 不过滤，保持旧行为。
-  it('assistantSessions 只留选中助手的行；助手名为空不过滤', () => {
-    const rows = [
-      session({ id: 'a', token_name: '工作机' }),
-      session({ id: 'b', token_name: '备用机' }),
-      session({ id: 'x', token_name: '' }),
-    ]
-    expect(assistantSessions(rows, '工作机').map((s) => s.id)).toEqual(['a'])
-    expect(assistantSessions(rows, '备用机').map((s) => s.id)).toEqual(['b'])
-    expect(assistantSessions(rows, '').map((s) => s.id)).toEqual(['a', 'b', 'x'])
-    // 输入不被改动。
-    expect(rows.map((s) => s.id)).toEqual(['a', 'b', 'x'])
-  })
-
+describe('folderRows（票 68：已知对话与电脑扫描条目按 conversation_id 合并）', () => {
   // 票 52：取数前先判目录是否落在助手的允许文件夹子树内（与 pathInSubtree
   // 同一判定），不在范围内就不发请求。
   it('folderCoveredBy：允许根覆盖子树（Windows 大小写/分隔符同语义）', () => {
@@ -219,143 +193,70 @@ describe('页签过滤（票 45 ④ / ⑨）', () => {
     expect(folderCoveredBy([], 'C:/work')).toBe(false)
   })
 
-  it('同一会话键只显示一条：已知行吸收电脑上的同键记录（可继续也可复制）', () => {
-    const known = [session({ id: 'sess-a', session_key: 'key-a' })]
-    const keys = knownSessionKeys(known)
-    expect(keys.has('key-a')).toBe(true)
-    const matched = entry('/x/hermes')
-    matched.session_id = 'key-a'
+  it('扫描条目按 conversation_id 并到已知对话上：一条对话一行', () => {
+    const known = [conversation({ id: 'conv-1', title: '' })]
+    const matched: ResumableSession = {
+      ...entry('/x/hermes'),
+      session_id: 'key-1',
+      summary: '电脑上的第一句话',
+      conversation_id: 'conv-1',
+    }
     const rows = folderRows(known, [matched], new Date('2026-01-02T01:00:00Z'), t)
     expect(rows).toHaveLength(1)
     const row = rows[0]!
     expect(row.kind).toBe('known')
+    expect(row.id).toBe('conv-1')
     expect(row.onComputer).toBe(true)
-    expect(row.resumable?.session_id).toBe('key-a')
+    expect(row.title).toBe('电脑上的第一句话')
+    expect(row.resumable?.session_id).toBe('key-1')
   })
 
-  it('仅电脑的条目单独成行，标记 onlyComputer（动作=接管/复制）', () => {
+  it('没有 conversation_id 的扫描条目（只在电脑上）单独成行', () => {
     const rows = folderRows([], [entry('/x/hermes')], new Date('2026-01-02T01:00:00Z'), t)
     expect(rows).toHaveLength(1)
     expect(rows[0]!.kind).toBe('computer')
     expect(rows[0]!.onlyComputer).toBe(true)
     expect(rows[0]!.cancellable).toBe(false)
+    expect(rows[0]!.driver).toBe('none')
   })
 
-  // 票 47：interactive 的语义是“终端交互会话”（true=不是代理托管、续开
-  // 要分叉），不是“Hermes 认得它”。电脑条目没有 Hermes 会话行 ID，无论
-  // interactive 取什么值，都只能接管/复制——一律标“仅电脑”。
-  it('电脑条目一律标仅电脑（interactive 的两种取值都一样）', () => {
-    const rows = folderRows(
-      [],
-      [entry('/x/hermes'), resumableInteractive(), resumableManaged()],
-      new Date('2026-01-02T01:00:00Z'),
-      t,
-    )
-    expect(rows).toHaveLength(3)
-    expect(rows.every((row) => row.onlyComputer), '全部是仅电脑行').toBe(true)
-    expect(rows.every((row) => row.kind === 'computer')).toBe(true)
+  it('扫描条目的 conversation_id 不在本页对话里时不成电脑行（不重复冒充）', () => {
+    const other: ResumableSession = { ...entry('/x/hermes'), session_id: 'uuid-other', conversation_id: 'conv-other' }
+    const rows = folderRows([conversation({ id: 'conv-1' })], [other, entry('/x/hermes')], new Date('2026-01-02T01:00:00Z'), t)
+    expect(rows.map((row) => row.kind)).toEqual(['known', 'computer'])
   })
 
-  // 票 47 兜底（服务端未升级时）：命中已加载 hook 会话键的电脑条目一律不
-  // 渲染——那些 transcript 归“本机对话”，不该在聊天页签冒充可接管的历史。
-  it('命中 hook 会话键的电脑条目被兜底滤掉，其余照常渲染', () => {
-    const hookOwned: ResumableSession = { ...entry('/x/hermes'), session_id: 'hook-key', summary: 'hook 的记录' }
-    const rows = folderRows(
-      [],
-      [hookOwned, entry('/x/hermes')],
-      new Date('2026-01-02T01:00:00Z'),
-      t,
-      new Set(['hook-key']),
-    )
-    expect(rows).toHaveLength(1)
-    expect(rows[0]!.summary).toBe('摘要 /x/hermes')
+  it('行视图看驱动的三个布尔值：active 看 driver、cancellable 只看 web_running', () => {
+    const web = conversation({
+      id: 'conv-web',
+      driver: { state: 'web_running', agent_online: true, updated_at: '2026-01-02T00:30:00Z' },
+    })
+    const local = conversation({
+      id: 'conv-local',
+      driver: { state: 'local_running', agent_online: true, updated_at: '2026-01-02T00:30:00Z' },
+    })
+    const none = conversation({
+      id: 'conv-none',
+      driver: { state: 'none', agent_online: true, updated_at: '2026-01-02T00:30:00Z' },
+    })
+    const rows = folderRows([web, local, none], [], new Date('2026-01-02T01:00:00Z'), t)
+    const byId = new Map(rows.map((row) => [row.id, row]))
+    expect(byId.get('conv-web')).toMatchObject({ active: true, cancellable: true, driver: 'web_running' })
+    expect(byId.get('conv-local')).toMatchObject({ active: true, cancellable: false, driver: 'local_running' })
+    expect(byId.get('conv-none')).toMatchObject({ active: false, cancellable: false, driver: 'none' })
+    expect(rowOf(rows, '统一对话')).toBeDefined()
   })
 
-  it('hookSessionKeys 只收非远程来源且有会话键的行', () => {
-    const keys = hookSessionKeys([
-      session({ id: 'a', source: 'agent', session_key: 'agent-key' }),
-      session({ id: 'h', source: 'hook', session_key: 'hook-key' }),
-      session({ id: 'e', source: 'hook', session_key: '' }),
-      session({ id: 'legacy', source: undefined, session_key: 'legacy-key' }),
-    ])
-    expect([...keys].sort()).toEqual(['hook-key', 'legacy-key'])
-  })
-})
-
-describe('folderRows（票 45 排序与行视图；票 55 行解剖）', () => {
-  it('已知行按最近活动倒序在前，仅电脑行按时间倒序在后', () => {
-    const known = [
-      session({ id: 'old', title: '旧的', display_name: '旧的', last_event_at: '2026-01-01T00:00:00Z' }),
-      session({ id: 'new', title: '新的', display_name: '新的', last_event_at: '2026-01-03T00:30:00Z', state: 'running', pending_requests: 2 }),
-    ]
-    const older = entry('/x/hermes')
-    older.session_id = 'uuid-older'
-    older.created_at = '2026-01-01T00:00:00Z'
-    const newer = entry('/x/hermes')
-    newer.session_id = 'uuid-newer'
-    newer.created_at = '2026-01-03T00:00:00Z'
-    const rows = folderRows(known, [older, newer], new Date('2026-01-03T01:00:00Z'), t)
-    expect(rows.map((r) => r.kind)).toEqual(['known', 'known', 'computer', 'computer'])
-    expect(rows[0]!.id).toBe('new')
-    expect(rows[1]!.id).toBe('old')
-    expect(rows[2]!.resumable?.session_id).toBe('uuid-newer')
-    expect(rows[0]!.cancellable, '运行中的远程行可停止').toBe(true)
-    expect(rows[0]!.active, '运行中的行带活跃圆点标记').toBe(true)
-    expect(rows[1]!.active).toBe(false)
-    expect(rowOf(rows, '新的').time, '相对时间走同一套文案').toContain('time.')
-  })
-
-  // 票 55 审查 ④：waiting（等你确认）也是活跃——行上有圆点、可停止，
-  // 助手行的“进行中”计数把 waiting 一并算进去（不恢复状态文字）。
-  it('waiting 的行也是活跃行（圆点 + 可停止），active 计入 waiting', () => {
-    const waiting = session({ id: 'w1', state: 'waiting', display_name: '等你确认', token_name: '工作机' })
-    const rows = folderRows([waiting], [], new Date('2026-01-02T01:00:00Z'), t)
-    expect(rows[0]!.active, 'waiting 行带圆点').toBe(true)
-    expect(rows[0]!.cancellable, 'waiting 行可停止').toBe(true)
-    expect(assistantActiveCount([waiting], '工作机'), '进行中计数计入 waiting').toBe(1)
-    expect(assistantActiveCount([session({ state: 'idle', token_name: '工作机' })], '工作机')).toBe(0)
-  })
-
-  // 票 55：会话行标题 = 标题 → 对话的第一句话（可续开扫描带回的摘要）→
-  // “未命名对话”。项目名不再当侧栏行标题（同一文件夹里全叫项目名分不出
-  // 谁是谁）；服务器已知行没有现成首条消息字段时不新增请求。
-  it('已知行标题：标题优先，其次首条消息摘要，都没有叫未命名对话', () => {
-    const titled = session({ id: 't1', display_name: '自定义', title: '自定义标题' })
-    const withSummary = session({ id: 't2', display_name: 'hermes', session_key: 'key-sum' })
-    const matched = entry('/x/hermes')
-    matched.session_id = 'key-sum'
-    matched.summary = '帮我把登录页改一下'
-    const bare = session({ id: 't3', display_name: 'hermes' })
-    const rows = folderRows([titled, withSummary, bare], [matched], new Date('2026-01-02T01:00:00Z'), t)
-    expect(rowOf(rows, '自定义标题').id).toBe('t1')
-    expect(rowOf(rows, '帮我把登录页改一下').id, '摘要来自同键的电脑记录').toBe('t2')
-    expect(rowOf(rows, 'agentPanel.untitledSession').id, '没有标题也没有摘要：未命名对话').toBe('t3')
-  })
-
-  // 票 55：短标识只在同名会话旁显示——文件夹内标题唯一的行不摆短标识，
-  // 标题撞名的行都摆，用于分辨谁是谁。
-  it('短标识只在同名会话旁显示（文件夹内标题去重判定）', () => {
-    const dupA = session({ id: 'd1', title: '同一个名字', display_name: '同一个名字', short_key: 'aaaa' })
-    const dupB = session({ id: 'd2', title: '同一个名字', display_name: '同一个名字', short_key: 'bbbb' })
-    const unique = session({ id: 'd3', title: '独一无二', display_name: '独一无二', short_key: 'cccc' })
-    const rows = folderRows([dupA, dupB, unique], [], new Date('2026-01-02T01:00:00Z'), t)
-    expect(rows.filter((r) => r.title === '同一个名字').every((r) => r.showKey === true), '同名行都显示短标识').toBe(true)
-    expect(rowOf(rows, '独一无二').showKey, '标题唯一不显示').toBe(false)
-    expect(rows.filter((r) => r.title === '同一个名字').map((r) => r.shortKey).sort()).toEqual(['aaaa', 'bbbb'])
-  })
-
-  // 票 55：助手行第二行“N 个对话 · M 个进行中”的 N：该助手名下已知的
-  // 远程对话数（列表首页现成字段，不新增请求）。
-  it('assistantSessionCount 按助手名数已知的远程对话', () => {
-    const rows = [
-      session({ id: 'a', token_name: '工作机' }),
-      session({ id: 'b', token_name: '工作机' }),
-      session({ id: 'c', token_name: '备用机' }),
-      session({ id: 'h', source: 'hook', token_name: '工作机' }),
-    ]
-    expect(assistantSessionCount(rows, '工作机')).toBe(2)
-    expect(assistantSessionCount(rows, '备用机')).toBe(1)
-    expect(assistantSessionCount(rows, '没有的助手')).toBe(0)
+  it('短标识只在同名对话旁显示；输入数组不被改动', () => {
+    const dupA = conversation({ id: 'd1', title: '同一个名字', short_key: 'aaaa' })
+    const dupB = conversation({ id: 'd2', title: '同一个名字', short_key: 'bbbb' })
+    const unique = conversation({ id: 'd3', title: '独一无二', short_key: 'cccc' })
+    const input = [dupA, dupB, unique]
+    const snapshot = JSON.parse(JSON.stringify(input)) as unknown
+    const rows = folderRows(input, [], new Date('2026-01-02T01:00:00Z'), t)
+    expect(JSON.parse(JSON.stringify(input))).toEqual(snapshot)
+    expect(rows.filter((r) => r.title === '同一个名字').every((r) => r.showKey === true)).toBe(true)
+    expect(rowOf(rows, '独一无二').showKey).toBe(false)
   })
 })
 
@@ -477,6 +378,7 @@ describe('compactFolderTree（票 55 修订：折叠过路文件夹链）', () =
       loaded: true,
       hasMore: path === '/x/a/b/c/d',
       expandable: true,
+      stale: false,
     })
     const collapsed = sectionTree(tree, new Set(), 0, resolve)
     expect(collapsed[0]!.key).toBe('/x/a/b/c/d')

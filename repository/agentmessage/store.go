@@ -243,6 +243,38 @@ func (s *Store) LastUserMessageAt(ctx context.Context, userID, claudeSessionID s
 	return &at, nil
 }
 
+// LastLocalWindowAt 取属主会话最近一条 origin=local_window 消息的创建时刻
+// （票 68：“谁在驱动”的推断材料——没有本机行但 60 秒内有本机窗口消息
+// 视为电脑上在跑）。属主条件与其他读取方法一致；没有本机窗口消息返回
+// (nil, nil)，不是错误。
+func (s *Store) LastLocalWindowAt(ctx context.Context, userID, claudeSessionID string) (*time.Time, error) {
+	var exists int64
+	if err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("id = ? AND user_id = ?", claudeSessionID, userID).
+		Count(&exists).Error; err != nil {
+		return nil, fmt.Errorf("failed to check agent session owner: %w", err)
+	}
+	if exists == 0 {
+		return nil, fmt.Errorf("agent session %s 不存在或不属于该用户: %w", claudeSessionID, model.ErrNotFound)
+	}
+	var row struct {
+		CreatedAt time.Time
+	}
+	err := dbtx.From(ctx, s.db).Model(&model.AgentMessage{}).
+		Select("created_at").
+		Where("claude_session_id = ? AND origin = ?", claudeSessionID, model.AgentMessageOriginLocalWindow).
+		Order("created_at DESC, seq DESC").
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read last local window message: %w", err)
+	}
+	at := row.CreatedAt
+	return &at, nil
+}
+
 // ListMessagesBySession 分页取属主会话的消息：按 seq 升序，after 是调用方
 // 已有的最大 seq（增量拉取），limit 之外多取一条只用来算 has_more，
 // 返回的切片已裁剪。text 读后解密；会话不存在或不属于该用户按

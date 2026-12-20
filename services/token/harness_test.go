@@ -29,11 +29,12 @@ const testPublicURL = "https://hermes.test"
 
 // harness 是 Token 域用例的宿主：真实仓储 + 假时钟。
 type harness struct {
-	DB     *gorm.DB
-	Clock  *clock.Fake
-	Users  *userrepo.Store
-	Tokens *apitokenrepo.Store
-	Svc    *servicestoken.Service
+	DB        *gorm.DB
+	Clock     *clock.Fake
+	Users     *userrepo.Store
+	Tokens    *apitokenrepo.Store
+	Svc       *servicestoken.Service
+	OnRevoked func(tokenID string)
 }
 
 // start 装配 Token 服务（起点 2026-01-01）。
@@ -63,6 +64,7 @@ func startAt(t *testing.T, start time.Time) *harness {
 	tokens := apitokenrepo.NewStore(db)
 	audits := servicesaudit.NewRecorder(auditrepo.NewStore(db))
 	tx := repository.NewTxRunner(db)
+	var h *harness
 	svc := servicestoken.New(servicestoken.Config{
 		Clock:     fake,
 		PublicURL: testPublicURL,
@@ -71,8 +73,14 @@ func startAt(t *testing.T, start time.Time) *harness {
 		Settings:  users,
 		Audit:     audits,
 		Tx:        tx,
+		OnRevoked: func(tokenID string) {
+			if h != nil && h.OnRevoked != nil {
+				h.OnRevoked(tokenID)
+			}
+		},
 	})
-	return &harness{DB: db, Clock: fake, Users: users, Tokens: tokens, Svc: svc}
+	h = &harness{DB: db, Clock: fake, Users: users, Tokens: tokens, Svc: svc}
+	return h
 }
 
 // seedUser 直接播种一个用户与默认设置行，返回属主 ID。

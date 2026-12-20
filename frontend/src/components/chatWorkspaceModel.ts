@@ -194,28 +194,3 @@ export function agentNamesInUse(sessions: readonly SessionSummary[]): Set<string
   }
   return names
 }
-
-// —— 双行血统：“已接管”标记（票 22，spec 决策 34）——
-
-// takenOverSessionIDs 找出“已被接管”的 hooks 会话行（返回行 ID 集合）：
-// 接管 hook 会话后 hooks 行与 agent 行并存（同一 session_key 两行，各自
-// 演进——本机再跑该会话归 hooks 行，web 对话归 agent 行），工作台列表以
-// agent 行为准呈现，hooks 行据此标“已接管”。判定是纯客户端投影：列表
-// 字段已带 session_key/source（读码确认过），不新增请求；键缺失或空串
-// （旧服务端/占位键）不参与判定。全部新 Set：输入数组与对象不被改动
-// （不可变约定）。
-export function takenOverSessionIDs(sessions: readonly SessionSummary[]): Set<string> {
-  const agentKeys = new Set<string>()
-  for (const session of sessions) {
-    if (isRemoteSession(session) && session.session_key !== undefined && session.session_key !== '') {
-      agentKeys.add(session.session_key)
-    }
-  }
-  const takenOver = new Set<string>()
-  for (const session of sessions) {
-    if (!isRemoteSession(session) && session.session_key !== undefined && agentKeys.has(session.session_key)) {
-      takenOver.add(session.id)
-    }
-  }
-  return takenOver
-}

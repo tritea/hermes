@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -125,6 +126,61 @@ func TestSessionResume_TakeoverGuardThresholdWithInjectedClock(t *testing.T) {
 			assert.Equal(t, agentserver.FrameError, frames[0].Type, "窗口内接管应被拒")
 			assert.Equal(t, "session_active_locally", frames[0].Error)
 			assert.Equal(t, 0, m.Count(), "被拒接管不 spawn、不占名额")
+		})
+	}
+}
+
+// TestMessageSend_ViewOnlyFollowRowAutoResumesWithGuard 票 68 §3 A 第 1 步：
+// 对只有跟随条目（无进程）的行发 message.send——“在网页上继续”依赖的代理
+// 行为。mtime 在 60 秒内 → session_active_locally、不起进程；mtime 61 秒前
+// → 自动续开（spawnAndRun，claudefake 桩）起进程并上报 spawning。
+func TestMessageSend_ViewOnlyFollowRowAutoResumesWithGuard(t *testing.T) {
+	const rowID = "row-view-continue"
+	cases := []struct {
+		name        string
+		mtimeAgo    time.Duration
+		wantBlocked bool
+	}{
+		{name: "mtime 10 秒前-守卫命中-拒绝", mtimeAgo: 10 * time.Second, wantBlocked: true},
+		{name: "mtime 59 秒前-守卫命中-拒绝", mtimeAgo: 59 * time.Second, wantBlocked: true},
+		{name: "mtime 61 秒前-放行-自动续开", mtimeAgo: 61 * time.Second, wantBlocked: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 12, 20, 13, 0, 0, 0, time.UTC)
+			m, up := newTestManager(t, func(c *SessionConfig) {
+				c.Now = func() time.Time { return now }
+			})
+			folder := startOf(m)
+			sid := uuid.NewString()
+
+			// 只登记跟随条目（只读跟随行，没有进程、不跑同步）。
+			m.HandleCommand(agentserver.Frame{
+				Type: agentserver.FrameSessionFollow, SessionRowID: rowID,
+				ClaudeSessionID: sid, Cwd: folder, ImportHistory: true, Unspawned: true,
+			})
+			require.Contains(t, m.follow, rowID, "session.follow 登记跟随条目")
+			require.Equal(t, 0, m.Count(), "登记跟随条目不起进程")
+
+			writeTranscript(t, m, folder, sid, now.Add(-tc.mtimeAgo))
+			m.HandleCommand(agentserver.Frame{
+				Type: agentserver.FrameMessageSend, SessionRowID: rowID,
+				ClaudeSessionID: sid, Cwd: folder, Text: "在网页上继续",
+			})
+
+			frames := up.awaitFrames(t, 1)
+			if tc.wantBlocked {
+				assert.Equal(t, agentserver.FrameError, frames[0].Type, "60 秒内只回拒绝错误帧")
+				assert.Equal(t, "session_active_locally", frames[0].Error)
+				assert.Equal(t, rowID, frames[0].SessionRowID)
+				assert.Equal(t, 0, m.Count(), "被守卫拒绝不 spawn、不占名额")
+				return
+			}
+			assert.Equal(t, agentserver.FrameSessionState, frames[0].Type, "窗口外放行自动续开，先报 spawning")
+			assert.Equal(t, agentserver.SessionStateSpawning, frames[0].State)
+			assert.Equal(t, rowID, frames[0].SessionRowID)
+			require.Eventually(t, func() bool { return m.Count() == 1 }, 2*time.Second, 5*time.Millisecond,
+				"放行后起进程（claudefake 桩）")
 		})
 	}
 }

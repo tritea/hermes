@@ -76,16 +76,21 @@ func TestAgentResumable_PagedObjectAndClamp(t *testing.T) {
 		Total: 3, Resumables: []agentResumable{{SessionID: "a"}, {SessionID: "b"}}})
 	res := <-done
 	var page struct {
-		Items  []map[string]any `json:"items"`
-		Total  int              `json:"total"`
-		Offset int              `json:"offset"`
-		Limit  int              `json:"limit"`
+		Items     []map[string]any `json:"items"`
+		Total     int              `json:"total"`
+		Offset    int              `json:"offset"`
+		Limit     int              `json:"limit"`
+		Stale     bool             `json:"stale"`
+		ScannedAt string           `json:"scanned_at"`
 	}
 	require.NoError(t, json.Unmarshal(decodeEnvelope(t, res).Data, &page))
 	assert.Len(t, page.Items, 2)
 	assert.Equal(t, 3, page.Total, "total 取代理报告的扫描总数")
 	assert.Equal(t, 0, page.Offset)
 	assert.Equal(t, 50, page.Limit)
+	assert.False(t, page.Stale, "在线扫描 stale=false")
+	assert.NotEmpty(t, page.ScannedAt, "分页回应带本次扫描时刻（票 68）")
+	assert.Contains(t, page.Items[0], "conversation_id", "每条带 conversation_id（没有为 null）")
 
 	// limit 超上限夹到 200；subtree=0 下发 false；旧代理不带 total → 本页条数。
 	done = make(chan rawResult, 1)

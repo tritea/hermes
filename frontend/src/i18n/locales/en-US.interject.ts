@@ -10,7 +10,6 @@ export default {
     noteIdle: 'The conversation on the computer is idle; the note arrives after its next turn finishes',
     noteEnded: 'This conversation on the computer is closed; the note arrives after you reopen it and finish a turn',
     noteOffline: 'The assistant on the computer is offline; you can leave a note once it is back',
-    noteNoFollow: 'Not viewing progress yet: tap “View progress” to see the latest content from the computer here',
     queued: 'Left for the conversation on the computer; delivered when its turn ends',
     deliveredTurnEnd: 'Delivered: the conversation on the computer carried on',
     deliveredFollowup: 'Delivered: the conversation on the computer continued from this note',

@@ -127,6 +127,14 @@ func Build(cfg *config.Config, db *gorm.DB, deps Deps) (*App, error) {
 	// 每小时一次，遗留 pending 的 abandoned 兜底每分钟一次。时间取装配
 	// 的时钟：测试推进假时钟即可驱动。
 	bgCtx, stopBg := context.WithCancel(context.Background())
+	// 票 68 审查第 3 条：只在服务器启动路径注册按助手令牌的跟随补齐回调；
+	// 协程用应用生命周期派生的 ctx（Close 时取消）。admin CLI 只调
+	// BuildServices，不注册。
+	if services.Agents != nil {
+		if trigger := newFollowBackfillTrigger(bgCtx, services.Agents, deps.Log); trigger != nil {
+			services.Agents.SetAnnounceHook(trigger.OnAnnounce)
+		}
+	}
 	bgDone := make(chan struct{})
 	janitor := newJanitor(deps.Clock, cleanupstore.NewStore(db), services.Requests, cfg.Retention, deps.Log)
 	notifySvc := services.Notify

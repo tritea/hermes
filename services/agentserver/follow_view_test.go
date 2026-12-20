@@ -233,6 +233,29 @@ func TestFollowLocalSession_NotAllowed409(t *testing.T) {
 
 // TestFollowLocalSession_RejectsNonHookRow local_session_id 指向非本机对话
 // （Token 用途不是 hooks）：409 conflict，不建跟随行。
+// TestFollowLocalSession_RejectsSubAgentRow 票 68 审查第 8 条：子代理行
+// （agent_id 非空）不能按本机对话跟随——409 conflict 白话，不建行不发帧。
+func TestFollowLocalSession_RejectsSubAgentRow(t *testing.T) {
+	h := newRemoteHarness(t)
+	localKey := uuid.NewString()
+	sub := model.ClaudeSession{
+		ID: "local-sub", UserID: agentToken.UserID, APITokenID: "tok-hooks",
+		SessionKey: localKey, AgentID: "agent-sub-1", CWD: `C:/work/demo`,
+		ProjectName: "demo", State: model.ClaudeSessionStateRunning,
+	}
+	h.repo.seed(sub, model.APITokenPurposeHooks)
+	h.connect(t)
+	h.announce(t, `C:/work/demo`)
+
+	_, err := h.svc.FollowLocalSession(context.Background(), agentToken.UserID, agentToken.PublicID,
+		agentserver.FollowInput{LocalSessionID: sub.ID})
+	require.Error(t, err)
+	assert.Equal(t, 409, statusOfErr(t, err))
+	assert.Equal(t, model.CodeConflict, codeOfErr(t, err))
+	assert.Contains(t, err.Error(), "子代理")
+	assert.Zero(t, countViewOnlyRows(h), "子代理行不建跟随行")
+}
+
 func TestFollowLocalSession_RejectsNonHookRow(t *testing.T) {
 	h := newRemoteHarness(t)
 	h.repo.seed(model.ClaudeSession{

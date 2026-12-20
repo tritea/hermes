@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -130,7 +131,7 @@ func (h *agentHandlers) createSession(c *gin.Context) {
 // 经代理 WS 查询白名单目录下的本地 transcripts，interactive 由服务端计算。
 //
 // @Summary     可续开列表
-// @Description 查询某在线代理某个白名单目录下的本地 Claude 会话（ADR-0014，扫描范围为该目录子树，票 13）：服务端经代理通道下发 resumable.query 并等待 resumable.report（超时 10 秒）。返回 [{session_id, display_name, summary, created_at, interactive, folder}]；created_at/folder 可能为空串。interactive=true 表示终端交互会话，续开必须分叉；false 表示代理托管会话，可原地续开。folder 是该会话所在编码目录对应的本地子目录（供前端分组）。代理只上报只读元数据，不上传 transcript 正文。
+// @Description 查询某在线代理某个白名单目录下的本地 Claude 会话（ADR-0014，扫描范围为该目录子树，票 13）：服务端经代理通道下发 resumable.query 并等待 resumable.report（超时 10 秒）。返回 [{session_id, display_name, summary, created_at, interactive, folder, conversation_id}]；created_at/folder 可能为空串。票 68 起每条增 conversation_id（string|null）：该会话键在本助手下对应对话的规范行 ID，没有对话为 null（"只在电脑上"）；不再剔除 hook 归属条目。分页回应另带 stale（布尔）与 scanned_at（RFC3339）：在线 stale=false；离线有同参数快照回 200、stale=true，没有（参数不同也算没有）回 409。快照按 tokenID|folder|subtree|offset|limit 键存最近 20 页、撤销接入码即清。interactive=true 表示终端交互会话，续开必须分叉；false 表示代理托管会话，可原地续开。folder 是该会话所在编码目录对应的本地子目录（供前端分组）。代理只上报只读元数据，不上传 transcript 正文。
 // @Tags        代理
 // @Produce     json
 // @Security    BearerAuth
@@ -152,7 +153,7 @@ func (h *agentHandlers) listResumable(c *gin.Context) {
 		return
 	}
 	subtree := subtreeQuery(c)
-	rows, total, err := h.agents.ResumableSessions(c.Request.Context(), userIDOf(c),
+	outcome, err := h.agents.ResumableSessionsWithMeta(c.Request.Context(), userIDOf(c),
 		c.Query("agent_id"), c.Query("folder"), offset, limit, subtree)
 	if err != nil {
 		// 客户端断开时没有必要（也写不出去）再回错误：等待表项已由服务层清理。
@@ -162,6 +163,7 @@ func (h *agentHandlers) listResumable(c *gin.Context) {
 		writeServiceError(c, h.log, err)
 		return
 	}
+	rows, total := outcome.Items, outcome.Total
 	items := make([]gin.H, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, gin.H{
@@ -173,13 +175,20 @@ func (h *agentHandlers) listResumable(c *gin.Context) {
 			// 归属子目录（票 13）：子树扫描后每条有自己的归属目录（可以是
 			// 查询目录的子目录），前端按它分组。
 			"folder": row.Folder,
+			// 票 68：该会话键在本助手下对应对话的规范行 ID；没有对话为 null
+			// （只在电脑上的条目）。
+			"conversation_id": nullableID(row.ConversationID),
 		})
 	}
 	if !paged {
 		httpx.OK(c, http.StatusOK, items)
 		return
 	}
-	httpx.OK(c, http.StatusOK, pagedResponse(c, items, total, offset, limit))
+	// 票 68 §2.2：分页回应增 stale / scanned_at（旧数组形态不带）。
+	resp := pagedResponse(c, items, total, offset, limit)
+	resp["stale"] = outcome.Stale
+	resp["scanned_at"] = outcome.ScannedAt.UTC().Format(time.RFC3339)
+	httpx.OK(c, http.StatusOK, resp)
 }
 
 // listDirs 处理 GET /agent/dirs?agent_id=&folder=（票 12，spec 增补 III

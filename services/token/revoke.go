@@ -37,5 +37,9 @@ func (s *Service) Revoke(ctx context.Context, userID, tokenID string) error {
 		}
 		return fmt.Errorf("failed to revoke api token: %w", err)
 	}
+	// 提交后通知登记方（票 68 审查第 7 条：清理该令牌的扫描快照）。
+	if s.onRevoked != nil {
+		s.onRevoked(tokenID)
+	}
 	return nil
 }

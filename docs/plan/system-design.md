@@ -42,6 +42,8 @@ Token 明文形态是 `hermes_<public_id>_<secret>`：`public_id` 有 12 个 bas
 | `followup_until` | 追问窗口的截止时间，可空 |
 | `first_seen_at`、`ended_at` | |
 唯一约束是 (`api_token_id`, `session_key`, `agent_id`)。
+
+**对话的读模型（票 68，ADR-0017）**：两类行在库里仍分开存，不改表、不迁移。同属主、同会话键的行在读取层归并成一条**对话**：**网页行**（0 或 1 条，按助手）是该助手接入码名下 `agent_id` 为空的 `claude_sessions` 行（跟随行 `view_only=true` 或接管/网页开的行 `view_only=false`）；**本机行**（0 条或多条）是 hooks 用途、`agent_id` 为空的行，规范本机行取 `last_event_at` 最新的一条；**电脑上的记录**（0 或 1 条）只存在于远程助手的扫描结果里，不是行。规范行 ID 优先取网页行 ID，没有网页行时取本机行 ID；子代理行（`agent_id` 非空）是独立的对话，不参与归并。本机行归属哪个助手：先看跟随行（`follows_session_id` 指向它），没有跟随行时按目录归给允许的文件夹覆盖它的第一个助手；票 65 之前已经接管、没有跟随行指向的存量对话按同会话键归到已有网页行的助手。消息只挂网页行；入口记录、指令、审计挂本机行；请求（审批卡）两边都可能挂，页面按成员行 ID 集合取；`GET /sessions` 仍返回未归并的行。
 **requests**
 | 字段 | 说明 |
 |---|---|
@@ -122,6 +124,8 @@ queued ──▶ delivered   被某次事件带走
 | `ended` | 收到会话结束事件，或超过 30 天不活跃 |
 
 会话列表与详情的 `state` 在读视图层按事实校正（票 06）：有 pending 请求就是 `waiting`、`ended_at` 非空就是 `ended`、存值 `waiting` 且已无 pending 就是 `running`，其余照存值——校正只影响回应，不改库里的状态机，也不发事件（决策热路径不回写状态、SessionEnd 只记时间点，读端点按同一份事实给出可信状态）。
+
+**两套状态机（票 68）**：同一列 `state` 对两类行含义不同。本机行的 `running`/`waiting`/`idle` 由 hook 事件推进（UserPromptSubmit→running、PermissionRequest→waiting、Stop/StopFailure→idle，SessionEnd 只记 `ended_at`），表示电脑上的窗口在干什么；网页行的 `running`/`idle`/`ended` 由远程助手上报的 `session.state` 推进（spawning/running→running、idle→idle、exited/error→ended；代理下线把未结束的行标 `ended`），表示网页这边的进程在干什么。读取层把两行各自校正后的状态合成**谁在驱动**：电脑上在跑（`local_running`）、电脑上在等你回话（`local_waiting`，值守挂起中）、网页上在跑（`web_running`）、没在跑（`none`），同时成立时按 `web_running` > `local_waiting` > `local_running` > `none` 取一个；判定细节与已知限制见 `api.md` §7.2。
 ### 2.4 用户状态
 `pending` 在验证码验证通过后变为 `active`。管理员可以在 `active` 与 `disabled` 之间切换。被停用的用户不能登录，其 API Token 立即失效。停用用户时，该用户正在挂起的调用立即回空回应，对应的请求转入 `abandoned`。
 ## 3. 核心流程
@@ -245,6 +249,7 @@ queued ──▶ delivered   被某次事件带走
 | `/tokens`、`/tokens/new`、`/tokens/:id/done` | Token 列表；创建；创建成功后的一次性页面 |
 | `/settings` | 通知渠道、等待参数、语言、修改密码、登录记录 |
 | `/admin` | 用户、注册方式、审计日志，仅管理员可见 |
+**对话列表与对话页（票 68）。** 侧栏取消“本机对话”页签，只有一个对话列表（按助手 → 文件夹成树），每条对话一行并显示**谁在驱动**的状态词；电脑上的条目与服务器行按 `conversation_id` 合并，不再另起第二行、也没有“已接管”标记。所有对话共用同一种对话页（`/chat/{行ID}`，任一成员行 ID 打开后跳到规范 ID），输入框按“谁在驱动”分三种：电脑上在跑或在等你回话时留话，网页上在跑时直接发（下方可“在电脑上继续”），都没在跑时“在网页上继续”；列表里的动作面板撤掉，“复制一份继续”移到对话页输入框下方，事件按对话的成员行集合匹配。
 **请求详情。** 工具输入用等宽字体、纯文本、可折叠地完整显示，不截断。Bash 请求把命令和 Claude 给的描述分开显示，描述明确标注为模型所写。显示来源 Token 的名称、工作目录，以及请求已经等待了多久。命中高风险写法时红色提示。
 **决策操作。** 同意分两步：第一次点击让按钮变成“确认同意”，再次点击才提交，几秒不操作就复位。拒绝一键提交。拒绝并附言、拒绝并停止、交回本地是三个独立的按钮。同意不放在拒绝旁边，也不是默认焦点。提问类请求按问题和选项渲染，选中后提交答案。计划类请求显示计划全文。
 **登录态。** Access Token 和 refresh token 存在 localStorage，所有请求都带 Authorization 头。收到 401 时自动续期一次再重试，多个请求同时遇到 401 时只续期一次。

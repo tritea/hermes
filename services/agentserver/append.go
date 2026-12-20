@@ -32,7 +32,7 @@ func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame,
 		}
 		return s.handlePermissionRequest(ctx, tok, frame, watermark)
 	case FrameWhitelistAnnounce:
-		return s.handleAnnounce(tok.ID, frame, watermark)
+		return s.handleAnnounce(tok, frame, watermark)
 	case FrameResumableReport:
 		// 可续开查询的回报（票 05b）：只投递给等待中的 HTTP 请求；对不上
 		// request_id 的迟到报告只记日志（水位照常推进）。

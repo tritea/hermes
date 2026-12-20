@@ -223,6 +223,9 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Issuer:    authSvc,
 		Log:       deps.Log,
 	})
+	// 票 68 审查第 7 条：令牌撤销后清理其可续开扫描快照；agentSvc 在下面
+	// 才构造，经闭包晚绑定。
+	var onTokenRevoked func(tokenID string)
 	tokenSvc := servicestoken.New(servicestoken.Config{
 		Clock:     deps.Clock,
 		PublicURL: cfg.Server.PublicURL,
@@ -231,7 +234,12 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Settings:  users,
 		Audit:     audits,
 		Tx:        tx,
-		Log:       deps.Log,
+		OnRevoked: func(tokenID string) {
+			if onTokenRevoked != nil {
+				onTokenRevoked(tokenID)
+			}
+		},
+		Log: deps.Log,
 	})
 	// 进程内事件总线的唯一实例：userfeed（票 12 的写入唤醒）与
 	// requests（票 07 的挂起循环）共用。
@@ -345,7 +353,10 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 				autoFollow(ctx, userID, hookTokenID, localRowID, sessionKey, cwd)
 			}
 		}),
-		Log: deps.Log,
+		// 票 68 审查第 14 条：会话新建或状态变化时发 session.updated 事件。
+		Feed: userFeedSvc,
+		Bus:  bus,
+		Log:  deps.Log,
 	})
 	settingsSvc := servicessettings.New(servicessettings.Config{
 		Clock: deps.Clock,
@@ -374,15 +385,23 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 	sessionStore := sessionrepo.NewStore(db)
 	// 会话视图（票 14）：列表、详情与事件时间线（只含元数据）。票 06 起
 	// 另挂 pending 计数仓储：列表与详情的 pending_requests 与读视图状态
-	// 校正的依据（只读查询，repository/pendingrequest）。
+	// 校正的依据（只读查询，repository/pendingrequest）。票 68：对话读取
+	// 模型依赖在线/白名单晚绑定到 agentSvc（同票 66 的做法）。
+	sessionAgents := &sessionAgentState{}
 	sessionsSvc := servicessessions.New(servicessessions.Config{
-		Clock:        deps.Clock,
-		Sessions:     sessionStore,
-		Instructions: instructionStore,
-		Events:       hookeventrepo.NewStore(db),
-		Pending:      pendingrequestrepo.NewStore(db),
-		Messages:     agentMessageStore,
-		Holds:        noticeStore,
+		Clock:         deps.Clock,
+		Sessions:      sessionStore,
+		Instructions:  instructionStore,
+		Events:        hookeventrepo.NewStore(db),
+		Pending:       pendingrequestrepo.NewStore(db),
+		Messages:      agentMessageStore,
+		Holds:         noticeStore,
+		AgentPresence: sessionAgents,
+		Tokens:        tokens,
+		AgentTokens:   tokens,
+		AgentFolders:  sessionAgents,
+		LocalWindow:   agentMessageStore,
+		Log:           deps.Log,
 	})
 	// 代理通道（票 01，ADR-0013）：WS 连接生命周期、注册表与消息落地。
 	// 鉴权复用 tokenSvc 的代理半边（VerifyAgentToken）；消息与 agent.message
@@ -430,6 +449,10 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 	})
 	// 票 66 方案 E：ingest 的 FollowTrigger 晚绑定到刚才构造好的远程助手服务。
 	autoFollow = agentSvc.AutoFollowFromHook
+	// 票 68：会话视图的在线/白名单读法晚绑定到 agentSvc。
+	sessionAgents.svc = agentSvc
+	// 票 68 审查第 7 条：令牌撤销回调晚绑定到 agentSvc 的快照清理。
+	onTokenRevoked = agentSvc.DropResumableSnapshots
 	// 首次初始化（票 01）：管理员不存在时提供一次性初始化码、状态查询
 	// 与提交接口。用户创建复用 account，登录发行复用 auth。
 	setupSvc, err := servicessetup.New(servicessetup.Config{
@@ -496,6 +519,34 @@ func pushClient(cfg config.WebPushConfig) *webpush.Client {
 		return nil
 	}
 	return webpush.NewClient(cfg.VAPIDSubject, cfg.VAPIDPublicKey, cfg.VAPIDPrivateKey)
+}
+
+// sessionAgentState 把 agentserver.Service 适配成 sessions 包的
+// AgentPresence 与 AgentFolderReader（票 68）：svc 在构造 sessionsSvc
+// 之后才晚绑定（agentSvc 依赖 sessions 包的令牌读取等，构造顺序在 sessions
+// 之后），svc 为空期间返回离线/无白名单。
+type sessionAgentState struct {
+	svc *servicesagentserver.Service
+}
+
+// Online 报告某代理 Token 是否有在线连接。
+func (a *sessionAgentState) Online(tokenID string) bool {
+	if a.svc == nil {
+		return false
+	}
+	return a.svc.Online(tokenID)
+}
+
+// LastFolders 取某代理 Token 最后上报的允许文件夹（离线快照）。
+func (a *sessionAgentState) LastFolders(tokenID string) ([]string, bool) {
+	if a.svc == nil {
+		return nil, false
+	}
+	ann, ok := a.svc.LastAnnounced(tokenID)
+	if !ok {
+		return nil, false
+	}
+	return ann.Folders, true
 }
 
 // alertAdapter 把 notices.Service 适配成 agentserver.SecurityAlertWriter

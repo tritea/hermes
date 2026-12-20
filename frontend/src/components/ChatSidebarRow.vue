@@ -10,7 +10,9 @@
 // 要放按钮，按钮不能嵌按钮——与既有列表行同一先例）。
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { ConversationDriver } from '@/api/conversationSchema'
 import type { SidebarRowView } from '@/components/chatSidebarModel'
+import { driverLabelKey } from '@/components/conversationModel'
 
 const props = withDefaults(
   defineProps<{
@@ -41,6 +43,16 @@ const isDeep = computed(() => props.depth >= 3)
 const emit = defineEmits<{ open: []; stop: []; end: [] }>()
 
 const { t } = useI18n({ useScope: 'global' })
+
+// isActive 活跃圆点按驱动状态（票 68）：不是“没在跑”就有圆点。
+const isActive = computed(() => props.row.driver !== 'none')
+// isWaiting 等你回话（警示色圆点）：电脑上挂起等回话，或网页行 waitng。
+const isWaiting = computed(() => props.row.driver === 'local_waiting' || props.row.state === 'waiting')
+// statusLabel 状态词（票 68 用户确认的四种词）：没在跑后跟最近更新时间；
+// 在线状态取行上的 agentOnline（不写死）。
+const statusLabel = computed(() =>
+  t(driverLabelKey(props.row.driver as ConversationDriver, props.row.agentOnline)),
+)
 </script>
 
 <template>
@@ -53,28 +65,31 @@ const { t } = useI18n({ useScope: 'global' })
     :data-depth="props.depth"
     :data-session-id="props.row.id"
     :data-active="props.current ? 'true' : 'false'"
-    :data-running="props.row.active ? 'true' : 'false'"
+    :data-running="isActive ? 'true' : 'false'"
     :data-testid="props.testid"
     @click="emit('open')"
     @keydown.enter="emit('open')"
   >
-    <!-- 活跃的行才有跳动小圆点（票 55：状态词退场，圆点表达活动；票 55
-         审查 ④：等你确认也是活跃，圆点换警示色）。data-running 是
-         “活跃（运行中或等你确认）”的标记，供工作台用例断言。 -->
+    <!-- 活跃的行才有跳动小圆点（票 55：圆点表达活动；票 68 按驱动状态：
+         不是“没在跑”就算活跃；等你回话换警示色）。data-running 是
+         “活跃”标记，供工作台用例断言。 -->
     <span
-      v-if="props.row.active"
+      v-if="isActive"
       class="chat-row__dot"
-      :class="{ 'chat-row__dot--waiting': props.row.state === 'waiting' }"
+      :class="{ 'chat-row__dot--waiting': isWaiting }"
       data-testid="chat-row-dot"
       aria-hidden="true"
     ></span>
     <span class="chat-row__title" :title="props.row.title" data-testid="chat-row-name">{{ props.row.title }}</span>
     <!-- 短标识只在同名会话旁显示（票 55）：标题撞名时用于分辨谁是谁。 -->
     <span v-if="props.row.showKey" class="chat-row__key tabular" data-testid="chat-row-key">{{ props.row.shortKey }}</span>
-    <!-- 仅电脑：只在电脑上有记录、还没被网页接手的对话（点开弹接管/复制）。 -->
+    <!-- 只在电脑上：还没被网页接手的对话（点开建只读跟随行）。 -->
     <span v-if="props.row.onlyComputer" class="chat-row__computer" data-testid="chat-row-computer">
-      {{ t('chatSidebar.onlyComputer') }}
+      {{ t('chatConversation.onlyComputer') }}
     </span>
+    <!-- 状态词（票 68）：谁在驱动；没在跑后跟最近更新时间（时间仍给 title
+         绝对时刻）。 -->
+    <span class="chat-row__state" data-testid="chat-row-state">{{ statusLabel }}</span>
     <span
       v-if="props.row.time !== ''"
       class="chat-row__time tabular"
@@ -196,6 +211,14 @@ const { t } = useI18n({ useScope: 'global' })
     flex: none;
     font-size: var(--fs-12);
     color: var(--ink-3);
+  }
+
+  // 状态词（票 68）：谁在驱动，小字第三档灰（与时间同族）。
+  &__state {
+    flex: none;
+    font-size: var(--fs-12);
+    color: var(--ink-3);
+    white-space: nowrap;
   }
 
   &__time {

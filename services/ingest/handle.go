@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/realtime"
 	"git.podcode.net/podcode/hermes/services/notices"
 	"git.podcode.net/podcode/hermes/services/requests"
 	"git.podcode.net/podcode/hermes/services/turns"
@@ -64,8 +65,9 @@ func (s *Service) Ingest(ctx context.Context, in Input) (model.HookResponse, mod
 	if err != nil {
 		return s.finish(ctx, in, eventName, model.HookOutcomeFailed, "", start, model.EmptyHookResponse())
 	}
-	sess := s.registerSession(ctx, in, fresh, patch)
+	sess, prior, created := s.registerSession(ctx, in, fresh, patch)
 	s.triggerFollow(ctx, in, eventName, sess)
+	s.publishSessionUpdated(ctx, in, sess, prior, created)
 	// 本机确认提醒（票 P2-02）在“本地先处理判定”之前分派：pending 请求
 	// 存在恰好说明 PermissionRequest 已经接住了这次确认，去重查询必须
 	// 赶在过期之前看（S1 的过期会把同会话还挂着的请求标成已在本地处理）。
@@ -324,16 +326,91 @@ func (s *Service) finishWithEventID(ctx context.Context, in Input, eventName, ou
 }
 
 // registerSession 登记会话：唯一键复用既有行，首见插入新行。失败只进日志
-// 并返回 nil（入口记录里没有会话 ID），上报本身照常放行。
-func (s *Service) registerSession(ctx context.Context, in Input, fresh *model.ClaudeSession, patch model.ClaudeSessionPatch) *model.ClaudeSession {
-	row, _, err := s.sessions.UpsertClaudeSessionByKey(ctx, fresh, patch)
+// 并返回 nil（入口记录里没有会话 ID），上报本身照常放行。票 68 审查第 14
+// 条：返回 prior 行（新建时 nil）与 created 标记，供 session.updated 事件
+// 判断"是否需要发"。
+func (s *Service) registerSession(ctx context.Context, in Input, fresh *model.ClaudeSession, patch model.ClaudeSessionPatch) (*model.ClaudeSession, *model.ClaudeSession, bool) {
+	// 先读 prior 行（可能不存在 → 新建）。查询失败不影响主路径。
+	var prior *model.ClaudeSession
+	if p, err := s.sessions.GetClaudeSessionByKey(ctx, fresh.UserID, fresh.APITokenID, fresh.SessionKey, fresh.AgentID); err == nil {
+		prior = p
+	}
+	row, created, err := s.sessions.UpsertClaudeSessionByKey(ctx, fresh, patch)
 	if err != nil {
 		s.log.Warn("failed to register claude session",
 			"session_key", fresh.SessionKey, "agent_id", fresh.AgentID,
 			"token_id", in.Token.ID, "err", err)
-		return nil
+		return nil, nil, false
 	}
-	return row
+	return row, prior, created
+}
+
+// publishSessionUpdated 在会话行被新建或其对外状态（running/waiting/idle/
+// ended）或 last_event_at 发生变化时，为该属主发一条 session.updated 用户
+// 事件（票 68 审查第 14 条）。同一个上报只发一条；feed/Bus 缺省（最小装配）
+// 不发；事件追加失败只记日志、不回滚已落库的会话行。不在事务里调 Feed.Append
+// ——hook 路径没有外层事务，Append 自己开事务、提交后自动唤醒等待者。
+func (s *Service) publishSessionUpdated(ctx context.Context, in Input, sess *model.ClaudeSession, prior *model.ClaudeSession, created bool) {
+	if s.feed == nil || sess == nil {
+		return
+	}
+	// 判定是否需要发：新建 → 发；已存在 → 看 state 或 last_event_at 是否变了。
+	changed := created
+	if !created && prior != nil {
+		if prior.State != sess.State {
+			changed = true
+		}
+		priorAt, sessAt := prior.LastEventAt, sess.LastEventAt
+		if (priorAt == nil) != (sessAt == nil) {
+			changed = true
+		} else if priorAt != nil && sessAt != nil && !priorAt.Equal(*sessAt) {
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	payload := sessionUpdatedPayload(sess)
+	if _, err := s.feed.Append(ctx, in.Token.UserID, model.UserEventSessionUpdated,
+		sess.ID, payload); err != nil {
+		s.log.Warn("failed to append session.updated event",
+			"user_id", in.Token.UserID, "session_id", sess.ID, "err", err)
+		return
+	}
+	if s.bus != nil {
+		s.bus.Publish(in.Token.UserID, realtime.Event{
+			Type:    string(model.UserEventSessionUpdated),
+			RefID:   sess.ID,
+			Payload: payload,
+		})
+	}
+}
+
+// sessionUpdatedPayload 拼会话摘要视图（与 transports/http 的 sessionView
+// 尽量一致：ingest 没有 Token 名与 pending 计数，缺省跳过）。只放摘要，
+// 不含加密字段（services/userfeed 的 payload 契约）。
+func sessionUpdatedPayload(sess *model.ClaudeSession) map[string]any {
+	ref := model.SessionRefOf(*sess)
+	source := "hook"
+	out := map[string]any{
+		"id":           sess.ID,
+		"state":        sess.State,
+		"source":       source,
+		"session_key":  sess.SessionKey,
+		"title":        sess.Title,
+		"project_name": sess.ProjectName,
+		"cwd":          sess.CWD,
+		"model":        sess.Model,
+		"effort":       sess.Effort,
+		"created_at":   sess.CreatedAt.UTC().Format(time.RFC3339),
+		"display_name": ref.DisplayName,
+		"short_key":    ref.ShortKey,
+		"sub_agent":    ref.SubAgent,
+	}
+	if sess.LastEventAt != nil {
+		out["last_event_at"] = sess.LastEventAt.UTC().Format(time.RFC3339)
+	}
+	return out
 }
 
 // isFollowTriggerEvent 报告事件是否是自动跟随的四个核心事件（票 66 方案 E）：

@@ -28,6 +28,8 @@ func registerClaudeSessionRoutes(api gin.IRouter, deps Deps) {
 	g.GET("/sessions/:id", h.detail)
 	g.GET("/sessions/:id/events", h.events)
 	g.GET("/sessions/:id/messages", h.messages)
+	// 票 68：对话列表（读接口，不进“发起动作”限流桶）。
+	g.GET("/agent/conversations", h.listConversations)
 	// 票 54：实时图片端点（requireAuth＋requireStepUpGate 组内，处理器内再
 	// requireStepUp，与 detail/messages 同款）。
 	g.GET("/sessions/:id/messages/:message_id/image", h.image)
@@ -382,6 +384,9 @@ func sessionDetailView(v *model.ClaudeSessionView, queued int64) gin.H {
 		body["follow_session_id"] = nil
 	}
 	body["interject"] = interjectViewJSON(v.Interject)
+	// 票 68：对话读取模型块（id/agent_id/web_session_id/local_session_id/
+	// row_ids/driver）；传同一对话任一成员行 ID 都得到同一份块。
+	body["conversation"] = conversationDetailJSON(v.Conversation)
 	return body
 }
 

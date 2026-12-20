@@ -8,21 +8,77 @@ import { ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import ChatWorkspaceView from '@/views/ChatWorkspaceView.vue'
 import { resetChatSidebarCache } from '@/components/chatSidebarCache'
+import { resetOpenGroupCache } from '@/components/useChatOpenGroup'
 import { dispatchEvent } from '@/realtime/wiring'
+import { useRealtimeStore } from '@/stores/realtime'
 import { ApiError } from '@/api/client'
 import { StreamEventType } from '@/api/schema'
-import type { StreamEvent } from '@/api/schema'
+import type { SessionDetail, StreamEvent } from '@/api/schema'
+import type { Conversation } from '@/api/conversationSchema'
 import * as endpoints from '@/api/endpoints'
+import { listConversations } from '@/api/agentConversations'
 import {
   agentMessageEvent,
   agentSessionEndedEvent,
-  detailRow,
+  detailRow as baseDetailRow,
   flush,
   mountWorkspace,
   proxyRow,
   sessionRow,
   stubWide,
 } from '@/test-utils/chatWorkspaceHarness'
+
+function conversationFor(detail: SessionDetail, overrides: Partial<Conversation> = {}): Conversation {
+  return {
+    id: detail.id,
+    session_key: detail.session_key ?? '',
+    cwd: detail.cwd ?? '',
+    project_name: '',
+    title: '',
+    display_name: detail.display_name,
+    short_key: detail.short_key,
+    sub_agent: detail.sub_agent,
+    web_session_id: detail.id,
+    local_session_id: null,
+    view_only: false,
+    state: detail.state ?? 'idle',
+    pending_requests: 0,
+    driver: {
+      state: detail.state === 'running' ? 'web_running' : 'none',
+      agent_online: true,
+      updated_at: '2026-01-02T00:00:00Z',
+    },
+    created_at: detail.created_at ?? '2026-01-01T00:00:00Z',
+    agent_id: 'agent-1',
+    row_ids: [detail.id],
+    ...overrides,
+  }
+}
+
+function detailRow(overrides: Partial<SessionDetail> = {}): SessionDetail {
+  const base = baseDetailRow(overrides)
+  if (overrides.conversation !== undefined) return base
+  return { ...base, conversation: conversationFor(base) }
+}
+
+// sessionUpdatedEvent 造一条 session.updated（票 68 hook 上报：payload 是
+// 会话摘要视图，ref_id 是行 ID）。
+function sessionUpdatedEvent(rowID: string, seq: number, state = 'running'): StreamEvent {
+  return {
+    seq,
+    type: StreamEventType.SessionUpdated,
+    ref_id: rowID,
+    payload: {
+      id: rowID,
+      state,
+      display_name: 'hermes',
+      short_key: 'c3d4',
+      sub_agent: false,
+      source: 'hook',
+    },
+    created_at: '2026-01-02T00:15:00Z',
+  }
+}
 
 vi.mock('@/api/endpoints', () => ({
   AGENT_PAGE_LIMIT: 50,
@@ -43,6 +99,7 @@ vi.mock('@/api/endpoints', () => ({
   resumeAgentSession: vi.fn(),
   stopAllAgentSessions: vi.fn(),
 }))
+vi.mock('@/api/agentConversations', () => ({ listConversations: vi.fn() }))
 
 // vant 只替身 showToast 与 showConfirmDialog（jsdom 里两者都异步挂载，节点
 // 断言不稳；后者是接管确认弹窗）：组件全量照旧装配。
@@ -74,11 +131,15 @@ vi.mock('vue-router', () => ({
 }))
 
 const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)
+const listConversationsMock = vi.mocked(listConversations)
 
-// sidebarListCalls 只数侧栏自己的列表拉取（不带 state 的调用）：票 60 起
-// 置顶组按 state 各取一次打开着的对话，不该混进侧栏刷新的计数。
+// sidebarListCalls 只数侧栏自己的列表拉取（票 68：每助手首屏 / 刷新一次
+// listConversations({agent_id, limit:50})）：置顶组（open:1）与目录分页
+// （folder）的查询不混进来。
 function sidebarListCalls(): number {
-  return listClaudeSessions.mock.calls.filter((call) => call[0]?.state === undefined).length
+  return listConversationsMock.mock.calls.filter(
+    (call) => call[0]?.folder === undefined && call[0]?.open === undefined && call[0]?.limit === 50,
+  ).length
 }
 const getClaudeSession = vi.mocked(endpoints.getClaudeSession)
 const listSessionMessages = vi.mocked(endpoints.listSessionMessages)
@@ -99,6 +160,7 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   setActivePinia(createPinia())
   resetChatSidebarCache()
+  resetOpenGroupCache()
   routeParams.value = { id: 'sess-a' }
   routeQuery.value = { agent: 'agent-1' }
   for (const fn of [listClaudeSessions, getClaudeSession, listSessionMessages, sendSessionMessage, getSettings, listRequestsHistory, getRequestDetail, submitDecision, listAgentProxies, resumeAgentSession, listAgentFolders, listResumableSessions, listAgentDirs, stopAllAgentSessions]) {
@@ -107,6 +169,8 @@ beforeEach(() => {
   pushMock.mockReset()
   replaceMock.mockReset()
   showToastMock.mockReset()
+  listConversationsMock.mockReset()
+  listConversationsMock.mockResolvedValue({ items: [], total: 0, page: 1, limit: 50 })
   // 缺省回包与会主 spec 同一张表：关心的用例各自覆盖。
   listClaudeSessions.mockResolvedValue([sessionRow()])
   getClaudeSession.mockImplementation(async (id: string) => detailRow({ id }))
@@ -162,7 +226,7 @@ describe('等待审批徽标与 request 事件收敛（票 09）', () => {
     stubWide(true)
     const wrapper = mountWorkspace()
     await flush()
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('网页上在跑')
 
     dispatchEvent(permEvent(StreamEventType.RequestCreated, 10))
     await flush()
@@ -185,7 +249,7 @@ describe('等待审批徽标与 request 事件收敛（票 09）', () => {
 
     dispatchEvent(permEvent(StreamEventType.RequestUpdated, 11, 'sess-a', 'approved'))
     await flush()
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('网页上在跑')
   })
 
   it('其它会话的 request 事件不触发徽标与刷新', async () => {
@@ -193,15 +257,15 @@ describe('等待审批徽标与 request 事件收敛（票 09）', () => {
     const wrapper = mountWorkspace()
     await flush()
     const detailCalls = getClaudeSession.mock.calls.length
-    const listCalls = listClaudeSessions.mock.calls.length
+    const listCalls = listConversationsMock.mock.calls.length
 
     dispatchEvent(permEvent(StreamEventType.RequestCreated, 10, 'other-sess'))
     dispatchEvent(permEvent(StreamEventType.RequestUpdated, 11, 'other-sess'))
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('网页上在跑')
     expect(getClaudeSession.mock.calls.length).toBe(detailCalls)
-    expect(listClaudeSessions.mock.calls.length).toBe(listCalls)
+    expect(listConversationsMock.mock.calls.length).toBe(listCalls)
   })
 
   it('载荷不合规的 request 事件被忽略（不让坏载荷触发刷新）', async () => {
@@ -213,7 +277,7 @@ describe('等待审批徽标与 request 事件收敛（票 09）', () => {
     dispatchEvent({ seq: 12, type: StreamEventType.RequestCreated, ref_id: 'req-x', payload: { broken: true }, created_at: '2026-01-02T00:10:00Z' })
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('网页上在跑')
     expect(getClaudeSession.mock.calls.length).toBe(detailCalls)
   })
 })
@@ -224,12 +288,12 @@ describe('等待审批徽标与 request 事件收敛（票 09）', () => {
 // 不再有任何轮次信号，这是打开中页面收敛“已结束”的唯一途径。 ---
 
 describe('服务端主动结束的事件收敛（票 35）', () => {
-  it('本会话 agent.session_ended 到达：详情与列表静默重拉，徽标收敛“已结束”，不 toast', async () => {
+  it('本会话 agent.session_ended 到达：详情与列表静默重拉，状态词收敛“没在跑”，不 toast', async () => {
     stubWide(true)
     getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'running' }))
     const wrapper = mountWorkspace()
     await flush()
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('正在工作')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('网页上在跑')
 
     // 代理断线：服务端标 ended 并发布事件，此刻详情已是 ended。
     getClaudeSession.mockImplementation(async (id: string) => detailRow({ id, state: 'ended' }))
@@ -237,7 +301,7 @@ describe('服务端主动结束的事件收敛（票 35）', () => {
     await flush()
 
     expect(getClaudeSession).toHaveBeenLastCalledWith('sess-a')
-    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('已结束')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('没在跑')
     expect(sidebarListCalls()).toBe(2)
     // 不是拒绝语义：只走静默重拉，不弹提示。
     expect(showToastMock).not.toHaveBeenCalled()
@@ -248,14 +312,191 @@ describe('服务端主动结束的事件收敛（票 35）', () => {
     mountWorkspace()
     await flush()
     const detailCalls = getClaudeSession.mock.calls.length
-    const listCalls = listClaudeSessions.mock.calls.length
+    const listCalls = listConversationsMock.mock.calls.length
 
     dispatchEvent(agentSessionEndedEvent('other-sess', 7))
     await flush()
 
     expect(getClaudeSession.mock.calls.length).toBe(detailCalls)
-    expect(listClaudeSessions.mock.calls.length).toBe(listCalls)
+    expect(listConversationsMock.mock.calls.length).toBe(listCalls)
     expect(showToastMock).not.toHaveBeenCalled()
+  })
+
+  // 票 68：事件流不改写（仍带成员行 ID），页面按详情 conversation.row_ids
+  // 集合匹配：消息 / 审批 / 提醒落在网页行或本机行都算本对话。
+  it('按成员行集合匹配事件：网页行与本机行的事件都触发刷新，拒绝 toast 也按集合', async () => {
+    stubWide(true)
+    routeParams.value = { id: 'local-a' }
+    const detail = detailRow({
+      id: 'local-a',
+      state: 'running',
+      source: 'hook',
+      conversation: {
+        id: 'web-a',
+        session_key: '',
+        cwd: '',
+        project_name: '',
+        title: '',
+        display_name: 'hermes',
+        short_key: 'c3d4',
+        sub_agent: false,
+        web_session_id: 'web-a',
+        local_session_id: 'local-a',
+        view_only: false,
+        state: 'running',
+        pending_requests: 0,
+        driver: { state: 'none', agent_online: true, updated_at: '2026-01-02T00:00:00Z' },
+        created_at: '2026-01-01T00:00:00Z',
+        agent_id: 'agent-1',
+        row_ids: ['web-a', 'local-a'],
+      },
+    })
+    getClaudeSession.mockImplementation(async () => detail)
+    const wrapper = mountWorkspace()
+    await flush()
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('没在跑')
+    const detailCalls = getClaudeSession.mock.calls.length
+    const listCalls = sidebarListCalls()
+
+    dispatchEvent(agentMessageEvent('web-a', 20))
+    await flush()
+    expect(getClaudeSession.mock.calls.length).toBe(detailCalls + 1)
+    expect(sidebarListCalls()).toBe(listCalls + 1)
+
+    dispatchEvent(permEvent(StreamEventType.RequestCreated, 21, 'local-a'))
+    await flush()
+    expect(getClaudeSession.mock.calls.length).toBe(detailCalls + 2)
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('等待审批')
+
+    dispatchEvent({
+      seq: 22,
+      type: StreamEventType.NoticeCreated,
+      ref_id: 'notice-local',
+      payload: { kind: 'turn_finished', session: { id: 'local-a', display_name: 'hermes', short_key: 'c3d4', sub_agent: false, exists: true } },
+      created_at: '2026-01-02T00:12:00Z',
+    })
+    await flush()
+    expect(getClaudeSession.mock.calls.length).toBe(detailCalls + 3)
+
+    dispatchEvent({
+      seq: 23,
+      type: StreamEventType.AgentSessionRejected,
+      ref_id: 'web-a',
+      payload: { claude_session_id: 'local-a', code: 'session_active_locally' },
+      created_at: '2026-01-02T00:13:00Z',
+    })
+    await flush()
+    expect(showToastMock).toHaveBeenCalledWith(expect.stringContaining('电脑上的窗口可能还在写这个对话'))
+
+    // agent.message_rejected 也纳入轮次信号集合匹配。
+    dispatchEvent({
+      seq: 24,
+      type: StreamEventType.AgentMessageRejected,
+      ref_id: 'web-a',
+      payload: { claude_session_id: 'local-a', code: 'session_active_locally' },
+      created_at: '2026-01-02T00:14:00Z',
+    })
+    await flush()
+    expect(getClaudeSession.mock.calls.length).toBe(detailCalls + 5)
+    expect(showToastMock).toHaveBeenCalledWith(expect.stringContaining('这条消息没能送到'))
+  })
+})
+
+// —— 票 68：hook 上报的 session.updated 驱动对话页与列表收敛 ——
+describe('session.updated 的事件收敛（票 68）', () => {
+  it('成员行 session.updated 到达：详情与列表静默重拉，状态词随新详情变化', async () => {
+    stubWide(true)
+    routeParams.value = { id: 'local-a' }
+    const initial = detailRow({
+      id: 'local-a',
+      state: 'idle',
+      source: 'hook',
+      conversation: conversationFor(detailRow({ id: 'local-a', source: 'hook', state: 'idle' }), {
+        id: 'local-a',
+        web_session_id: null,
+        local_session_id: 'local-a',
+        row_ids: ['local-a'],
+        driver: { state: 'none', agent_online: true, updated_at: '2026-01-02T00:00:00Z' },
+      }),
+    })
+    const running = detailRow({
+      id: 'local-a',
+      state: 'running',
+      source: 'hook',
+      conversation: conversationFor(detailRow({ id: 'local-a', source: 'hook', state: 'running' }), {
+        id: 'local-a',
+        web_session_id: null,
+        local_session_id: 'local-a',
+        row_ids: ['local-a'],
+        driver: { state: 'local_running', agent_online: true, updated_at: '2026-01-02T00:15:00Z' },
+      }),
+    })
+    let updated = false
+    getClaudeSession.mockImplementation(async () => (updated ? running : initial))
+    const wrapper = mountWorkspace()
+    await flush()
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('没在跑')
+    const detailCalls = getClaudeSession.mock.calls.length
+    const listCalls = sidebarListCalls()
+
+    dispatchEvent(sessionUpdatedEvent('local-a', 30))
+    updated = true
+    await flush()
+
+    expect(getClaudeSession).toHaveBeenLastCalledWith('local-a')
+    expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('电脑上在跑')
+    expect(sidebarListCalls()).toBe(listCalls + 1)
+
+    // 其它会话的 session.updated 不触发本工作台刷新。
+    const afterOther = getClaudeSession.mock.calls.length
+    dispatchEvent(sessionUpdatedEvent('other-sess', 31))
+    await flush()
+    expect(getClaudeSession.mock.calls.length).toBe(afterOther)
+  })
+
+  it('页面首次加载补数据的历史拒绝只补数据，不弹旧提示；新到事件才提示', async () => {
+    stubWide(true)
+    routeParams.value = { id: 'local-a' }
+    const detail = detailRow({
+      id: 'local-a',
+      state: 'idle',
+      source: 'hook',
+      conversation: conversationFor(detailRow({ id: 'local-a', source: 'hook', state: 'idle' }), {
+        id: 'local-a',
+        web_session_id: null,
+        local_session_id: 'local-a',
+        row_ids: ['local-a'],
+        driver: { state: 'none', agent_online: true, updated_at: '2026-01-02T00:00:00Z' },
+      }),
+    })
+    getClaudeSession.mockImplementation(async () => detail)
+    const wrapper = mountWorkspace()
+    await flush()
+    expect(showToastMock).not.toHaveBeenCalled()
+
+    // 长轮询首次从 cursor=0 追平存量：历史拒绝标 replay，只补数据。
+    const realtime = useRealtimeStore()
+    realtime.apply({
+      seq: 100,
+      type: StreamEventType.AgentMessageRejected,
+      ref_id: 'local-a',
+      payload: { claude_session_id: 'local-a', code: 'session_active_locally' },
+      created_at: '2026-01-02T00:10:00Z',
+    }, true)
+    await flush()
+    expect(realtime.isReplay(realtime.events[realtime.events.length - 1]!)).toBe(true)
+    expect(showToastMock).not.toHaveBeenCalled()
+
+    // 本次加载之后到达的同类事件才弹票 64 的白话提示。
+    dispatchEvent({
+      seq: 101,
+      type: StreamEventType.AgentMessageRejected,
+      ref_id: 'local-a',
+      payload: { claude_session_id: 'local-a', code: 'session_active_locally' },
+      created_at: '2026-01-02T00:16:00Z',
+    })
+    await flush()
+    expect(showToastMock).toHaveBeenCalledWith(expect.stringContaining('这条消息没能送到'))
   })
 })
 

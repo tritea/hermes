@@ -20,6 +20,7 @@ import { interruptSession, listSessionMessages, sendSessionMessage } from '@/api
 import type { AgentMessage, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import ChatComposer from '@/components/ChatComposer.vue'
+import ChatComposerNotes from '@/components/ChatComposerNotes.vue'
 import ChatFollowStatus from '@/components/ChatFollowStatus.vue'
 import ChatImageLightbox from '@/components/ChatImageLightbox.vue'
 import ChatPermissionCard from '@/components/ChatPermissionCard.vue'
@@ -76,6 +77,12 @@ const props = withDefaults(
     // 已送达插话全等、时间相差 2 分钟内”过滤重复的 user 行（Stop 的 block
     // 回应 reason 若进了记录文件，跟随通道会把它当消息再传一遍）。
     interjections?: InterjectionItem[]
+    // 票 68：这条对话的成员行 ID 集合（审批卡与拒绝事件按集合匹配；
+    // 缺省只认 sessionID）。
+    permSessionIDs?: string[]
+    // 工作台外部输入框的发送通道：面板创建回显、对账、异步拒绝与重发都
+    // 走这里；缺省用面板默认输入区自己的 POST。
+    externalSend?: (text: string) => Promise<boolean>
   }>(),
   {
     ended: false,
@@ -90,9 +97,18 @@ const props = withDefaults(
     effort: '',
     messagesSessionID: '',
     interjections: () => [],
+    permSessionIDs: () => [],
     signing: () => ({ proxyFP: '', requireSigned: '', paired: false, blocked: false, needsHTTPS: false }),
   },
 )
+
+// permIDs 审批卡与拒绝事件匹配用的成员行集合：显式传入的成员行；缺省
+// 回退页面行 ID。
+const permIDs = computed<readonly string[]>(() => {
+  const ids = props.permSessionIDs ?? []
+  const clean = ids.filter((id) => id !== '')
+  return clean.length > 0 ? clean : [props.sessionID]
+})
 
 
 // pendingChange 向父层上报本会话 pending 权限数量：工作台头部据此显示
@@ -335,7 +351,7 @@ const {
   loadDenyPolicy,
   onStreamEvent,
   watchPendingCount,
-} = useChatPermCards({ sessionID: () => props.sessionID })
+} = useChatPermCards({ sessionIDs: () => permIDs.value })
 
 watchPendingCount((count) => emit('pendingChange', count))
 
@@ -430,12 +446,15 @@ watch(
     for (const ev of fresh) {
       onStreamEvent(ev)
       // 票 27：远程助手拒绝 message.send——仍在等回执的回显转“未送达：
-      // <原因>”（不会再有回放行到达，不能继续假装发送中）。
+      // <原因>”（不会再有回放行到达，不能继续假装发送中）。页面首次加载
+      // 追平的历史事件只补数据，不弹旧提示。
       if (ev.type === StreamEventType.AgentMessageRejected) {
         const rejection = rejectionOf(ev.payload)
-        if (rejection !== null && rejection.sessionID === props.sessionID) {
+        if (rejection !== null && permIDs.value.includes(rejection.sessionID)) {
           echoes.value = failPendingEcho(echoes.value, rejection.code)
-          showToast(t('sessions.chatEchoRejectedToast', { reason: t(rejectionReasonKey(rejection.code)) }))
+          if (!realtime.isReplay(ev)) {
+            showToast(t('sessions.chatEchoRejectedToast', { reason: t(rejectionReasonKey(rejection.code)) }))
+          }
         }
       }
     }
@@ -484,13 +503,48 @@ async function postMessage(text: string): Promise<void> {
   else await sendSessionMessage(props.sessionID, text, auth)
 }
 
+// sendViaExternal 走外部发送通道（工作台 composer 槽）：成功返回 true；
+// 失败已由工作台 toast，返回 false；未提供时回退面板自己的 postMessage。
+async function sendViaExternal(text: string): Promise<boolean> {
+  if (props.externalSend !== undefined) return props.externalSend(text)
+  await postMessage(text)
+  return true
+}
+
+// sendExternal 工作台外部输入框的发送入口（defineExpose）：先上屏回显副本，
+// 再走 externalSend；HTTP 失败或发送被拒（返回 false）时副本转“发送失败”，
+// 异步拒绝事件由面板的 message.rejected 分支转“未送达”。
+async function sendExternal(rawText: string): Promise<boolean> {
+  const text = rawText.trim()
+  if (text === '' || sending.value || props.switching) return false
+  sending.value = true
+  const echo = makeEcho(nextEchoID(), text, lastSeq.value, props.ended, props.running)
+  echoes.value = [...echoes.value, echo]
+  let ok = false
+  try {
+    ok = await sendViaExternal(text)
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : t('sessions.chatSendFailed'))
+  }
+  if (!ok) {
+    echoes.value = echoes.value.map((it) => (it.id === echo.id && it.status === 'sending' ? { ...it, status: 'failed' as const } : it))
+  }
+  sending.value = false
+  if (stickToBottom.value) {
+    await nextTick()
+    scrollStreamToBottom()
+  }
+  return ok
+}
+
 // resendEcho 重发一条失败的副本。
 async function resendEcho(echo: ChatEcho): Promise<void> {
   if (echo.status !== 'failed' || sending.value || props.switching) return
   sending.value = true
   echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'sending' as const } : it))
   try {
-    await postMessage(echo.text)
+    const ok = await sendViaExternal(echo.text)
+    if (!ok) echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'failed' as const } : it))
   } catch (err) {
     echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'failed' as const } : it))
     showToast(err instanceof ApiError ? err.message : t('sessions.chatSendFailed'))
@@ -566,6 +620,8 @@ watch(
     stopRequested.value = false
   },
 )
+
+defineExpose({ sendExternal })
 </script>
 
 <template>
@@ -675,28 +731,15 @@ watch(
     <div class="session-chat__composer">
       <slot name="composer">
         <template v-if="!props.readOnly">
-          <span v-if="paused" class="session-chat__paused" data-testid="chat-paused">
-            {{ t('sessions.chatPaused') }}
-          </span>
-          <span v-if="props.signing.blocked" class="session-chat__blocked" data-testid="chat-signing-blocked">
-            {{ t(props.signing.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing') }}
-          </span>
-          <!-- ended 提示按来源分流（票 32）：远程会话的 ended 只是句点。 -->
-          <span v-if="ended && !props.remote" class="session-chat__ended" data-testid="chat-ended">
-            {{ t('sessions.chatEnded') }}
-          </span>
-          <span v-else-if="ended && props.agentOffline" class="session-chat__ended" data-testid="chat-agent-offline">
-            {{ t('sessions.chatAgentOffline') }}
-          </span>
-          <template v-else-if="running">
-            <span v-if="!stopRequested" class="session-chat__generating" data-testid="chat-generating">
-              <span class="session-chat__generating-dots" aria-hidden="true">●</span>
-              {{ t('sessions.chatGenerating') }}
-            </span>
-            <span class="session-chat__steering" data-testid="chat-steering">
-              {{ t('sessions.chatSteering') }}
-            </span>
-          </template>
+          <ChatComposerNotes
+            :paused="paused"
+            :signing="props.signing"
+            :ended="ended"
+            :remote="props.remote"
+            :agent-offline="props.agentOffline"
+            :running="running"
+            :stop-requested="stopRequested"
+          />
           <ChatComposer
             v-model="draft"
             :disabled="composerDisabled"

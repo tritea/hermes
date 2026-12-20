@@ -29,6 +29,26 @@ type SessionStore interface {
 	// ListHookRowsBySessionKey 列出属主某会话键下 hooks 用途的本机行，最新的
 	// 在前（票 67 详情的 interject 块：只读跟随行按会话键找本机行）。
 	ListHookRowsBySessionKey(ctx context.Context, userID, sessionKey string) ([]model.ClaudeSession, error)
+	// GetWebRowOfLocal 取属主某本机行当前的网页行（票 68）；
+	// 没有返回 model.ErrNotFound。
+	GetWebRowOfLocal(ctx context.Context, userID, localRowID string) (*model.ClaudeSession, error)
+	// ListWebRowsByToken 列出属主某代理 Token 名下 agent_id 为空的网页行
+	// （含只读跟随行，票 68）。
+	ListWebRowsByToken(ctx context.Context, userID, tokenID string) ([]model.ClaudeSession, error)
+	// ListHookRowsLinkedToToken 列出被该 Token 的网页行 follows_session_id
+	// 指向的本机行（hooks 用途、agent_id 为空，票 68）。
+	ListHookRowsLinkedToToken(ctx context.Context, userID, tokenID string) ([]model.ClaudeSession, error)
+	// ListUnlinkedHookRows 列出没有任何跟随行指向的 hooks 主行（票 68）。
+	ListUnlinkedHookRows(ctx context.Context, userID string) ([]model.ClaudeSession, error)
+	// ListHookMainRows 列出属主全部 hooks 主行（agent_id 为空，票 68 审查
+	// 第 4 条：统一归属规则按归属助手筛选本机成员）。
+	ListHookMainRows(ctx context.Context, userID string) ([]model.ClaudeSession, error)
+	// ListFollowRowsByUser 列出属主全部带 follows_session_id 指向的网页行，
+	// 最新创建的在前（票 68 审查第 4 条）。
+	ListFollowRowsByUser(ctx context.Context, userID string) ([]model.ClaudeSession, error)
+	// ListHookSubAgentRows 列出 hooks 用途的子代理行（agent_id 非空，票 68：
+	// 子代理行独立成条）。
+	ListHookSubAgentRows(ctx context.Context, userID string) ([]model.ClaudeSession, error)
 }
 
 // InstructionCounter 是排队指令的计数能力，由 repository/instruction.Store 实现：
@@ -67,6 +87,15 @@ type Config struct {
 	// Holds 是值守挂起提醒的读取能力（票 67）：详情 interject 块的
 	// hold_notice_id。缺省（nil，最小装配）时不算挂起字段。
 	Holds HoldReader
+	// 票 68 的对话读取模型依赖：AgentPresence 报告代理在线（缺省 nil 时
+	// agent_online 恒 false）；Tokens 反查网页行接入码的 public_id；
+	// AgentTokens/AgentFolders 决定本机行的目录覆盖归属（多个助手都覆盖
+	// 时取 Token 清单里第一个覆盖的）；LocalWindow 取最近一条本机窗口消息。
+	AgentPresence AgentPresence
+	Tokens        PublicIDReader
+	AgentTokens   AgentTokenReader
+	AgentFolders  AgentFolderReader
+	LocalWindow   LocalWindowReader
 	// Log 允许为 nil（用 slog.Default()）。票 67：插话块的查询降级时记 Warn。
 	Log *slog.Logger
 }
@@ -80,6 +109,11 @@ type Service struct {
 	pending      PendingRequestCounter
 	messages     MessageStore
 	holds        HoldReader
+	presence     AgentPresence
+	tokens       PublicIDReader
+	agentTokens  AgentTokenReader
+	agentFolders AgentFolderReader
+	localWindow  LocalWindowReader
 	log          *slog.Logger
 }
 
@@ -96,6 +130,11 @@ func New(cfg Config) *Service {
 		pending:      cfg.Pending,
 		messages:     cfg.Messages,
 		holds:        cfg.Holds,
+		presence:     cfg.AgentPresence,
+		tokens:       cfg.Tokens,
+		agentTokens:  cfg.AgentTokens,
+		agentFolders: cfg.AgentFolders,
+		localWindow:  cfg.LocalWindow,
 		log:          cfg.Log,
 	}
 }
@@ -165,6 +204,9 @@ func (s *Service) Get(ctx context.Context, userID, sessionID string) (*model.Cla
 	// 代理行为 nil（传输层输出 null）；附加查询出错时降级为不可插话，详情
 	// 照常返回。
 	corrected[0].Interject = s.interjectViewOf(ctx, userID, &corrected[0])
+	// 票 68：详情补对话读取模型（成员行归并、谁在驱动、助手归属）；附加
+	// 查询失败在 conversationOfView 内降级，不让详情失败。
+	corrected[0].Conversation = s.conversationOfView(ctx, userID, &corrected[0])
 	return &corrected[0], queued, nil
 }
 

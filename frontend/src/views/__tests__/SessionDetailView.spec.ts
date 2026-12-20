@@ -14,6 +14,7 @@ import * as endpoints from '@/api/endpoints'
 import { dispatchEvent } from '@/realtime/wiring'
 import { ApiError } from '@/api/client'
 import { useRealtimeStore } from '@/stores/realtime'
+import { conversationSchema } from '@/api/conversationSchema'
 
 // 工厂里列出测试树会碰到的全部端点：收件箱组件（RequestCard /
 // StopPendingCard / NoticeRow）与 requests、notices store 各取所需，
@@ -288,6 +289,31 @@ describe('SessionDetailView', () => {
     await flush(8)
 
     expect(replaceMock).toHaveBeenCalledWith('/chat/sess-1')
+  })
+
+  it('票 68：?tab=chat 与“打开对话”落到 conversation.id（规范行 ID），缺省回退行 ID', async () => {
+    routeQuery.value = { tab: 'chat' }
+    getClaudeSession.mockResolvedValue(detailRow({
+      conversation: conversationSchema.parse({
+        id: 'web-canon',
+        agent_id: 'ag-1',
+        web_session_id: 'web-canon',
+        local_session_id: 'sess-1',
+        row_ids: ['web-canon', 'sess-1'],
+        driver: { state: 'none', agent_online: true, updated_at: '2026-01-02T00:00:00Z' },
+      }),
+    }))
+    mountDetail()
+    await flush(8)
+    expect(replaceMock).toHaveBeenLastCalledWith('/chat/web-canon')
+
+    routeQuery.value = {}
+    replaceMock.mockClear()
+    pushMock.mockClear()
+    const wrapper = mountDetail()
+    await flush()
+    await wrapper.find('[data-testid="session-open-chat"]').trigger('click')
+    expect(pushMock).toHaveBeenLastCalledWith('/chat/web-canon')
   })
 
   it('时间线 tab 只渲染元数据，不含载荷内容', async () => {

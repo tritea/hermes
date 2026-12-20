@@ -480,6 +480,8 @@ type SessionDetailDoc struct {
 	FollowSessionID *string `json:"follow_session_id"`
 	// Interject 是插话块（票 67）：只读形态的页面行非 null；代理行为 null。
 	Interject *InterjectViewDoc `json:"interject"`
+	// Conversation 是对话读取模型块（票 68 §2.3）。
+	Conversation *ConversationDetailDoc `json:"conversation"`
 }
 
 // InterjectViewDoc 是会话详情的 interject 块（票 67）：enabled=true 表示能
@@ -743,12 +745,59 @@ type AgentDirDoc struct {
 }
 
 // ResumableSessionDoc 是可续开列表的一行（票 05b、ADR-0014）：Folder 是
-// 归属子目录（票 13）——子树扫描后每条 transcript 有自己的归属目录。
+// 归属子目录（票 13）——子树扫描后每条 transcript 有自己的归属目录；
+// ConversationID 是票 68 增的对话规范行 ID（没有为 null）。
 type ResumableSessionDoc struct {
-	SessionID   string `json:"session_id" example:"0f8fad5b-d9cb-469f-a165-70867728950e"`
-	DisplayName string `json:"display_name"`
-	Summary     string `json:"summary"`
-	CreatedAt   string `json:"created_at"`
-	Interactive bool   `json:"interactive"`
-	Folder      string `json:"folder" example:"C:/work/demo/subproj"`
+	SessionID      string  `json:"session_id" example:"0f8fad5b-d9cb-469f-a165-70867728950e"`
+	DisplayName    string  `json:"display_name"`
+	Summary        string  `json:"summary"`
+	CreatedAt      string  `json:"created_at"`
+	Interactive    bool    `json:"interactive"`
+	Folder         string  `json:"folder" example:"C:/work/demo/subproj"`
+	ConversationID *string `json:"conversation_id"`
+}
+
+// DriverViewDoc 是对话的”谁在驱动”块（票 68 §2.7）：state 是
+// local_running/local_waiting/web_running/none 之一；agent_online 是该对话
+// 所属远程助手当前是否在线；updated_at 恒为非空 RFC3339 字符串（有最近
+// 事件时间用它，否则用规范行的 created_at）。
+type DriverViewDoc struct {
+	State       string `json:"state" enums:"local_running,local_waiting,web_running,none"`
+	AgentOnline bool   `json:"agent_online"`
+	UpdatedAt   string `json:"updated_at" example:"2026-12-20T00:00:00Z"`
+}
+
+// ConversationDoc 是 GET /agent/conversations 的条目（票 68 §2.1）。
+type ConversationDoc struct {
+	ID              string        `json:"id"`
+	SessionKey      string        `json:"session_key"`
+	CWD             string        `json:"cwd"`
+	ProjectName     string        `json:"project_name"`
+	Title           string        `json:"title"`
+	DisplayName     string        `json:"display_name"`
+	ShortKey        string        `json:"short_key"`
+	SubAgent        bool          `json:"sub_agent"`
+	WebSessionID    *string       `json:"web_session_id"`
+	LocalSessionID  *string       `json:"local_session_id"`
+	ViewOnly        bool          `json:"view_only"`
+	State           string        `json:"state" enums:"running,waiting,idle,ended"`
+	PendingRequests int64         `json:"pending_requests"`
+	Driver          DriverViewDoc `json:"driver"`
+	CreatedAt       time.Time     `json:"created_at"`
+}
+
+// ConversationPageDoc 是 GET /agent/conversations 的回应壳（分页 meta 见包络）。
+type ConversationPageDoc struct {
+	Items []ConversationDoc `json:"items"`
+}
+
+// ConversationDetailDoc 是 GET /sessions/{id} 的 conversation 块（票 68 §2.3，
+// 按主会话补充：没有网页行时 agent_id 按目录覆盖归属反查，仍无助手为 null）。
+type ConversationDetailDoc struct {
+	ID             string        `json:"id"`
+	AgentID        *string       `json:"agent_id"`
+	WebSessionID   *string       `json:"web_session_id"`
+	LocalSessionID *string       `json:"local_session_id"`
+	RowIDs         []string      `json:"row_ids"`
+	Driver         DriverViewDoc `json:"driver"`
 }

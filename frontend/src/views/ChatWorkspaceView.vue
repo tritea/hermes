@@ -7,21 +7,22 @@
 // 窄屏单栏两态（/chat 是侧栏占满，/chat/:id 只显示对话，返回键回 /chat；
 // 对话页可拉出抽屉，票 53 的编排拆在 useChatDrawer）。
 //
-// 页内没有任何层级状态：列表与对话只由路由决定（agent 查询参数 + 会话
-// ID）。会话详情只在选中时拉一次 getClaudeSession——面板需要 running/
-// ended。票 48 A 起 hook 来源的对话只读：composer 换成说明 +
-// “在电脑上继续”（接管，渲染块拆在 ChatHookContinue）。
+// 页内没有任何层级状态：列表与对话只由路由决定（agent 查询参数 + 会话 ID）。
+// 票 68 统一成一种对话：composer 按详情 conversation 块的“谁在驱动”三选一
+// （留话 / 直接发 / 在网页上继续），动作区在下方。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { showConfirmDialog, showToast } from 'vant'
+import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { getClaudeSession, listAgentProxies, resumeAgentSession } from '@/api/endpoints'
-import type { AgentProxy, SessionDetail, StreamEvent } from '@/api/schema'
+import { getClaudeSession } from '@/api/endpoints'
+import type { SessionDetail } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import AppHeader from '@/components/AppHeader.vue'
+import ChatComposer from '@/components/ChatComposer.vue'
+import ChatComposerNotes from '@/components/ChatComposerNotes.vue'
+import ChatConversationActions from '@/components/ChatConversationActions.vue'
 import ChatEmptyHint from '@/components/ChatEmptyHint.vue'
-import ChatHookContinue from '@/components/ChatHookContinue.vue'
 import ChatInterjectComposer from '@/components/ChatInterjectComposer.vue'
 import ChatStopHoldBanner from '@/components/ChatStopHoldBanner.vue'
 import ChatModelSwitch from '@/components/ChatModelSwitch.vue'
@@ -29,21 +30,18 @@ import ChatSidebar from '@/components/ChatSidebar.vue'
 import { offersModels } from '@/components/chatModelModel'
 import EmptyState from '@/components/EmptyState.vue'
 import SessionChatPanel from '@/components/SessionChatPanel.vue'
-import { pickForkAgent, sessionDisplayName, stateLabelKey } from '@/components/chatWorkspaceModel'
+import { sessionDisplayName } from '@/components/chatWorkspaceModel'
 import { rejectionOf, rejectionReasonKey } from '@/components/agentRejections'
-import { resumeTargetId } from '@/components/agentPanelModel'
-import { modelForWire, resumePayload } from '@/security/commandPayload'
-import { commandAuth, findProxyByTokenName, proxySigningStateOf, UNSIGNED_STATE } from '@/security/sessionSigning'
-import type { ProxySigningState } from '@/security/sessionSigning'
-import { SIGN_ACTION_RESUME } from '@/security/signing'
 import { useChatDrawer } from '@/views/useChatDrawer'
+import { composerDisabledOf, headerStateOf } from '@/views/useChatHeader'
 import { isListTurnSignal, touchesCurrentSession } from '@/views/chatTurnSignals'
+import { useChatComposerMode } from '@/views/useChatComposerMode'
+import { useChatContinueOnComputer } from '@/views/useChatContinueOnComputer'
 import { useChatInterject } from '@/views/useChatInterject'
-import { useChatViewFollow, waitForWritableDetail } from '@/views/useChatViewFollow'
+import { useChatSessionProxy } from '@/views/useChatSessionProxy'
+import { useChatViewFollow } from '@/views/useChatViewFollow'
+import { useChatWide } from '@/views/useChatWide'
 import { useRealtimeStore } from '@/stores/realtime'
-
-// WIDE_QUERY 桌面双栏断点：≥900px 双栏，窄屏单栏两态（票 45）。
-const WIDE_QUERY = '(min-width: 900px)'
 
 const { t } = useI18n({ useScope: 'global' })
 const route = useRoute()
@@ -86,41 +84,8 @@ const session = ref<SessionDetail | null>(null)
 const sessionMissing = ref(false)
 const sessionLoadFailed = ref(false)
 
-// —— 宽窄断点（一个 matchMedia：≥900 双栏，窄屏单栏两态）——
-const isWide = ref(false)
-let wideList: MediaQueryList | null = null
-
-function bindList(query: string, set: (v: boolean) => void): MediaQueryList | null {
-  if (typeof window.matchMedia !== 'function') return null
-  const list = window.matchMedia(query)
-  const apply = (): void => set(list.matches)
-  apply()
-  if (typeof list.addEventListener === 'function') list.addEventListener('change', apply)
-  else if (typeof list.addListener === 'function') list.addListener(apply)
-  return list
-}
-
-function unbindList(list: MediaQueryList | null, apply: () => void): void {
-  if (list === null) return
-  if (typeof list.removeEventListener === 'function') list.removeEventListener('change', apply)
-  else if (typeof list.removeListener === 'function') list.removeListener(apply)
-}
-
-const applyWide = (): void => {
-  isWide.value = wideList?.matches === true
-}
-
-function watchMedia(): void {
-  wideList = bindList(WIDE_QUERY, (v) => {
-    isWide.value = v
-  })
-  applyWide()
-}
-
-function unwatchMedia(): void {
-  unbindList(wideList, applyWide)
-  wideList = null
-}
+// —— 宽窄断点（useChatWide：≥900 双栏，窄屏单栏两态）——
+const isWide = useChatWide()
 
 // 双栏/两态的显示条件：桌面两栏都在；窄屏按是否选中会话二选一。
 const showSide = computed(() => isWide.value || sessionID.value === '')
@@ -129,140 +94,68 @@ const showMain = computed(() => isWide.value || sessionID.value !== '')
 // chatReady 不按来源 gate（票 15，spec 决策 21）：所有会话渲染同一面板。
 const chatReady = computed(() => session.value !== null && !sessionMissing.value)
 
-// isAgentSession 代理托管会话判定：composer 形态与顶部说明行的开关。
-const isAgentSession = computed(() => session.value?.source === 'agent')
-const viewOnly = computed(() => session.value?.view_only === true) // 票 65 只读跟随行
-const chatReadOnly = computed(() => !isAgentSession.value || viewOnly.value)
+// —— 所属远程助手 / 签名判定 / 派生状态（useChatSessionProxy）——
+const {
+  proxies, loadProxies, signingState, refreshSigningState, sessionProxy,
+  sessionPaused, agentOffline, driverState, driverAgentOnline,
+} = useChatSessionProxy({ detail: () => session.value })
 
-// —— 分叉续开（票 15 / ADR-0014；票 48 A 起只读详情的接管目标）——
-const proxies = ref<AgentProxy[] | null>(null)
+const { followSessionID, followTarget } = useChatViewFollow({
+  detail: () => session.value, proxies: () => proxies.value ?? [], t, toast: showToast,
+})
 
-async function loadProxies(): Promise<void> {
-  try {
-    proxies.value = await listAgentProxies()
-  } catch {
-    proxies.value = null
-  }
-}
+const chatPanel = ref<{ sendExternal: (text: string) => Promise<boolean> } | null>(null)
 
-const { followSessionID, following, followTarget, view: viewProgress } = useChatViewFollow({
-  detail: () => session.value, proxies: () => proxies.value ?? [], t, toast: showToast, // 票 65 看进展
+// 票 68：输入框形态、网页行 ID、成员行集合与发送编排（composer 槽与事件
+// 匹配的唯一来源）；回显与异步拒绝由面板的 sendExternal 通道处理。
+const {
+  composerMode, webSessionID, permSessionIDs, rowIDs, isCurrentRow, sending: composerSending, draft, submit: onComposerSend, stop: onComposerStop, sendOrContinue,
+} = useChatComposerMode({
+  detail: () => session.value,
+  sessionID: () => sessionID.value,
+  proxies: () => proxies.value ?? [],
+  signing: () => signingState.value,
+  followTarget: () => followTarget.value,
+  t,
+  toast: showToast,
+  onFollowed: (id) => { followSessionID.value = id },
+  applyDetail: (detail) => {
+    session.value = detail
+    redirectCanonical(detail)
+  },
+  sendWithEcho: (text, send) => chatPanel.value?.sendExternal(text) ?? send(text),
 })
 
 // —— 插话（票 67）：只读形态且详情 interject.enabled 是唯一判据；出现与
 // 禁用判定、气泡、留话、撤销、结束等待与事件收敛都在 useChatInterject。 ——
 const {
   items: interjections, sending: interjectSending, ending: holdEnding, noteKey: interjectNoteKey,
-  disabled: interjectDisabled, interjectable, interjectReason, sentSeq: interjectSentSeq,
+  disabled: interjectDisabled, interjectable, sentSeq: interjectSentSeq,
   send: sendInterjection, revoke: revokeInterjection,
   endHold: endInterjectHold, onStreamEvent: onInterjectEvent, touchesNotice: interjectTouchesNotice,
 } = useChatInterject({
   detail: () => session.value, followTarget: () => followTarget.value, proxies: () => proxies.value ?? [],
-  chatReadOnly: () => chatReadOnly.value, t, toast: showToast, refreshDetail: refreshSessionQuiet,
+  chatReadOnly: () => composerMode.value === 'interject', t, toast: showToast, refreshDetail: refreshSessionQuiet,
 })
 
-// forkTarget 分叉目标的纯判定：会话键缺与目录无法唯一命中一样按目标不明
-// 收——不出猜测性请求。
-const forkTarget = computed(() => {
-  const detail = session.value
-  if (detail === null || (isAgentSession.value && !viewOnly.value)) return { state: 'offline' as const, agentId: '' }
-  if (detail.session_key === undefined || detail.session_key === '') return { state: 'ambiguous' as const, agentId: '' }
-  return pickForkAgent(proxies.value ?? [], detail.cwd ?? '')
+// —— 在电脑上继续 / 复制一份继续（票 68）——
+const {
+  busy: actionBusy, canFork, continueOnComputer, forkOnComputer,
+} = useChatContinueOnComputer({
+  detail: () => session.value,
+  sessionID: () => sessionID.value,
+  proxies: () => proxies.value,
+  t,
+  toast: showToast,
+  router,
 })
 
-// signingState 是当前会话所在助手的签名要求（票 24）。
-const signingState = ref<ProxySigningState>(UNSIGNED_STATE)
-
-async function refreshSigningState(): Promise<void> {
-  const detail = session.value
-  if (detail === null) {
-    signingState.value = UNSIGNED_STATE
-    return
-  }
-  const proxy = findProxyByTokenName(proxies.value ?? [], detail.token_name)
-  signingState.value = await proxySigningStateOf(proxy)
-}
-
-// sessionPaused 当前会话所在远程助手是否在本机暂停（票 27）。
-const sessionPaused = computed(() => {
-  const detail = session.value
-  if (detail === null) return false
-  const proxy = findProxyByTokenName(proxies.value ?? [], detail.token_name ?? '')
-  return proxy?.paused === true
-})
-
-// agentOffline 当前会话所在远程助手是否离线（票 32 追加）：ended 的远程
-// 会话不再禁输入——离线时面板给“上线后自动继续”的提示。
-const agentOffline = computed(() => {
-  const detail = session.value
-  if (detail === null) return false
-  const proxy = findProxyByTokenName(proxies.value ?? [], detail.token_name ?? '')
-  return proxy?.online !== true
-})
-
-// takingOver 接管请求在途：按钮转加载态并禁用，防重复提交。
-const takingOver = ref(false)
-
-// continueOnComputer 在电脑上继续（票 48 A）：只读详情唯一的动作，走既有
-// 接管流程——确认弹窗 → 签名/配对检查 → mode=takeover 原地续开 →
-// replace 到接管目标行。失败 toast 服务端消息，停在原会话可重试。
-async function continueOnComputer(): Promise<void> {
-  const target = forkTarget.value
-  const detail = session.value
-  if (target.state !== 'ready' || target.agentId === '' || detail === null || takingOver.value) return
-  try {
-    await showConfirmDialog({
-      title: t('agentPanel.takeoverTitle'),
-      message: t('agentPanel.takeoverWarn'),
-      confirmButtonText: t('agentPanel.takeoverConfirm'),
-      cancelButtonText: t('common.cancel'),
-    })
-  } catch {
-    return // 用户取消：弹窗 reject，什么都不做
-  }
-  const proxy = (proxies.value ?? []).find((item) => item.agent_id === target.agentId)
-  const signing = await proxySigningStateOf(proxy)
-  if (signing.blocked) {
-    showToast(t(signing.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing'))
-    return
-  }
-  takingOver.value = true
-  try {
-    const folder = detail.cwd ?? ''
-    const sessionKey = detail.session_key ?? ''
-    // 票 58：既有行带 model/effort 时，续开请求体与签名载荷都要带上——
-    // 服务端按请求原样下发，不替客户端补值；空/“默认”不带键。
-    const model = modelForWire(detail.model ?? '')
-    const effort = detail.effort ?? ''
-    const auth = await commandAuth(
-      signing,
-      SIGN_ACTION_RESUME,
-      resumePayload({ cwd: folder, fork: false, session_id: sessionKey, model, effort }),
-    )
-    const created = await resumeAgentSession({
-      agent_id: target.agentId,
-      session_id: sessionKey,
-      folder,
-      mode: 'takeover',
-      ...(model !== '' ? { model } : {}),
-      ...(effort !== '' ? { effort } : {}),
-      auth,
-    })
-    const targetID = resumeTargetId(created.claude_session_id, sessionID.value)
-    await router.replace(`/chat/${targetID}`)
-    if (chatReadOnly.value || targetID === sessionID.value) {
-      await waitForWritableDetail(targetID, () => sessionID.value === targetID, (detail) => { session.value = detail })
-    }
-  } catch (err) {
-    showToast(err instanceof ApiError ? err.message : t('agentPanel.resumeFailed'))
-  } finally {
-    takingOver.value = false
-  }
-}
+// messagesSessionID 消息区读写的会话行：跟随行优先，其次网页行（票 68），最后当前行。
+const messagesSessionID = computed(() => followSessionID.value || webSessionID.value || sessionID.value)
 
 // 选中会话时拉代理面板快照；详情静默刷新（轮次信号）到达时同样重拉。
 watch(
-  () => [sessionID.value, session.value?.source, session.value?.state] as const,
+  () => [sessionID.value, session.value?.source, session.value?.state, session.value?.conversation?.agent_id] as const,
   () => {
     if (sessionID.value === '' || session.value === null) return
     void loadProxies().then(refreshSigningState)
@@ -276,20 +169,8 @@ function onPendingChange(count: number): void {
   pendingPerms.value = count
 }
 
-// mainStateKey 主区头部徽标的文案键：pending 权限优先于会话状态；封闭
-// 词汇内才给，未知或未选会话不给徽标。
-const mainStateKey = computed(() => {
-  if (session.value === null || viewOnly.value) return null
-  if (pendingPerms.value > 0) return 'sessions.chatAwaitingApproval'
-  return stateLabelKey(session.value.state)
-})
-
-// mainStateClass 徽标着色键：等待审批走 warning 色，其余跟会话状态。
-const mainStateClass = computed(() => {
-  if (session.value === null) return ''
-  if (pendingPerms.value > 0) return 'waiting'
-  return session.value.state
-})
+// mainState 主区头部状态词与着色键（useChatHeader；pending 权限优先给“等待审批”）。
+const mainState = computed(() => headerStateOf(session.value, pendingPerms.value))
 
 // mainTitle 主区标题（票 34 降级）：只留展示名；未选会话时用列表页标题。
 const mainTitle = computed(() => {
@@ -302,10 +183,8 @@ const mainTitle = computed(() => {
 const mainShortKey = computed(() => (sessionID.value === '' ? '' : (session.value?.short_key ?? '')))
 
 // —— 票 58：对话头部的模型切换 ——
-// sessionProxy 是当前会话所在远程助手（会话没有 agent_id，按 token 名对照）。
-const sessionProxy = computed(() => findProxyByTokenName(proxies.value ?? [], session.value?.token_name ?? ''))
-// showModelSwitch：远程会话且该助手有清单才出芯片；芯片出现时短编号让位
-// （390px 下头部放得下：模型 + 状态 + 全屏）。
+// showModelSwitch：远程会话（代理行、非只读跟随行）且该助手有清单才出
+// 芯片；芯片出现时短编号让位（390px 下头部放得下：模型 + 状态 + 全屏）。
 // 离线时若这段对话已有模型取值，保留芯片显示标签（组件置禁用并提示）；
 // 从未上报过清单的助手仍不渲染（今天的头部）。
 const hasSessionModelChoice = computed(
@@ -313,14 +192,17 @@ const hasSessionModelChoice = computed(
 )
 const showModelSwitch = computed(
   () =>
-    isAgentSession.value &&
-    !viewOnly.value &&
+    session.value?.source === 'agent' &&
+    session.value?.view_only !== true &&
     offersModels(sessionProxy.value) &&
     (!agentOffline.value || hasSessionModelChoice.value),
 )
 // modelSwitching 是切换在途：芯片加载态 + 面板确定键禁用 + 发送键禁用
 // （避免用旧取值签名的消息与已更新的行对不上）。
 const modelSwitching = ref(false)
+
+// composerDisabled 输入区禁用条件（useChatHeader：与 ChatComposerNotes 的提示对应）。
+const composerDisabled = computed(() => composerDisabledOf(session.value, signingState.value.blocked, sessionPaused.value, modelSwitching.value, composerMode.value))
 
 function onModelSwitching(value: boolean): void {
   modelSwitching.value = value
@@ -335,7 +217,16 @@ function onModelSwitched(detail: SessionDetail): void {
   listVersion.value += 1
 }
 
-// loadSession 拉选中会话的详情：切会话先回未加载态。
+// redirectCanonical 票 68：任一成员行都能打开；详情给出规范行 ID 后跳到规范地址（保留查询参数）。
+function redirectCanonical(detail: SessionDetail): void {
+  const canonical = detail.conversation?.id ?? ''
+  if (canonical !== '' && canonical !== sessionID.value) {
+    void router.replace({ path: `/chat/${canonical}`, query: { ...route.query } })
+  }
+}
+
+// loadSession 拉选中会话的详情：切会话先回未加载态；每个 await 后比对
+// 请求时的 ID 与当前 sessionID，迟到的回应直接丢弃。
 async function loadSession(): Promise<void> {
   session.value = null
   sessionMissing.value = false
@@ -344,11 +235,17 @@ async function loadSession(): Promise<void> {
   // 换对话时放弃上一个会话的切换在途标记（迟到的回应由 onModelSwitched
   // 的 id 守卫丢弃）。
   modelSwitching.value = false
-  if (sessionID.value === '') return
+  const requestedID = sessionID.value
+  if (requestedID === '') return
   try {
-    session.value = await getClaudeSession(sessionID.value)
+    const detail = await getClaudeSession(requestedID)
+    if (sessionID.value !== requestedID) return
+    session.value = detail
     await refreshSigningState()
+    if (sessionID.value !== requestedID) return
+    redirectCanonical(detail)
   } catch (err) {
+    if (sessionID.value !== requestedID) return
     if (err instanceof ApiError && err.status === 404) {
       sessionMissing.value = true
       return
@@ -371,8 +268,12 @@ async function refreshSessionQuiet(): Promise<void> {
   if (id === '') return
   try {
     const detail = await getClaudeSession(id)
-    if (sessionID.value === id) session.value = detail
+    if (sessionID.value === id) {
+      session.value = detail
+      redirectCanonical(detail)
+    }
   } catch (err) {
+    if (sessionID.value !== id) return
     showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
   }
 }
@@ -391,7 +292,6 @@ let seenEventSeq = 0
 let proxyPoll: ReturnType<typeof setInterval> | null = null
 
 onMounted(() => {
-  watchMedia()
   seenEventSeq = realtime.lastSeq
   void loadSession()
   window.addEventListener('popstate', drawer.onPopState)
@@ -401,7 +301,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  unwatchMedia()
   window.removeEventListener('popstate', drawer.onPopState)
   if (proxyPoll !== null) clearInterval(proxyPoll)
   proxyPoll = null
@@ -412,20 +311,22 @@ watch(isWide, (wide) => {
   drawer.collapseOnWide(wide)
 })
 
-// 路由参数变化（点行切换/返回列表）：重拉选中会话的详情。
+// 路由参数变化（点行切换/返回列表）：清草稿并重拉选中会话的详情。
 watch(sessionID, () => {
+  draft.value = ''
   void loadSession()
 })
 
-// 轮次信号（决策 15）：本会话的事件重拉详情与列表；列表态看全局轮次信号；
-// 拒绝事件 toast（票 27）。匹配规则在 chatTurnSignals；插话的事件收敛
-// （instruction.updated 原地替换、挂起提醒重拉详情）逐条交给组合式函数。
+// 轮次信号（决策 15）：本对话成员行的事件重拉详情与列表；列表态看全局轮次
+// 信号；拒绝事件 toast（票 27）。匹配规则在 chatTurnSignals（票 68 按成员
+// 行集合）；插话的事件收敛（instruction.updated 原地替换、挂起提醒重拉
+// 详情）逐条交给组合式函数。
 watch(
   () => realtime.lastSeq,
   () => {
     const fresh = realtime.events.filter((ev) => typeof ev.seq === 'number' && ev.seq > seenEventSeq)
     seenEventSeq = realtime.lastSeq
-    const signalCtx = { sessionID: sessionID.value, interjectNotice: interjectTouchesNotice }
+    const signalCtx = { rowIDs: rowIDs.value, interjectNotice: interjectTouchesNotice }
     if (fresh.some((ev) => touchesCurrentSession(ev, signalCtx))) {
       void refreshSessionQuiet()
       listVersion.value += 1
@@ -435,8 +336,11 @@ watch(
     for (const ev of fresh) {
       onInterjectEvent(ev)
       if (ev.type !== StreamEventType.AgentSessionRejected) continue
+      if (!isCurrentRow(ev)) continue
       const rejection = rejectionOf(ev.payload)
-      if (rejection === null || rejection.sessionID !== sessionID.value) continue
+      if (rejection === null) continue
+      // 页面首次加载追平的历史事件只补数据，不弹旧提示。
+      if (realtime.isReplay(ev)) continue
       showToast(t('sessions.chatSessionRejected', { reason: t(rejectionReasonKey(rejection.code)) }))
     }
   },
@@ -497,11 +401,11 @@ watch(
                出现时让位（票 58：390px 下模型 + 状态 + 全屏才放得下）。 -->
           <span v-if="mainShortKey !== '' && !showModelSwitch" class="chat-workspace__key tabular" data-testid="chat-main-key">{{ mainShortKey }}</span>
           <span
-            v-if="mainStateKey !== null"
+            v-if="mainState.key !== null"
             class="chat-workspace__state"
-            :class="`chat-workspace__state--${mainStateClass}`"
+            :class="`chat-workspace__state--${mainState.className}`"
             data-testid="chat-main-state"
-          >{{ t(mainStateKey) }}</span>
+          >{{ t(mainState.key) }}</span>
         </template>
       </AppHeader>
       <div class="chat-workspace__body">
@@ -528,18 +432,20 @@ watch(
         </div>
         <template v-else-if="chatReady">
           <!-- 注意：prop 名带大写 I，绑定必须写 :sessionID（与详情页同一
-               约定）。票 48 A：hook 来源的对话只读——composer 换成说明 +
-               “在电脑上继续”（ChatHookContinue）。 -->
+               约定）。票 68：composer 槽由工作台按“谁在驱动”三选一渲染。 -->
           <SessionChatPanel
+            ref="chatPanel"
             :key="sessionID"
             class="chat-workspace__chat"
             full-height
             :sessionID="sessionID"
-            :messagesSessionID="followSessionID || sessionID"
+            :messagesSessionID="messagesSessionID"
+            :permSessionIDs="permSessionIDs"
+            :external-send="sendOrContinue"
             :running="session?.state === 'running'"
             :ended="session?.state === 'ended'"
-            :remote="isAgentSession"
-            :read-only="chatReadOnly"
+            :remote="session?.source === 'agent'"
+            :read-only="composerMode !== 'send'"
             :agent-offline="agentOffline"
             :paused="sessionPaused"
             :signing="signingState"
@@ -557,17 +463,40 @@ watch(
                 :ending="holdEnding" @end="endInterjectHold"
               />
             </template>
-            <template v-if="chatReadOnly" #composer>
-              <!-- 票 67：可插话 → 输入框 + 紧凑动作块（说明由输入框承担）；
-                   内联“看进展”只在还没有跟随行的本机行页面显示。 -->
-              <ChatInterjectComposer v-if="interjectable" :note-key="interjectNoteKey" :disabled="interjectDisabled"
-                :sending="interjectSending" :show-view="interjectable && !viewOnly && followSessionID === ''"
-                :clear-signal="interjectSentSeq" @send="sendInterjection" @view="viewProgress"
-              />
-              <ChatHookContinue :compact="interjectable" :hide-view="interjectable && !viewOnly"
-                :target="forkTarget" :busy="takingOver" :follow="followTarget"
-                :following="following" :variant="viewOnly ? 'view' : 'hook'" :interject-reason="interjectReason"
-                @view="viewProgress" @continue="continueOnComputer"
+            <template #composer>
+              <!-- 票 68：电脑上在跑/等你回话 → 留话；网页上在跑 → 直接发；都没在跑
+                   → 在网页上继续（同一个 ChatComposer，占位与发送文案换掉）。 -->
+              <template v-if="composerMode === 'interject'">
+                <ChatInterjectComposer v-if="interjectable" :note-key="interjectNoteKey"
+                  :disabled="interjectDisabled || !driverAgentOnline" :sending="interjectSending"
+                  :clear-signal="interjectSentSeq" @send="sendInterjection"
+                />
+              </template>
+              <template v-if="composerMode === 'send' || composerMode === 'continue_web'">
+                <ChatComposerNotes :paused="sessionPaused" :signing="signingState"
+                  :ended="session?.state === 'ended' && !(composerMode === 'continue_web' && session?.source !== 'agent')"
+                  :remote="session?.source === 'agent'" :agent-offline="agentOffline" :running="session?.state === 'running'" />
+                <ChatComposer
+                  v-model="draft"
+                  :disabled="composerDisabled"
+                  :running="session?.state === 'running'"
+                  :ended="session?.state === 'ended'"
+                  :sending="composerSending"
+                  :placeholder="composerMode === 'continue_web' ? t('chatConversation.continueOnWebPlaceholder') : ''"
+                  :send-label="composerMode === 'continue_web' ? t('chatConversation.continueOnWeb') : ''"
+                  @send="onComposerSend"
+                  @stop="onComposerStop"
+                />
+              </template>
+              <ChatConversationActions
+                :mode="composerMode"
+                :driver="driverState"
+                :agent-online="driverAgentOnline"
+                :can-fork="canFork"
+                :busy="actionBusy"
+                :interject-unavailable="composerMode === 'interject' && !interjectable"
+                @continue-computer="continueOnComputer"
+                @fork="forkOnComputer"
               />
             </template>
           </SessionChatPanel>

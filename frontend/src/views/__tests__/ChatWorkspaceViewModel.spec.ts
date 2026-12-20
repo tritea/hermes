@@ -8,16 +8,52 @@ import { ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import ChatWorkspaceView from '@/views/ChatWorkspaceView.vue'
 import { resetChatSidebarCache } from '@/components/chatSidebarCache'
+import { resetOpenGroupCache } from '@/components/useChatOpenGroup'
 import type { AgentProxy, SessionDetail } from '@/api/schema'
+import type { Conversation } from '@/api/conversationSchema'
 import * as endpoints from '@/api/endpoints'
+import { listConversations } from '@/api/agentConversations'
 import {
-  detailRow,
+  detailRow as baseDetailRow,
   flush,
   mountWorkspace,
   proxyRow,
   sessionRow,
   stubWide,
 } from '@/test-utils/chatWorkspaceHarness'
+
+function conversationFor(detail: SessionDetail, overrides: Partial<Conversation> = {}): Conversation {
+  return {
+    id: detail.id,
+    session_key: detail.session_key ?? '',
+    cwd: detail.cwd ?? '',
+    project_name: '',
+    title: '',
+    display_name: detail.display_name,
+    short_key: detail.short_key,
+    sub_agent: detail.sub_agent,
+    web_session_id: detail.id,
+    local_session_id: null,
+    view_only: detail.view_only === true,
+    state: detail.state ?? 'idle',
+    pending_requests: 0,
+    driver: {
+      state: detail.state === 'running' ? 'web_running' : 'none',
+      agent_online: true,
+      updated_at: '2026-01-02T00:00:00Z',
+    },
+    created_at: detail.created_at ?? '2026-01-01T00:00:00Z',
+    agent_id: 'agent-1',
+    row_ids: [detail.id],
+    ...overrides,
+  }
+}
+
+function detailRow(overrides: Partial<SessionDetail> = {}): SessionDetail {
+  const base = baseDetailRow(overrides)
+  if (overrides.conversation !== undefined) return base
+  return { ...base, conversation: conversationFor(base) }
+}
 
 vi.mock('@/api/endpoints', () => ({
   AGENT_PAGE_LIMIT: 50,
@@ -37,8 +73,10 @@ vi.mock('@/api/endpoints', () => ({
   createAgentSession: vi.fn(),
   resumeAgentSession: vi.fn(),
   stopAllAgentSessions: vi.fn(),
+  stopSession: vi.fn(),
   switchSessionModel: vi.fn(),
 }))
+vi.mock('@/api/agentConversations', () => ({ listConversations: vi.fn() }))
 
 const showToastMock = vi.hoisted(() => vi.fn())
 const showConfirmDialogMock = vi.hoisted(() => vi.fn())
@@ -78,6 +116,7 @@ const listResumableSessions = vi.mocked(endpoints.listResumableSessions)
 const listAgentDirs = vi.mocked(endpoints.listAgentDirs)
 const stopAllAgentSessions = vi.mocked(endpoints.stopAllAgentSessions)
 const switchSessionModel = vi.mocked(endpoints.switchSessionModel)
+const listConversationsMock = vi.mocked(listConversations)
 
 const MODEL_OFFERS = [
   { id: 'default', label: '默认（当前：claude-sonnet-4-6）' },
@@ -126,6 +165,9 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   setActivePinia(createPinia())
   resetChatSidebarCache()
+  resetOpenGroupCache()
+  listConversationsMock.mockReset()
+  listConversationsMock.mockResolvedValue({ items: [], total: 0, page: 1, limit: 50 })
   routeParams.value = { id: 'sess-a' }
   routeQuery.value = { agent: 'agent-1' }
   for (const fn of [

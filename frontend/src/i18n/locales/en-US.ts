@@ -446,11 +446,6 @@ export default {
     localSource: 'Local',
     // Converged copy for the turn-end system row (ticket 34): the server stores "本轮结束（success，N 轮，耗时 X.Xs）" — success and the turn count are implementation details, so the web shows one quiet line and keeps the full text in the hover title.
     chatTurnEnded: 'Turn ended · {duration}',
-    // Hook-origin conversations are read-only in the web (ticket 48 A): a local record is view-only; the composer becomes a note plus one "continue" action (takeover). Never say "hook" in user-facing copy.
-    hookReadOnlyNote: 'This is a local record from the computer, viewable here only. To keep chatting, use the button below.',
-    // Ticket 51: approvals stay available — the hook-path Claude Code is waiting on the web's answer.
-    hookApprovalNote: 'When the assistant on your computer is waiting for your approval, you can accept or decline right here.',
-    hookContinueOnComputer: 'Continue this conversation',
     // Turns the user stopped (ticket 39, spec decision 47): same template as the normal end with the subtype swapped for "stopped"; legacy rows carrying the CLI's English interrupt marker converge to the same quiet system line.
     chatTurnEndStopped: 'Turn ended · stopped · {duration}',
     chatStoppedMarker: 'Stopped',
@@ -482,8 +477,6 @@ export default {
     title: 'Chats',
     newConversation: 'New chat',
     // Ticket 55: the tabs read "Remote conversations | On this computer"; the first level is "assistants".
-    tabChat: 'Remote conversations',
-    tabLocal: 'On this computer',
     fullscreen: 'Fullscreen',
     // Two states of the same control (shared by the conversation header and the sidebar headers).
     exitFullscreen: 'Exit full screen',
@@ -498,19 +491,12 @@ export default {
     openList: 'Conversations',
     refresh: 'Refresh',
     // A conversation that only exists on the computer and has not been taken up by the web yet.
-    onlyComputer: 'Only on computer',
     folderEmpty: 'No conversations in this folder yet',
     // Folder index unavailable (assistant offline): show a hint line; existing conversations still render.
     foldersOffline: 'The remote assistant is offline, so the folder list is unavailable; existing conversations still show.',
     loadingMore: 'Loading more…',
     // Tapping a conversation opens a bottom action sheet (ticket 45) with only the applicable actions.
-    continueAction: 'Continue',
-    takeoverAction: 'Take over',
-    takeoverHint: 'Keep going in the original conversation',
     // Plain-language replacement for "fork resume" (ticket 18 guard): copy into a new conversation, original untouched.
-    copyAction: 'Continue from a copy',
-    copyHint: 'Copies it into a new conversation; the original stays untouched',
-    actionClose: 'Cancel',
     // New-conversation sheet: pick an assistant -> pick a folder (roots expand level by level) -> first message.
     newTitle: 'New chat',
     newPickFolder: 'Pick a folder',
@@ -521,16 +507,6 @@ export default {
     newPlaceholder: 'Tell the assistant what to do; sending starts the first turn',
     newCreate: 'Create',
     newNoAgents: 'No assistant online yet. New conversations wait until one is.',
-  },
-  // Hints for the read-only detail's takeover action when no target assistant
-  // can be picked (remote-agent ticket 48 A; the old continue-remotely card and
-  // its copy retired with the read-only view).
-  chatFork: {
-    // Hints when the read-only detail's takeover action cannot pick a target assistant (ticket 48 A; the old fork card's copy retired with the component).
-    offline: 'The remote assistant is offline — continuing waits until it is back online',
-    ambiguous: 'More than one assistant is online and the target is unclear. Confirm on the computer first',
-    // Ticket 50: the conversation folder is not among the only online assistant's allowed folders (say so before the click, not after a 409).
-    notAllowed: "This folder is not inside the assistant's allowed folders. Add it on that computer, then continue.",
   },
   // Remote assistants (remote-agent ticket 05, spec 3.11; plain-language copy
   // per ticket 18: "agent" reads as "assistant", folders as "allowed folders",
@@ -580,11 +556,6 @@ export default {
     takeoverConfirm: 'Take over anyway',
     // Local terminal conversations continue as a brand-new conversation (ADR-0014).
     forkMark: 'Starts a new conversation',
-    // "Taken over" (ticket 22, spec decision 34): after a takeover the local
-    // row and the remote conversation row coexist and evolve separately; this
-    // subtle badge marks the local row — the remote conversation lives on the
-    // row sharing the same key.
-    takenOverMark: 'Taken over',
     resumeFailed: 'Could not continue',
     // Stop all remote conversations (ticket 23): one-shot action in the L1
     // header behind a confirm; the toast reports how many were stopped.

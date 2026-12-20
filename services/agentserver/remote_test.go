@@ -38,8 +38,14 @@ func (f *fakeAgentTokens) GetAgentTokenByPublicID(_ context.Context, userID, pub
 	return &out, nil
 }
 
-func (f *fakeAgentTokens) ListValidAgentTokensByUser(_ context.Context, _ string, _ time.Time) ([]model.APIToken, error) {
-	return nil, nil
+func (f *fakeAgentTokens) ListValidAgentTokensByUser(_ context.Context, userID string, _ time.Time) ([]model.APIToken, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tok == nil || f.tok.UserID != userID {
+		return nil, nil
+	}
+	out := *f.tok
+	return []model.APIToken{out}, nil
 }
 
 // fakeSessionRepo 同时扮演会话行的读取（AgentSessionReader）与管理
@@ -283,6 +289,125 @@ func (f *fakeSessionRepo) ListHookRowsBySessionKey(_ context.Context, userID, se
 		return rows[i].CreatedAt.After(rows[j].CreatedAt)
 	})
 	return rows, nil
+}
+
+// ListWebRowsByToken 票 68：属主某代理 Token 名下 agent_id 为空的网页行。
+func (f *fakeSessionRepo) ListWebRowsByToken(_ context.Context, userID, tokenID string) ([]model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var rows []model.ClaudeSession
+	for _, row := range f.rows {
+		if row.UserID == userID && row.APITokenID == tokenID && row.AgentID == "" {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].CreatedAt.Before(rows[j].CreatedAt) })
+	return rows, nil
+}
+
+// ListHookRowsLinkedToToken 票 68：被该 Token 网页行 follows_session_id 指向
+// 的 hooks 主行。
+func (f *fakeSessionRepo) ListHookRowsLinkedToToken(_ context.Context, userID, tokenID string) ([]model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	followed := map[string]bool{}
+	for _, row := range f.rows {
+		if row.UserID == userID && row.APITokenID == tokenID && row.FollowsSessionID != "" {
+			followed[row.FollowsSessionID] = true
+		}
+	}
+	var rows []model.ClaudeSession
+	for _, row := range f.rows {
+		if row.UserID == userID && row.AgentID == "" && followed[row.ID] &&
+			f.purposes[row.APITokenID] == model.APITokenPurposeHooks {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].CreatedAt.After(rows[j].CreatedAt) })
+	return rows, nil
+}
+
+// ListUnlinkedHookRows 票 68：没有任何跟随行指向的 hooks 主行。
+func (f *fakeSessionRepo) ListUnlinkedHookRows(_ context.Context, userID string) ([]model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	pointed := map[string]bool{}
+	for _, row := range f.rows {
+		if row.UserID == userID && row.FollowsSessionID != "" {
+			pointed[row.FollowsSessionID] = true
+		}
+	}
+	var rows []model.ClaudeSession
+	for _, row := range f.rows {
+		if row.UserID == userID && row.AgentID == "" && !pointed[row.ID] &&
+			f.purposes[row.APITokenID] == model.APITokenPurposeHooks {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].CreatedAt.After(rows[j].CreatedAt) })
+	return rows, nil
+}
+
+// ListHookMainRows 票 68 审查第 4 条：属主全部 hooks 主行。
+func (f *fakeSessionRepo) ListHookMainRows(_ context.Context, userID string) ([]model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var rows []model.ClaudeSession
+	for _, row := range f.rows {
+		if row.UserID == userID && row.AgentID == "" && f.purposes[row.APITokenID] == model.APITokenPurposeHooks {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rowNewer(&rows[i], &rows[j]) })
+	return rows, nil
+}
+
+// ListFollowRowsByUser 票 68 审查第 4 条：属主全部带 follows_session_id
+// 指向的网页行，最新创建的在前。
+func (f *fakeSessionRepo) ListFollowRowsByUser(_ context.Context, userID string) ([]model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var rows []model.ClaudeSession
+	for _, row := range f.rows {
+		if row.UserID == userID && row.AgentID == "" && row.FollowsSessionID != "" {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
+			return rows[i].CreatedAt.After(rows[j].CreatedAt)
+		}
+		return rows[i].ID > rows[j].ID
+	})
+	return rows, nil
+}
+
+// ListHookSubAgentRows 票 68 审查第 8 条：属主 hooks 用途的子代理行。
+func (f *fakeSessionRepo) ListHookSubAgentRows(_ context.Context, userID string) ([]model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var rows []model.ClaudeSession
+	for _, row := range f.rows {
+		if row.UserID == userID && row.AgentID != "" && f.purposes[row.APITokenID] == model.APITokenPurposeHooks {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rowNewer(&rows[i], &rows[j]) })
+	return rows, nil
+}
+
+// rowNewer 报告 a 是否比 b 更新（last_event_at 最新优先、空值排后，并列
+// created_at 更新优先）。
+func rowNewer(a, b *model.ClaudeSession) bool {
+	switch {
+	case a.LastEventAt != nil && b.LastEventAt == nil:
+		return true
+	case a.LastEventAt == nil && b.LastEventAt != nil:
+		return false
+	case a.LastEventAt != nil && b.LastEventAt != nil && !a.LastEventAt.Equal(*b.LastEventAt):
+		return a.LastEventAt.After(*b.LastEventAt)
+	}
+	return a.CreatedAt.After(b.CreatedAt)
 }
 
 // ListActiveAgentSessions 返回该属主名下 purpose=agent Token 的全部未结束

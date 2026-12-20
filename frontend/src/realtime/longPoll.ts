@@ -1,8 +1,10 @@
-// 全局长轮询循环（tech-doc 第 5 节长轮询）：GET /events?cursor=&wait=25，
-// 拿到事件按返回顺序 dispatch 给调用方（store 分发），并用回应里的
-// cursor 继续下一轮。页面不可见或离线时暂停（打断在途请求），恢复时
-// 立即唤醒；出错按 1s 起步指数退避、上限 30s；401/403 直接停止，交给
-// 认证层先续期；返回的 stop() 供登出时停掉循环。
+// 全局长轮询循环（tech-doc 第 5 节长轮询）：首次游标从 0 开始，先以
+// wait=0 追平历史存量（dispatch 标 replay，调用方只补数据），再进入
+// GET /events?cursor=&wait=25 的正常长轮询，拿到事件按返回顺序 dispatch
+// 给调用方（store 分发），并用回应里的 cursor 继续下一轮。页面不可见或
+// 离线时暂停（打断在途请求），恢复时立即唤醒；出错按 1s 起步指数退避、
+// 上限 30s；401/403 直接停止，交给认证层先续期；返回的 stop() 供登出时
+// 停掉循环。
 import { envelopeSchema, eventsPageSchema } from '@/api/schema'
 import type { StreamEvent } from '@/api/schema'
 
@@ -16,8 +18,9 @@ const backoffMaxMs = 30000
 export interface LongPollDeps {
   // getToken 取 Access Token；返回 null 视为已登出，循环立即停止。
   getToken(): string | null
-  // dispatch 收到一条事件（顺序与服务端一致）。
-  dispatch(ev: StreamEvent): void
+  // dispatch 收到一条事件（顺序与服务端一致）。replay=true 表示这是页面
+  // 加载时的历史补数据（游标从 0 追平存量），不是本次加载后新到的事件。
+  dispatch(ev: StreamEvent, replay?: boolean): void
   fetchImpl?: typeof fetch
   documentRef?: Document
   baseUrl?: string
@@ -91,6 +94,10 @@ export function startLongPoll(deps: LongPollDeps): LongPollHandle {
 
   async function run(): Promise<void> {
     let failures = 0
+    // 首次游标从 0 开始：先以 wait=0 追平历史存量（这些是页面加载前的
+    // 旧事件，dispatch 标 replay，调用方只补数据、不做“新到提示”），
+    // 追到空页后再进入正常长轮询。
+    let catchingUp = true
     try {
       while (!stopped) {
         if (paused()) {
@@ -101,8 +108,9 @@ export function startLongPoll(deps: LongPollDeps): LongPollHandle {
         if (token === null) return // 已登出：循环停止
         const controller = new AbortController()
         inFlight = controller
+        const wait = catchingUp ? 0 : pollWaitSeconds
         try {
-          const res = await fetchImpl(`${base}/events?cursor=${cursor}&wait=${pollWaitSeconds}`, {
+          const res = await fetchImpl(`${base}/events?cursor=${cursor}&wait=${wait}`, {
             headers: { Authorization: `Bearer ${token}` },
             signal: controller.signal,
           })
@@ -114,8 +122,9 @@ export function startLongPoll(deps: LongPollDeps): LongPollHandle {
             throw new PollError(`events envelope error: ${env.error?.code ?? 'unknown'}`)
           }
           const page = eventsPageSchema.parse(env.data)
-          for (const ev of page.events) deps.dispatch(ev)
+          for (const ev of page.events) deps.dispatch(ev, catchingUp)
           cursor = page.cursor
+          if (catchingUp && page.events.length === 0) catchingUp = false
           failures = 0
         } catch {
           if (stopped) return

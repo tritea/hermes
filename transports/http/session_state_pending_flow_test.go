@@ -296,10 +296,17 @@ func TestSessionsFlow_EffectiveState(t *testing.T) {
 		assert.Equal(t, model.ClaudeSessionStateRunning, resumed.State)
 	})
 
-	// 校正不发 session.updated：读端点之后事件流里没有该类型。
-	_, _, page := k.GetEvents(k.Token, "cursor=0")
-	for _, ev := range page.Events {
-		assert.NotEqual(t, string(model.UserEventSessionUpdated), ev.Type,
-			"状态校正只影响回应，不得发 session.updated")
-	}
+	// 票 68 审查第 14 条补正：ingest 的 hook 上报会发 session.updated（上面
+	// 的 hook 调用已产生它们），但读视图校正不发——读端点前后事件数不增加。
+	var before int64
+	require.NoError(t, k.DB.Model(&model.UserEvent{}).
+		Where("user_id = ? AND type = ?", uid, string(model.UserEventSessionUpdated)).
+		Count(&before).Error)
+	_, _ = sessionsList(t, k, k.Token, "")
+	_ = sessionDetail(t, k, k.Token, sessResume.ID)
+	var after int64
+	require.NoError(t, k.DB.Model(&model.UserEvent{}).
+		Where("user_id = ? AND type = ?", uid, string(model.UserEventSessionUpdated)).
+		Count(&after).Error)
+	assert.Equal(t, before, after, "读视图校正只影响回应，不得额外发 session.updated")
 }

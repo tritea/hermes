@@ -69,23 +69,29 @@ describe('longPoll loop', () => {
       .mockImplementationOnce((_url: string | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
       }))
-    const dispatched: StreamEvent[] = []
+    const dispatched: Array<{ seq: number; replay: boolean }> = []
     const handle = startLongPoll({
       getToken: () => 'tok',
-      dispatch: (ev) => dispatched.push(ev),
+      dispatch: (ev, replay = false) => dispatched.push({ seq: ev.seq!, replay }),
       fetchImpl: fetchMock as unknown as typeof fetch,
     })
 
     await flushTurns()
-    // 事件按返回顺序逐条分发；每一轮请求都带上上一页返回的 cursor。
-    expect(dispatched.map((ev) => ev.seq)).toEqual([1, 2, 3])
-    expect(urlOf(fetchMock, 0)).toContain('cursor=0&wait=25')
-    expect(urlOf(fetchMock, 1)).toContain('cursor=2&wait=25')
-    // 空页不改游标：继续用 2 询问；拿到第三页后新请求带 cursor=3。
+    // 事件按返回顺序逐条分发；首次游标从 0 开始，先以 wait=0 追平历史
+    // 存量（标 replay），追到空页后再进入 wait=25 的正常长轮询。
+    expect(dispatched).toEqual([
+      { seq: 1, replay: true },
+      { seq: 2, replay: true },
+      { seq: 3, replay: false },
+    ])
+    expect(urlOf(fetchMock, 0)).toContain('cursor=0&wait=0')
+    expect(urlOf(fetchMock, 1)).toContain('cursor=2&wait=0')
+    // 空页结束补数据：继续用 2 询问；拿到第三页后新请求带 cursor=3。
     expect(urlOf(fetchMock, 2)).toContain('cursor=2&wait=25')
     expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ headers: { Authorization: 'Bearer tok' } })
 
     await flushTurns()
+    // 补数据结束后的第一轮正常长轮询就拿到新事件（第三页），下一轮带 cursor=3。
     expect(urlOf(fetchMock, 3)).toContain('cursor=3&wait=25')
 
     // 最后一轮挂在服务端（模拟 25 秒等待），stop 后不再有新请求。
@@ -157,7 +163,7 @@ describe('longPoll loop', () => {
     document.dispatchEvent(new Event('visibilitychange'))
     await flushTurns()
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(urlOf(fetchMock, 1)).toContain('cursor=0&wait=25')
+    expect(urlOf(fetchMock, 1)).toContain('cursor=0&wait=0')
 
     handle.stop()
     await handle.done

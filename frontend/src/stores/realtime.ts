@@ -22,6 +22,10 @@ const realtimeDeltaCap = 500
 interface RealtimeState {
   events: StreamEvent[]
   lastSeq: number
+  // lastReplaySeq 是页面首次加载补数据（历史事件）已追到的 seq：调用方
+  // 用它区分“加载前的旧事件”与“本次加载后新到的事件”——旧事件只补
+  // 数据，不再弹“新到结果”的提示。
+  lastReplaySeq: number
   // deltas 是 agent.delta 专列（与 events 互不污染）；deltaCount 是已收
   // 到的 delta 总数（单调递增，跨 cap 裁剪稳定），面板以它为“有新片段”
   // 的信号并按计数差取尾部新条目。
@@ -30,11 +34,15 @@ interface RealtimeState {
 }
 
 export const useRealtimeStore = defineStore('realtime', {
-  state: (): RealtimeState => ({ events: [], lastSeq: 0, deltas: [], deltaCount: 0 }),
+  state: (): RealtimeState => ({ events: [], lastSeq: 0, lastReplaySeq: 0, deltas: [], deltaCount: 0 }),
   actions: {
     // apply 分发一条事件：agent.delta 进专列；其余带 seq 的按序号保序追加
     // 到主道（重复/乱序忽略）。没有 seq 的未知类型忽略（向前兼容）。
-    apply(ev: StreamEvent): void {
+    // replay=true 表示页面加载时的历史补数据。
+    apply(ev: StreamEvent, replay = false): void {
+      if (typeof ev.seq === 'number' && replay && ev.seq > this.lastReplaySeq) {
+        this.lastReplaySeq = ev.seq
+      }
       if (ev.type === StreamEventType.AgentDelta) {
         this.deltas = [...this.deltas, ev].slice(-realtimeDeltaCap)
         this.deltaCount++
@@ -44,14 +52,19 @@ export const useRealtimeStore = defineStore('realtime', {
       this.events = [...this.events, ev].slice(-realtimeEventCap)
       this.lastSeq = ev.seq
     },
+    // isReplay 报告一条事件是不是页面加载时的历史补数据。
+    isReplay(ev: StreamEvent): boolean {
+      return typeof ev.seq === 'number' && ev.seq <= this.lastReplaySeq
+    },
     // applyMany 按返回顺序分发一批事件（GET /events 的一页）。
-    applyMany(evs: StreamEvent[]): void {
-      for (const ev of evs) this.apply(ev)
+    applyMany(evs: StreamEvent[], replay = false): void {
+      for (const ev of evs) this.apply(ev, replay)
     },
     // reset 清空事件流：登出时调用，避免下一个登录看到上一个用户的事件。
     reset(): void {
       this.events = []
       this.lastSeq = 0
+      this.lastReplaySeq = 0
       this.deltas = []
       this.deltaCount = 0
     },

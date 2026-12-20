@@ -337,14 +337,16 @@ func TestInterject_FromFollowRowResolvesLocalRow(t *testing.T) {
 
 // —— §3.3 语义二：没有通过电脑上的验证不入队 ——
 
-// TestInterject_RejectsTakenOverRow 已接管的代理行（view_only=false）：
-// 409 conflict，不解析、不 frames、不入队、不审计；未知行 404。
+// TestInterject_RejectsTakenOverRow 在驱动中的已接管代理行（view_only=false、
+// running/waiting）：409 conflict（直接发消息即可），不发帧、不入队、不审计；
+// 未知行 404。
 func TestInterject_RejectsTakenOverRow(t *testing.T) {
 	h := newInterjectHarness(t)
 	h.repo.seed(model.ClaudeSession{
 		ID: "row-taken", UserID: agentToken.UserID, APITokenID: agentToken.ID,
-		SessionKey: "sess-taken", CWD: `C:/work/demo`, State: model.ClaudeSessionStateIdle,
+		SessionKey: "sess-taken", CWD: `C:/work/demo`, State: model.ClaudeSessionStateRunning,
 	}, model.APITokenPurposeAgent)
+	seedInterjectLocalRow(h, "local-taken-target", "sess-taken", `C:/work/demo`)
 	h.connect(t)
 	h.announce(t, `C:/work/demo`)
 
@@ -364,6 +366,73 @@ func TestInterject_RejectsTakenOverRow(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, 404, statusOfErr(t, err))
 	assert.Zero(t, h.instructions.callCount())
+}
+
+// TestInterject_TakenOverRowNotDrivingResolvesLocalRow 票 68 审查第 13 条：
+// 已接管行（view_only=false）没在驱动（idle/ended）且同键有本机主行时，
+// 插话解析到本机主行并正常入队（帧也挂本机行）；没有本机主行时 409 没装 hook。
+func TestInterject_TakenOverRowNotDrivingResolvesLocalRow(t *testing.T) {
+	cases := []struct {
+		name    string
+		state   string
+		endedAt bool
+	}{
+		{name: "idle 接管行", state: model.ClaudeSessionStateIdle},
+		{name: "ended 接管行", state: model.ClaudeSessionStateEnded, endedAt: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newInterjectHarness(t)
+			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			row := model.ClaudeSession{
+				ID: "row-taken-idle", UserID: agentToken.UserID, APITokenID: agentToken.ID,
+				SessionKey: "sess-taken-idle", CWD: `C:/work/demo`, State: tc.state,
+				FirstSeenAt: now, CreatedAt: now,
+			}
+			if tc.endedAt {
+				row.EndedAt = &now
+			}
+			h.repo.seed(row, model.APITokenPurposeAgent)
+			// 子代理行更新也不应被选中：主行才是插话挂靠点。
+			sub := model.ClaudeSession{
+				ID: "sub-newer", UserID: agentToken.UserID, APITokenID: "tok-hooks",
+				SessionKey: "sess-taken-idle", AgentID: "agent-sub", CWD: `C:/work/demo`,
+				State: model.ClaudeSessionStateRunning, LastEventAt: &now, CreatedAt: now,
+			}
+			h.repo.seed(sub, model.APITokenPurposeHooks)
+			local := seedInterjectLocalRow(h, "local-taken-idle", "sess-taken-idle", `C:/work/demo`)
+			h.connect(t)
+			h.announce(t, `C:/work/demo`)
+
+			done := interjectCall(h, row.ID, "电脑上继续", nil)
+			frame := awaitInterjectFrame(t, h)
+			assert.Equal(t, local.ID, frame.SessionRowID, "插话帧挂本机主行")
+			replyResult(t, h, local.ID)
+			out := <-done
+			require.NoError(t, out.err)
+			require.Eventually(t, func() bool { return h.instructions.callCount() == 1 }, time.Second, 5*time.Millisecond)
+			assert.Equal(t, local.ID, h.instructions.lastCall().sessionID)
+			assert.Equal(t, 1, h.audit.count())
+			assert.Equal(t, local.ID, h.audit.last().TargetID)
+		})
+	}
+
+	t.Run("没在驱动且没有本机主行", func(t *testing.T) {
+		h := newInterjectHarness(t)
+		h.repo.seed(model.ClaudeSession{
+			ID: "row-taken-nohook", UserID: agentToken.UserID, APITokenID: agentToken.ID,
+			SessionKey: "sess-taken-nohook", CWD: `C:/work/demo`, State: model.ClaudeSessionStateIdle,
+		}, model.APITokenPurposeAgent)
+		h.connect(t)
+		h.announce(t, `C:/work/demo`)
+		_, err := h.svc.Interject(context.Background(), agentToken.UserID,
+			agentserver.InterjectInput{SessionID: "row-taken-nohook", AgentID: agentToken.PublicID, Text: "hi"})
+		require.Error(t, err)
+		assert.Equal(t, 409, statusOfErr(t, err))
+		assert.Equal(t, model.CodeConflict, codeOfErr(t, err))
+		assert.Contains(t, err.Error(), "hook")
+		assert.Zero(t, h.instructions.callCount())
+	})
 }
 
 // TestInterject_NoHookRow409 只读跟随行同键没有本机行：409 conflict，不入队。

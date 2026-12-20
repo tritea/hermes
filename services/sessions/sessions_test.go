@@ -40,6 +40,21 @@ type fakeStore struct {
 	holdErr       error
 	hookRowsCalls int
 	holdCalls     int
+	// 票 68：对话读取模型的查询数据（ConversationOf 与列表用例用）。
+	webRowOfLocal  *model.ClaudeSession
+	webRows        []model.ClaudeSession
+	webRowsByToken map[string][]model.ClaudeSession
+	linkedRows     []model.ClaudeSession
+	unlinkedRows   []model.ClaudeSession
+	subAgentRows   []model.ClaudeSession
+	hookMainRows   []model.ClaudeSession
+	followRows     []model.ClaudeSession
+	lastWindow     *time.Time
+	lastWindowErr  error
+	publicIDs      map[string]string
+	// 票 68：查询错误注入（降级用例）。
+	webRowErr    error
+	hookRowsErr2 error
 }
 
 // FollowRowIDOfLocal 是详情读取本机行跟随行 ID 的记录型假实现（票 65）。
@@ -55,7 +70,76 @@ func (f *fakeStore) ListHookRowsBySessionKey(_ context.Context, _, _ string) ([]
 	if f.hookRowsErr != nil {
 		return nil, f.hookRowsErr
 	}
+	if f.hookRowsErr2 != nil {
+		return nil, f.hookRowsErr2
+	}
 	return f.hookRows, nil
+}
+
+// GetWebRowOfLocal 票 68：返回预置的网页行，没有回 ErrNotFound。
+func (f *fakeStore) GetWebRowOfLocal(_ context.Context, _, _ string) (*model.ClaudeSession, error) {
+	if f.webRowErr != nil {
+		return nil, f.webRowErr
+	}
+	if f.webRowOfLocal == nil {
+		return nil, model.ErrNotFound
+	}
+	out := *f.webRowOfLocal
+	return &out, nil
+}
+
+// ListWebRowsByToken 票 68：返回预置的网页行（旧用例只设 webRowOfLocal
+// 时退回它，兼容单条网页行夹具）。
+func (f *fakeStore) ListWebRowsByToken(_ context.Context, _, tokenID string) ([]model.ClaudeSession, error) {
+	if rows, ok := f.webRowsByToken[tokenID]; ok {
+		return rows, nil
+	}
+	if f.webRows != nil {
+		return f.webRows, nil
+	}
+	if f.webRowOfLocal != nil {
+		return []model.ClaudeSession{*f.webRowOfLocal}, nil
+	}
+	return nil, nil
+}
+
+// ListHookRowsLinkedToToken 票 68：返回预置的已链接本机行。
+func (f *fakeStore) ListHookRowsLinkedToToken(_ context.Context, _, _ string) ([]model.ClaudeSession, error) {
+	return f.linkedRows, nil
+}
+
+// ListUnlinkedHookRows 票 68：返回预置的无链接本机行。
+func (f *fakeStore) ListUnlinkedHookRows(_ context.Context, _ string) ([]model.ClaudeSession, error) {
+	return f.unlinkedRows, nil
+}
+
+// ListHookSubAgentRows 票 68：返回预置的子代理行。
+func (f *fakeStore) ListHookSubAgentRows(_ context.Context, _ string) ([]model.ClaudeSession, error) {
+	return f.subAgentRows, nil
+}
+
+// ListHookMainRows 票 68 审查第 4 条：返回预置的 hooks 主行（缺省回退到
+// unlinkedRows/linkedRows 的合集并按 last_event_at 最新在前，方便既有用例）。
+func (f *fakeStore) ListHookMainRows(_ context.Context, _ string) ([]model.ClaudeSession, error) {
+	if f.hookMainRows != nil {
+		return f.hookMainRows, nil
+	}
+	all := make([]model.ClaudeSession, 0, len(f.linkedRows)+len(f.unlinkedRows))
+	all = append(all, f.linkedRows...)
+	all = append(all, f.unlinkedRows...)
+	return all, nil
+}
+
+// ListFollowRowsByUser 票 68 审查第 4 条：返回预置的指向网页行（旧用例只
+// 设 webRowOfLocal 且它带 follows_session_id 时退回它）。
+func (f *fakeStore) ListFollowRowsByUser(_ context.Context, _ string) ([]model.ClaudeSession, error) {
+	if f.followRows != nil {
+		return f.followRows, nil
+	}
+	if f.webRowOfLocal != nil && f.webRowOfLocal.FollowsSessionID != "" {
+		return []model.ClaudeSession{*f.webRowOfLocal}, nil
+	}
+	return nil, nil
 }
 
 // GetActiveHoldBySession 返回预置的挂起提醒（票 67；没有回 ErrNotFound）。
@@ -68,6 +152,22 @@ func (f *fakeStore) GetActiveHoldBySession(_ context.Context, _, _ string) (*mod
 		return nil, model.ErrNotFound
 	}
 	return f.hold, nil
+}
+
+// LastLocalWindowAt 票 68：返回预置的最近本机窗口消息时刻。
+func (f *fakeStore) LastLocalWindowAt(_ context.Context, _, _ string) (*time.Time, error) {
+	if f.lastWindowErr != nil {
+		return nil, f.lastWindowErr
+	}
+	return f.lastWindow, nil
+}
+
+// PublicIDOf 票 68：按 token ID 返回预置的 public_id。
+func (f *fakeStore) PublicIDOf(_ context.Context, _, tokenID string) (string, error) {
+	if pid, ok := f.publicIDs[tokenID]; ok {
+		return pid, nil
+	}
+	return "", model.ErrNotFound
 }
 
 func (f *fakeStore) ListClaudeSessionViewsByUser(_ context.Context, _ string, state string, page, limit int) ([]model.ClaudeSessionView, int64, error) {
@@ -416,8 +516,8 @@ func TestGet_Interject_FollowRowWithoutLocal(t *testing.T) {
 	assert.Empty(t, view.Interject.HoldNoticeID)
 }
 
-// TestGet_Interject_AgentRowNil 已接管的代理行（view_only=false）不适用：
-// 整块为 nil。
+// TestGet_Interject_AgentRowNil 已接管的代理行（view_only=false）在驱动中
+// （running/waiting）不适用：整块为 nil。
 func TestGet_Interject_AgentRowNil(t *testing.T) {
 	store := &fakeStore{detail: &model.ClaudeSessionView{
 		ClaudeSession: model.ClaudeSession{ID: "row-agent", State: model.ClaudeSessionStateRunning},
@@ -431,6 +531,84 @@ func TestGet_Interject_AgentRowNil(t *testing.T) {
 	view, _, err := svc.Get(context.Background(), "u", "row-agent")
 	require.NoError(t, err)
 	assert.Nil(t, view.Interject)
+}
+
+// TestGet_Interject_TakenOverRowNotDriving 票 68 审查第 13 条：非只读的
+// 代理行（接管行 view_only=false）在 idle/ended（没在驱动）且同键有本机
+// 主行时，interject 块按本机主行给出（enabled、local_session_id、状态）；
+// 同键没有本机主行时 enabled=false；有本机主行时可插话且不依赖子代理行。
+func TestGet_Interject_TakenOverRowNotDriving(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	endedAt := now.Add(-time.Minute)
+	cases := []struct {
+		name      string
+		state     string
+		endedAt   *time.Time
+		wantState string
+	}{
+		{name: "idle 接管行", state: model.ClaudeSessionStateIdle, wantState: model.ClaudeSessionStateIdle},
+		{name: "ended 接管行", state: model.ClaudeSessionStateRunning, endedAt: &endedAt, wantState: model.ClaudeSessionStateEnded},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeStore{
+				detail: &model.ClaudeSessionView{
+					ClaudeSession: model.ClaudeSession{
+						ID: "row-taken", SessionKey: "key-1", State: tc.state,
+						EndedAt: tc.endedAt, ViewOnly: false,
+					},
+					TokenPurpose: model.APITokenPurposeAgent,
+				},
+				hookRows: []model.ClaudeSession{
+					// 子代理行排在前面也不该被选中。
+					{ID: "sub-row", SessionKey: "key-1", AgentID: "agent-sub", State: model.ClaudeSessionStateRunning, CreatedAt: now},
+					{ID: "local-main", SessionKey: "key-1", State: model.ClaudeSessionStateIdle, CreatedAt: now.Add(-time.Second)},
+				},
+			}
+			svc := servicessessions.New(servicessessions.Config{
+				Clock:    clock.NewFake(now),
+				Sessions: store, Instructions: store, Events: store, Holds: store,
+			})
+			view, _, err := svc.Get(context.Background(), "u", "row-taken")
+			require.NoError(t, err)
+			require.NotNil(t, view.Interject, "没在驱动的接管行按本机主行给出插话块")
+			assert.True(t, view.Interject.Enabled)
+			assert.Equal(t, "local-main", *localIDOf(view.Interject), "本机主行（跳过子代理行）")
+			assert.Equal(t, model.ClaudeSessionStateIdle, *stateOf(view.Interject), "state 取本机主行的校正后状态")
+		})
+	}
+
+	t.Run("没在驱动但同键没有本机主行", func(t *testing.T) {
+		store := &fakeStore{detail: &model.ClaudeSessionView{
+			ClaudeSession: model.ClaudeSession{ID: "row-taken", SessionKey: "key-none", State: model.ClaudeSessionStateIdle},
+			TokenPurpose:  model.APITokenPurposeAgent,
+		}}
+		svc := servicessessions.New(servicessessions.Config{
+			Clock:    clock.NewFake(now),
+			Sessions: store, Instructions: store, Events: store, Holds: store,
+		})
+		view, _, err := svc.Get(context.Background(), "u", "row-taken")
+		require.NoError(t, err)
+		require.NotNil(t, view.Interject)
+		assert.False(t, view.Interject.Enabled, "没有本机主行时不可插话")
+	})
+
+	t.Run("运行中的接管行仍为 null", func(t *testing.T) {
+		store := &fakeStore{
+			detail: &model.ClaudeSessionView{
+				ClaudeSession: model.ClaudeSession{ID: "row-taken", SessionKey: "key-1", State: model.ClaudeSessionStateWaiting},
+				TokenPurpose:  model.APITokenPurposeAgent,
+			},
+			hookRows: []model.ClaudeSession{{ID: "local-main", SessionKey: "key-1", State: model.ClaudeSessionStateRunning}},
+		}
+		svc := servicessessions.New(servicessessions.Config{
+			Clock:    clock.NewFake(now),
+			Sessions: store, Instructions: store, Events: store, Holds: store,
+		})
+		view, _, err := svc.Get(context.Background(), "u", "row-taken")
+		require.NoError(t, err)
+		assert.Nil(t, view.Interject, "在驱动的接管行仍不适用插话")
+	})
 }
 
 // TestGet_Interject_HoldsAbsent 缺省 Holds（最小装配）：enabled 照常判定，

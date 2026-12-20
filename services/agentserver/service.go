@@ -158,6 +158,11 @@ type Service struct {
 	resumableMu      sync.Mutex
 	pendingResumable map[string]chan resumablePage
 	resumableTimeout time.Duration
+	// 票 68：可续开扫描的内存快照（按 tokenID|folder|subtree，保留最近 20
+	// 个目录，重启即清）：代理离线时回最后一次成功扫描并标 stale。
+	resumableSnapshotMu    sync.Mutex
+	resumableSnapshots     map[string]resumableSnapshot
+	resumableSnapshotOrder []string
 	// 子目录查询的等待表（票 12）：与可续开查询同一模式（request_id →
 	// 一次性投递通道，超时/断开/投递三条路径都要清理）。等待上限与可续开
 	// 查询共用一个配置值（本地磁盘操作，口径一致）。
@@ -171,6 +176,10 @@ type Service struct {
 	// 档位展示与签名态用），门禁读法（Announced）只认当前连接的上报。
 	annMu     sync.Mutex
 	announced map[string]announcedEntry
+	// 票 68：whitelist.announce 成功登记后的回调（按助手令牌在白名单快照
+	// 首次到位后补一轮）；在独立协程里跑并 recover 恐慌，不阻塞读循环。
+	announceHookMu sync.RWMutex
+	announceHook   func(tok model.APIToken)
 	// 票 24：配对等待表（request_id → 一次性投递通道）与已配对设备登记
 	// （连接级生命周期，下线清除——重连后代理重报）。
 	pairMu        sync.Mutex
@@ -260,6 +269,7 @@ func New(cfg Config) *Service {
 		registry:           newRegistry(),
 		pendingDecisions:   map[string][]Frame{},
 		pendingResumable:   map[string]chan resumablePage{},
+		resumableSnapshots: map[string]resumableSnapshot{},
 		pendingDirs:        map[string]chan dirsPage{},
 		pendingFolders:     map[string]chan []FolderInfo{},
 		announced:          map[string]announcedEntry{},

@@ -231,17 +231,46 @@ describe('对话内权限审批卡（票 09）', () => {
 
     expect(listRequestsHistory).toHaveBeenCalledWith(expect.objectContaining({ status: 'done', session_id: 'sess-1', kind: 'permission', limit: 5 }))
     const rows = wrapper.findAll('[data-testid="chat-request-trace"]')
-    // 上限 5：第 6 条不渲染。
+    // 上限 5：按创建时间全局倒序取最新 5 条（Tool6..Tool2），Tool1 被截掉；
+    // 时间线再按创建时间正序渲染。
     expect(rows).toHaveLength(5)
-    // 超时的痕迹用超时词。
-    expect(rows[1]!.text()).toContain('已自动拒绝（超时）')
-    expect(rows[1]!.text()).toContain('Tool2')
-    // 痕迹按 created_at 插在消息流里（消息 seq1 在 00:00:30，第一条痕迹
-    // 00:01:00 在其后）。
+    expect(rows[0]!.text()).toContain('Tool2')
+    expect(rows[0]!.text()).toContain('已自动拒绝（超时）')
+    expect(rows[4]!.text()).toContain('Tool6')
+    expect(wrapper.text()).not.toContain('Tool1')
+    // 痕迹按 created_at 插在消息流里（消息 seq1 在 00:00:30，最早的选中
+    // 痕迹 00:02:00 在其后）。
     const stream = wrapper.find('[data-testid="chat-stream"]')
     const items = stream.findAll('[data-testid="chat-message"], [data-testid="chat-request-trace"]')
     expect(items[0]!.attributes('data-testid')).toBe('chat-message')
     expect(items[1]!.attributes('data-testid')).toBe('chat-request-trace')
+  })
+
+  it('审批痕迹跨成员行：先合并去重再按创建时间全局倒序取最新 5 条', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const webTraces = [1, 2, 3].map((n) =>
+      summaryRow({ id: `web-old-${n}`, status: 'approved', tool_name: `WebOld${n}`, created_at: `2026-01-02T00:0${n}:00Z` }),
+    )
+    const localTraces = [4, 5, 6].map((n) =>
+      summaryRow({ id: `local-new-${n}`, status: 'approved', tool_name: `LocalNew${n}`, created_at: `2026-01-02T00:0${n}:00Z` }),
+    )
+    listRequestsHistory.mockImplementation(async (query) => {
+      if (query.status !== 'done') return { items: [], total: 0 }
+      if (query.session_id === 'web-row') return { items: webTraces as never, total: 3 }
+      if (query.session_id === 'local-row') return { items: localTraces as never, total: 3 }
+      return { items: [], total: 0 }
+    })
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'web-row', permSessionIDs: ['web-row', 'local-row'], running: false },
+    }) as VueWrapper
+    await flush()
+
+    const rows = wrapper.findAll('[data-testid="chat-request-trace"]')
+    expect(rows).toHaveLength(5)
+    // 较早行的旧痕迹被截掉，另一行的新记录保留（全局最新 5 条）。
+    expect(wrapper.text()).not.toContain('WebOld1')
+    expect(wrapper.text()).toContain('LocalNew6')
+    expect(wrapper.text()).toContain('WebOld3')
   })
 
   it('痕迹拉取失败：静默留空，不影响消息流', async () => {
@@ -323,5 +352,78 @@ describe('对话内权限审批卡（票 09）', () => {
     dispatchEvent(requestEvent(StreamEventType.RequestUpdated, 1, { status: 'approved' }))
     await flush()
     expect(lastPendingReport).toBe(0)
+  })
+
+  // 票 68：电脑上跑时审批落在本机行，网页跑时落在网页行；页面按成员行
+  // 集合取卡与收事件，同一请求跨行返回只渲染一份（两行都返回同一个请求
+  // ID 才算验证了去重）。
+  it('审批卡在本机行、页面在网页行：成员行集合取卡、事件匹配与按请求 ID 去重', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const shared = summaryRow({
+      id: 'req-shared',
+      session: { id: 'local-row', project_name: 'hermes', cwd: '/w', state: 'running', title: '', short_key: 'c3d4', sub_agent: false },
+    })
+    listRequestsHistory.mockImplementation(async (query) => {
+      if (query.status !== 'pending') return { items: [], total: 0 }
+      if (query.session_id === 'web-row' || query.session_id === 'local-row') {
+        return { items: [shared] as never, total: 1 }
+      }
+      return { items: [], total: 0 }
+    })
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'web-row', permSessionIDs: ['web-row', 'local-row'], running: false },
+    }) as VueWrapper
+    await flush()
+
+    expect(listRequestsHistory).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending', session_id: 'web-row' }))
+    expect(listRequestsHistory).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending', session_id: 'local-row' }))
+    expect(wrapper.findAll('[data-testid="chat-permission-card"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="chat-permission-card"]').attributes('data-status')).toBe('pending')
+    expect(getRequestDetail).toHaveBeenCalledTimes(1)
+
+    // 事件载荷里的 session.id 是本机行 ID：仍算本对话，卡出现。
+    dispatchEvent(requestEvent(StreamEventType.RequestCreated, 3, { requestID: 'req-local-2', sessionID: 'local-row' }))
+    await flush()
+    expect(wrapper.findAll('[data-testid="chat-permission-card"]')).toHaveLength(2)
+
+    // 其它会话的请求事件仍被忽略。
+    dispatchEvent(requestEvent(StreamEventType.RequestCreated, 4, { requestID: 'req-other', sessionID: 'other-sess' }))
+    await flush()
+    expect(wrapper.findAll('[data-testid="chat-permission-card"]')).toHaveLength(2)
+  })
+
+  it('初始 pending 卡跨成员行：先合并去重再按等待截止时间全局排序', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    listRequestsHistory.mockImplementation(async (query) => {
+      if (query.status !== 'pending') return { items: [], total: 0 }
+      if (query.session_id === 'web-row') {
+        return {
+          items: [summaryRow({
+            id: 'req-late', tool_name: 'LateTool', summary: 'late', wait_until: '2026-01-02T00:20:00Z',
+            session: { id: 'web-row', project_name: 'hermes', cwd: '/w', state: 'running', title: '', short_key: 'c3d4', sub_agent: false },
+          })] as never,
+          total: 1,
+        }
+      }
+      if (query.session_id === 'local-row') {
+        return {
+          items: [summaryRow({
+            id: 'req-soon', tool_name: 'SoonTool', summary: 'soon', wait_until: '2026-01-02T00:12:00Z',
+            session: { id: 'local-row', project_name: 'hermes', cwd: '/w', state: 'running', title: '', short_key: 'c3d4', sub_agent: false },
+          })] as never,
+          total: 1,
+        }
+      }
+      return { items: [], total: 0 }
+    })
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'web-row', permSessionIDs: ['web-row', 'local-row'], running: false },
+    }) as VueWrapper
+    await flush()
+
+    const cards = wrapper.findAll('[data-testid="chat-permission-card"]')
+    expect(cards).toHaveLength(2)
+    expect(cards[0]!.find('[data-testid="chat-perm-tool"]').text()).toBe('SoonTool')
+    expect(cards[1]!.find('[data-testid="chat-perm-tool"]').text()).toBe('LateTool')
   })
 })

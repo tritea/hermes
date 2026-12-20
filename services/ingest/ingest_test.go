@@ -23,6 +23,10 @@ func (failingSessions) UpsertClaudeSessionByKey(context.Context, *model.ClaudeSe
 	return nil, false, fmt.Errorf("db down")
 }
 
+func (failingSessions) GetClaudeSessionByKey(context.Context, string, string, string, string) (*model.ClaudeSession, error) {
+	return nil, fmt.Errorf("db down")
+}
+
 type failingEvents struct{ calls int }
 
 func (f *failingEvents) CreateHookEvent(_ context.Context, _ *model.HookEvent) error {

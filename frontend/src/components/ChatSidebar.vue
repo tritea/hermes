@@ -1,40 +1,36 @@
 <script setup lang="ts">
-// 聊天式侧栏（票 45/52 的数据流原样保留；票 55 换观感与行解剖）。
-// 自上而下——标题栏（对话 / 全屏 / 刷新 / 新对话）、远程对话 | 本机对话
-// 两个页签、第一层助手列表、第二层该助手的会话树（返回 + 助手名 + 全屏
-// + “⋯”菜单，停止全部收进菜单）。**选中的助手在路由里**（`agent` 查询参数，
-// 由工作台传入/上抛）：返回就是去掉参数，系统返回键、刷新、深链都对得上。
+// 聊天侧栏（票 45/52 的数据流原样保留；票 55 换观感与行解剖；票 68 统一成
+// 一种对话——去掉页签，列表按助手取 GET /agent/conversations）。自上而下
+// ——标题栏（对话 / 全屏 / 刷新 / 新对话）、第一层助手列表、第二层该助手
+// 的对话树（返回 + 助手名 + 全屏 + “⋯”菜单，停止全部收进菜单）。**选中
+// 的助手在路由里**（`agent` 查询参数，由工作台传入/上抛）：返回就是去掉
+// 参数，系统返回键、刷新、深链都对得上。
 //
 // 票 55 修订：桌面不再三栏，侧栏内部与手机同构——单列两层钻取（助手下钻
 // 到树、返回回列表）；桌面 ≥900px 时侧栏固定 300px 在左，窄屏抽屉由工作台
 // 负责。树/分页的装配在 useChatSidebarTree，行级动作与停止在
-// useChatSidebarActions；懒加载三层与小缓存（60 秒 / 200 条）语义不变。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+// useChatSidebarActions，置顶组在 useChatOpenGroup，“⋯”菜单在
+// ChatSidebarMenu。
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { showToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { listAgentFolders, listAgentProxies, listClaudeSessions } from '@/api/endpoints'
-import type { AgentFolder, AgentProxy, ResumableSession, SessionSummary } from '@/api/schema'
-import ChatActionPanel from '@/components/ChatActionPanel.vue'
+import { listConversations } from '@/api/agentConversations'
+import type { Conversation, ConversationPage } from '@/api/conversationSchema'
+import { listAgentFolders, listAgentProxies } from '@/api/endpoints'
+import type { AgentFolder, AgentProxy, ResumableSession } from '@/api/schema'
 import ChatAgentList from '@/components/ChatAgentList.vue'
 import ChatFullscreenButton from '@/components/ChatFullscreenButton.vue'
 import ChatNewConversationPanel from '@/components/ChatNewConversationPanel.vue'
 import ChatOpenGroup from '@/components/ChatOpenGroup.vue'
+import ChatSidebarMenu from '@/components/ChatSidebarMenu.vue'
 import ChatSidebarTree from '@/components/ChatSidebarTree.vue'
 import { folderIndexCache, resetChatSidebarCache } from '@/components/chatSidebarCache'
-import {
-  assistantActiveCount,
-  assistantSessionCount,
-  assistantSessions,
-  hookSessionKeys,
-  sessionsForTab,
-} from '@/components/chatSidebarModel'
 import { useChatSidebarTree } from '@/components/useChatSidebarTree'
 import { useChatSidebarActions } from '@/components/useChatSidebarActions'
 import { useChatOpenGroup, resetOpenGroupCache } from '@/components/useChatOpenGroup'
 import { onlineAgents, proxyDisplayName } from '@/components/agentPanelModel'
-import { pickFollowAgent } from '@/components/chatViewModel'
 
 const props = defineProps<{
   // currentId 当前打开的会话行 ID（已知行高亮）。
@@ -55,77 +51,47 @@ const emit = defineEmits<{
 const { t } = useI18n({ useScope: 'global' })
 const router = useRouter()
 
-// SESSION_PAGE_LIMIT 会话首页的页大小（票 45：只取第一页，按页签过滤）。
+// SESSION_PAGE_LIMIT 每个助手首页取回的对话条数。
 const SESSION_PAGE_LIMIT = 50
 
 type LoadState = 'loading' | 'ready' | 'error'
 
-const tab = ref<'chat' | 'local'>('chat')
 const proxies = ref<AgentProxy[] | null>(null)
 // proxiesLoaded 区分“还在拉”与“旧服务端没有该端点”（null）：加载完成前
 // 不渲染任何一层，避免先闪一下旧形态的树再切成助手列表。
 const proxiesLoaded = ref(false)
-const sessions = ref<SessionSummary[]>([])
 const sessionsState = ref<LoadState>('loading')
+// conversationsByAgent 各助手首屏取回的对话（目录树用选中助手的；第一层
+// 助手的对话数用接口回应的 total）。
+const conversationsByAgent = ref<Readonly<Record<string, Conversation[]>>>({})
+const agentCounts = ref<Record<string, number>>({})
+const activeCounts = ref<Record<string, number>>({})
 const folderIndex = ref<AgentFolder[]>([])
 const folderState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const newOpen = ref(false)
-const menuOpen = ref(false)
-const menuWrapRef = ref<HTMLElement | null>(null)
+const menuRef = ref<{ close: () => void } | null>(null)
 
 const agentList = computed(() => proxies.value ?? [])
 const onlineList = computed(() => onlineAgents(agentList.value))
 // selectedProxy 路由选中的助手：找不到（参数失效/旧服务端）就回到第一层。
 const selectedProxy = computed(() => agentList.value.find((proxy) => proxy.agent_id === (props.agentID ?? '')))
-// level 聊天页签的层级：assistant = 该助手的会话树；list = 助手列表。
-const level = computed<'list' | 'assistant'>(() =>
-  tab.value === 'chat' && selectedProxy.value !== undefined ? 'assistant' : 'list',
-)
-// showTreeCol 树列：本机页签照常；聊天页签在第二层；旧服务端回落旧形态。
+// level 层级：assistant = 该助手的对话树；list = 助手列表。
+const level = computed<'list' | 'assistant'>(() => (selectedProxy.value !== undefined ? 'assistant' : 'list'))
+// showTreeCol 树列：第二层；旧服务端回落旧形态。
 const showTreeCol = computed(
-  () =>
-    tab.value === 'local' ||
-    level.value === 'assistant' ||
-    (tab.value === 'chat' && proxiesLoaded.value && proxies.value === null),
+  () => level.value === 'assistant' || (proxiesLoaded.value && proxies.value === null),
 )
 const noAgents = computed(() => proxies.value !== null && proxies.value.length === 0)
 // 助手离线或文件夹索引取不到：第二层给一行提示，已有行照常显示。
 const offlineHint = computed(() => {
-  if (tab.value !== 'chat' || level.value !== 'assistant') return false
+  if (level.value !== 'assistant') return false
   if (folderState.value === 'error') return true
   return selectedProxy.value?.online !== true
 })
-
-// tabSessions 当前页签的会话（聊天=远程来源；本机=hook 来源）。票 52：
-// 聊天页签再按选中助手收窄；本机页签不受影响。
-const tabSessions = computed(() => {
-  const scoped = sessionsForTab(sessions.value, tab.value)
-  if (tab.value !== 'chat') return scoped
-  return assistantSessions(scoped, selectedProxy.value?.name ?? '')
-})
-
-// hiddenHookKeys 已加载 hook 会话的键（票 47 兜底）：命中的电脑条目在聊天
-// 页签不渲染（它们归“本机对话”）。
-const hiddenHookKeys = computed(() => hookSessionKeys(sessions.value))
-
-// agentCounts / activeCounts 助手行“N 个对话 · M 个进行中”的数据源（票
-// 55；审查④ 进行中把 waiting 一并算入）：按 token_name 对照助手名，列表
-// 首页现成字段，不新增请求。M 与快照取大（快照是权威总数，首页分页可能
-// 只看到其中一部分）。
-const agentCounts = computed<Record<string, number>>(() => {
-  const counts: Record<string, number> = {}
-  for (const proxy of agentList.value) {
-    counts[proxy.agent_id] = assistantSessionCount(sessionsForTab(sessions.value, 'chat'), proxyDisplayName(proxy))
-  }
-  return counts
-})
-
-const activeCounts = computed<Record<string, number>>(() => {
-  const counts: Record<string, number> = {}
-  for (const proxy of agentList.value) {
-    counts[proxy.agent_id] = assistantActiveCount(sessionsForTab(sessions.value, 'chat'), proxyDisplayName(proxy))
-  }
-  return counts
+// selectedConversations 选中助手已加载的对话（搭目录树与范围外目录的行）。
+const selectedConversations = computed<Conversation[]>(() => {
+  const agentId = props.agentID ?? ''
+  return agentId === '' ? [] : (conversationsByAgent.value[agentId] ?? [])
 })
 
 // rowBusyIds 行级停止的 busy 集（票 55 审查 ⑫）：在途与已落定（状态尚未
@@ -134,38 +100,37 @@ const rowBusyIds = computed<ReadonlySet<string>>(() => new Set([...actions.stopp
 // endBusyIds 行级结束的 busy 集（票 60）：结束键在途禁用防重复。
 const endBusyIds = computed<ReadonlySet<string>>(() => actions.endingIds.value)
 
-// —— 会话树（装配与分页在 useChatSidebarTree）——
+// —— 对话树（装配与分页在 useChatSidebarTree）——
 const treeCtl = useChatSidebarTree({
   agentID: () => props.agentID ?? '',
-  tab: () => tab.value,
   selectedProxy: () => selectedProxy.value,
-  tabSessions: () => tabSessions.value,
+  conversations: () => selectedConversations.value,
   folderIndex: () => folderIndex.value,
-  hiddenKeys: () => hiddenHookKeys.value,
   t,
   toast: (message) => showToast(message),
 })
 
-// resumableByKey 目录分页里的电脑条目（session_id = 会话键）：置顶组的行按
-// 它补回第一句话——与树里已知行的匹配同一把尺，不另发请求；没展开过的
-// 目录拿不到就保持“未命名对话”。
-const resumableByKey = computed<ReadonlyMap<string, ResumableSession>>(() => {
+// resumableByConversationID 目录分页里的电脑条目（键 = conversation_id）：
+// 置顶组的行按它补回第一句话，不另发请求；没展开过的目录拿不到就保持
+// “未命名对话”。
+const resumableByConversationID = computed<ReadonlyMap<string, ResumableSession>>(() => {
   const out = new Map<string, ResumableSession>()
   for (const page of Object.values(treeCtl.pages.value)) {
     for (const item of page.items) {
-      if (!out.has(item.session_id)) out.set(item.session_id, item)
+      const id = item.conversation_id
+      if (id !== null && id !== undefined && id !== '' && !out.has(id)) out.set(id, item)
     }
   }
   return out
 })
 
-// —— 置顶组“打开着的对话”（票 60）：只在聊天页签的第二层取数；数据源
-//    与缓存装在 useChatOpenGroup。 ——
+// —— 置顶组“打开着的对话”（票 60）：第二层取数；数据源与缓存装在
+//    useChatOpenGroup。 ——
 const openGroup = useChatOpenGroup({
-  agentName: () => (selectedProxy.value === undefined ? '' : proxyDisplayName(selectedProxy.value)),
-  enabled: () => tab.value === 'chat' && level.value === 'assistant',
+  agentID: () => props.agentID ?? '',
+  enabled: () => level.value === 'assistant',
   refreshToken: () => props.refreshToken ?? 0,
-  matchedByKey: () => resumableByKey.value,
+  matchedByKey: () => resumableByConversationID.value,
   t,
 })
 
@@ -192,19 +157,41 @@ const actions = useChatSidebarActions({
   },
 })
 
-// followTarget 看进展目标（票 65）：动作者面板按选中助手与动作所在目录
-// 判定（允许的文件夹命中、离线也可选；多助手/目录越界时禁用并说明）。
-const followTarget = computed(() =>
-  pickFollowAgent(selectedProxy.value === undefined ? [] : [selectedProxy.value], actions.actionFolder.value),
-)
+// —— 数据加载：按助手取对话列表、代理、文件夹索引 ——
 
-// —— 数据加载：会话第一页、代理、文件夹索引 ——
+// countActive 助手行“进行中”的条目数：驱动状态不是 none 的都算。
+function countActive(items: readonly Conversation[]): number {
+  return items.filter((item) => item.driver.state !== 'none').length
+}
 
-// loadSessions 拉会话第一页：失败 toast 服务端消息并给重试入口。
+// applyPages 把各助手的首屏回应落成计数与目录树数据（新对象，不就地改）。
+function applyPages(list: readonly AgentProxy[], pages: readonly ConversationPage[]): void {
+  const totals: Record<string, number> = {}
+  const active: Record<string, number> = {}
+  const byAgent: Record<string, Conversation[]> = {}
+  list.forEach((proxy, index) => {
+    const page = pages[index]
+    if (page === undefined) return
+    totals[proxy.agent_id] = page.total
+    active[proxy.agent_id] = countActive(page.items)
+    byAgent[proxy.agent_id] = page.items
+  })
+  agentCounts.value = totals
+  activeCounts.value = active
+  conversationsByAgent.value = byAgent
+}
+
+// fetchPages 逐助手拉第一页（并发；顺序与 list 对应）。
+function fetchPages(list: readonly AgentProxy[]): Promise<ConversationPage[]> {
+  return Promise.all(list.map((proxy) => listConversations({ agent_id: proxy.agent_id, limit: SESSION_PAGE_LIMIT })))
+}
+
+// loadSessions 拉各助手对话第一页：失败 toast 服务端消息并给重试入口。
 async function loadSessions(): Promise<void> {
   sessionsState.value = 'loading'
+  const list = agentList.value
   try {
-    sessions.value = await listClaudeSessions({ limit: SESSION_PAGE_LIMIT })
+    applyPages(list, await fetchPages(list))
     sessionsState.value = 'ready'
   } catch (err) {
     sessionsState.value = 'error'
@@ -212,17 +199,19 @@ async function loadSessions(): Promise<void> {
   }
 }
 
-// reloadSessionsQuiet 轮次信号后的静默重拉：失败保留旧行，不闪 loading。
+// reloadSessionsQuiet 轮次信号后的静默重拉：失败保留旧数据，不闪 loading。
 async function reloadSessionsQuiet(): Promise<void> {
+  const list = agentList.value
+  if (list.length === 0) return
   try {
-    sessions.value = await listClaudeSessions({ limit: SESSION_PAGE_LIMIT })
+    applyPages(list, await fetchPages(list))
   } catch {
     // best-effort：静默失败可接受。
   }
 }
 
-// loadProxies 拉助手面板：404/失败按不可用收（聊天页签回落旧形态）。
-// 第二层时顺带取该助手的文件夹索引。
+// loadProxies 拉助手面板：404/失败按不可用收（回落旧形态）。第二层时顺带
+// 取该助手的文件夹索引；助手列表到位后再拉各助手的对话。
 async function loadProxies(): Promise<void> {
   try {
     proxies.value = await listAgentProxies()
@@ -231,7 +220,8 @@ async function loadProxies(): Promise<void> {
   } finally {
     proxiesLoaded.value = true
   }
-  if (tab.value === 'chat' && (props.agentID ?? '') !== '') void loadFolderIndex()
+  if ((props.agentID ?? '') !== '') void loadFolderIndex()
+  await loadSessions()
 }
 
 // loadFolderIndex 取选中助手的轻量文件夹索引（缓存命中直接用）：离线/失败
@@ -270,8 +260,8 @@ watch(
   () => props.agentID ?? '',
   (next) => {
     treeCtl.reset()
-    menuOpen.value = false
-    if (next !== '' && tab.value === 'chat') void loadFolderIndex()
+    menuRef.value?.close()
+    if (next !== '') void loadFolderIndex()
     else {
       folderIndex.value = []
       folderState.value = 'idle'
@@ -281,7 +271,7 @@ watch(
 
 // —— 刷新 ——
 
-// refreshAll 手动刷新（票 45 能力保留）：助手、会话第一页与文件夹索引都
+// refreshAll 手动刷新（票 45 能力保留）：助手、对话第一页与文件夹索引都
 // 重拉，清空两处缓存与分页；展开中的目录重取第一页。票 60：置顶组快照
 // 缓存一并清掉并绕缓存强刷一次。
 async function refreshAll(): Promise<void> {
@@ -289,29 +279,31 @@ async function refreshAll(): Promise<void> {
   resetOpenGroupCache()
   treeCtl.resetPages() // 审查②：保留展开，展开中的目录重取第一页
   await loadProxies()
-  await loadSessions()
   void openGroup.reload()
-  for (const path of treeCtl.expandedRealPaths()) void treeCtl.ensureFirstPage(path)
+  for (const path of treeCtl.expandedRealPaths()) void treeCtl.loadFolderRows(path)
 }
 
 function goAccess(): void {
   void router.push('/tokens')
 }
 
-// onStopAll “⋯”菜单里的停止全部（票 55）：菜单项收起后走既有确认流程。
+// onStopAll “⋯”菜单里的停止全部（票 55）：菜单收起后走既有确认流程。
 async function onStopAll(): Promise<void> {
-  menuOpen.value = false
+  menuRef.value?.close()
   await actions.stopAll()
 }
 
 // 停止落定的解除（评审）：列表刷新后行不再处于 running/waiting（或被移除）
 // 就清掉按住标记——下一轮再进入运行态时停止键照常可用。
-watch(sessions, (next) => {
+watch(conversationsByAgent, (byAgent) => {
   const { stoppedIds } = actions
   if (stoppedIds.value.size === 0) return
-  const active = new Set(
-    next.filter((item) => item.state === 'running' || item.state === 'waiting').map((item) => item.id),
-  )
+  const active = new Set<string>()
+  for (const items of Object.values(byAgent)) {
+    for (const item of items) {
+      if (item.state === 'running' || item.state === 'waiting') active.add(item.id)
+    }
+  }
   const kept = [...stoppedIds.value].filter((id) => active.has(id))
   if (kept.length !== stoppedIds.value.size) stoppedIds.value = new Set(kept)
 })
@@ -322,59 +314,31 @@ function onCreated(id: string): void {
   emit('open', id)
 }
 
-// —— “⋯”菜单的收起（票 55 审查 ⑪）：点外面或 Esc 收起；监听只在开着
-// 的时候挂，关闭/卸载即摘。 ——
-function onDocPointerDown(event: Event): void {
-  const el = menuWrapRef.value
-  if (el !== null && event.target instanceof Node && el.contains(event.target)) return
-  menuOpen.value = false
-}
-
-function onDocKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') menuOpen.value = false
-}
-
-watch(menuOpen, (open) => {
-  if (open) {
-    document.addEventListener('pointerdown', onDocPointerDown, true)
-    document.addEventListener('keydown', onDocKeydown)
-  } else {
-    document.removeEventListener('pointerdown', onDocPointerDown, true)
-    document.removeEventListener('keydown', onDocKeydown)
-  }
-})
-
-onBeforeUnmount(() => {
-  document.removeEventListener('pointerdown', onDocPointerDown, true)
-  document.removeEventListener('keydown', onDocKeydown)
-})
-
-// 抽屉/主区里点开一条对话（currentId 变化）或切页签时，菜单一并收起
-//（审查⑪：抽屉关闭后不留开着的浮层）。
+// 抽屉/主区里点开一条对话（currentId 变化）时，菜单一并收起（审查⑪：
+// 抽屉关闭后不留开着的浮层）。
 watch(() => props.currentId, () => {
-  menuOpen.value = false
-})
-
-watch(tab, (next) => {
-  if (next === 'chat' && folderState.value === 'idle') void loadFolderIndex()
+  menuRef.value?.close()
 })
 
 watch(
   () => props.refreshToken ?? 0,
   () => {
+    // 轮次信号（含 hook 上报的 session.updated）除首屏外，已展开目录的
+    // 行/状态也要静默重拉；保留展开位置，各展开目录重取第一页。
+    treeCtl.resetPages()
     void reloadSessionsQuiet()
+    for (const path of treeCtl.expandedRealPaths()) void treeCtl.loadFolderRows(path)
   },
 )
 
 onMounted(() => {
   void loadProxies()
-  void loadSessions()
 })
 </script>
 
 <template>
   <aside class="chat-sidebar" data-testid="chat-side">
-    <!-- 助手列（票 55）：标题栏（对话/全屏/刷新/新对话）+ 页签 + 助手列表
+    <!-- 助手列（票 55）：标题栏（对话/全屏/刷新/新对话）+ 助手列表
          （只在第一层渲染；进入助手后由树列接管）。 -->
     <div class="chat-sidebar__col chat-sidebar__col--agents">
       <header class="chat-sidebar__head">
@@ -398,33 +362,11 @@ onMounted(() => {
         </div>
       </header>
 
-      <!-- 分段切换：远程对话 | 本机对话（票 55 用语；两个来源不混）。 -->
-      <div class="chat-sidebar__tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          class="chat-sidebar__tab"
-          :class="{ 'chat-sidebar__tab--active': tab === 'chat' }"
-          :aria-selected="tab === 'chat' ? 'true' : 'false'"
-          data-testid="chat-tab-chat"
-          @click="tab = 'chat'"
-        >{{ t('chatSidebar.tabChat') }}</button>
-        <button
-          type="button"
-          role="tab"
-          class="chat-sidebar__tab"
-          :class="{ 'chat-sidebar__tab--active': tab === 'local' }"
-          :aria-selected="tab === 'local' ? 'true' : 'false'"
-          data-testid="chat-tab-local"
-          @click="tab = 'local'"
-        >{{ t('chatSidebar.tabLocal') }}</button>
-      </div>
-
       <!-- 第一层（票 52/55）：助手列表——在线点 + 名称 + “N 个对话 · M 个
            进行中”（离线写“离线”）；只在第一层出现（桌面与手机同构）。
            没有助手时空态引导去接入码页。 -->
       <ChatAgentList
-        v-if="tab === 'chat' && proxiesLoaded && proxies !== null && level === 'list'"
+        v-if="proxiesLoaded && proxies !== null && level === 'list'"
         :proxies="noAgents ? [] : agentList"
         :counts="agentCounts"
         :active-counts="activeCounts"
@@ -438,7 +380,7 @@ onMounted(() => {
          “停止全部远程对话”（票 55：不再常驻占位）。 -->
     <div v-if="showTreeCol" class="chat-sidebar__col chat-sidebar__col--tree">
       <header
-        v-if="tab === 'chat' && level === 'assistant' && selectedProxy !== undefined"
+        v-if="level === 'assistant' && selectedProxy !== undefined"
         class="chat-sidebar__level"
         data-testid="chat-agent-header"
       >
@@ -458,38 +400,13 @@ onMounted(() => {
             aria-hidden="true"
           ></span>{{ proxyDisplayName(selectedProxy) }}
         </span>
-        <!-- 审查⑪：离线时“停止全部”没有意义——整个菜单按钮不渲染；按钮
-             带 aria-haspopup/expanded，点外面或 Esc 收起（见脚本侧监听）。 -->
-        <div v-if="selectedProxy.online === true" ref="menuWrapRef" class="chat-sidebar__menu-wrap">
-          <button
-            type="button"
-            class="chat-sidebar__icon"
-            :aria-label="t('chatSidebar.more')"
-            :title="t('chatSidebar.more')"
-            aria-haspopup="menu"
-            :aria-expanded="menuOpen ? 'true' : 'false'"
-            data-testid="chat-agent-menu"
-            @click="menuOpen = !menuOpen"
-          >
-            <!-- 内联 SVG“⋯”（票 55：不引入图标库）。 -->
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <circle cx="3.2" cy="8" r="1.4" />
-              <circle cx="8" cy="8" r="1.4" />
-              <circle cx="12.8" cy="8" r="1.4" />
-            </svg>
-          </button>
-          <div v-if="menuOpen" class="chat-sidebar__menu" role="menu">
-            <button
-              v-if="selectedProxy.online === true"
-              type="button"
-              class="chat-sidebar__menu-item"
-              :disabled="actions.stoppingAll.value"
-              role="menuitem"
-              data-testid="chat-stop-all"
-              @click="onStopAll"
-            >{{ t('agentPanel.stopAll') }}</button>
-          </div>
-        </div>
+        <!-- 审查⑪：离线时“停止全部”没有意义——“⋯”菜单整个不渲染。 -->
+        <ChatSidebarMenu
+          ref="menuRef"
+          :online="selectedProxy.online === true"
+          :busy="actions.stoppingAll.value"
+          @stop-all="onStopAll"
+        />
       </header>
 
       <!-- 离线/索引失败：第二层一行提示，不阻塞已有行（票 45）。 -->
@@ -498,7 +415,7 @@ onMounted(() => {
       <!-- 置顶组“打开着的对话”（票 60）：该助手名下还占着进程的对话平铺
            在树的最上面，活跃在前空闲在后；空组整组不渲染。 -->
       <ChatOpenGroup
-        v-if="tab === 'chat' && level === 'assistant' && openGroup.rows.value.length > 0"
+        v-if="level === 'assistant' && openGroup.rows.value.length > 0"
         :rows="openGroup.rows.value"
         :current-id="props.currentId"
         :stopping-ids="rowBusyIds"
@@ -520,7 +437,6 @@ onMounted(() => {
         class="chat-sidebar__tree"
         :sections="treeCtl.sections.value"
         :loading="sessionsState === 'loading'"
-        :local="tab === 'local'"
         :current-id="props.currentId"
         :stopping-ids="rowBusyIds"
         :ending-ids="endBusyIds"
@@ -534,18 +450,7 @@ onMounted(() => {
       />
     </div>
 
-    <!-- 底部动作面板与新建面板。 -->
-    <ChatActionPanel
-      :row="actions.actionRow.value"
-      :busy="actions.actionBusy.value"
-      :follow-target="followTarget"
-      :agent-online="selectedProxy?.online === true"
-      @continue="actions.continueRow"
-      @takeover="actions.takeoverRow"
-      @fork="actions.forkRow"
-      @view="actions.viewRow"
-      @close="actions.closeAction"
-    />
+    <!-- 新建面板。 -->
     <ChatNewConversationPanel :open="newOpen" :agents="onlineList" @close="newOpen = false" @created="onCreated" />
   </aside>
 </template>
@@ -609,8 +514,8 @@ onMounted(() => {
     gap: var(--sp-1);
   }
 
-  // 图标按钮（全屏/刷新/⋯）：与 AppHeader 的圆形按钮同族。透明点击扩
-  // 展区（审查⑧）：32px 的图标钮扩到触屏目标尺寸。
+  // 图标按钮（全屏/刷新）：与 AppHeader 的圆形按钮同族。透明点击扩展区
+  // （审查⑧）：32px 的图标钮扩到触屏目标尺寸。
   &__icon {
     position: relative;
     display: flex;
@@ -640,32 +545,6 @@ onMounted(() => {
 
     &:focus-visible {
       outline: 2px solid var(--accent-ring);
-    }
-  }
-
-  // 分段切换：安静的两段文字，选中项强调色 + 细底边。
-  &__tabs {
-    display: flex;
-    gap: var(--sp-4);
-    flex: none;
-    padding: 0 var(--sp-3);
-    border-bottom: 1px solid var(--border);
-  }
-
-  &__tab {
-    border: none;
-    background: transparent;
-    padding: 10px 1px 8px;
-    font-size: var(--fs-13);
-    color: var(--ink-3);
-    cursor: pointer;
-    border-bottom: 2px solid transparent;
-    transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
-
-    &--active {
-      color: var(--ink-1);
-      font-weight: 600;
-      border-bottom-color: var(--accent);
     }
   }
 
@@ -732,49 +611,6 @@ onMounted(() => {
 
     &[data-online='true'] {
       background: var(--success);
-    }
-  }
-
-  // “⋯”菜单（票 55）：右对齐的小浮层，一项“停止全部远程对话”。
-  &__menu-wrap {
-    position: relative;
-    flex: none;
-  }
-
-  &__menu {
-    position: absolute;
-    right: 0;
-    top: calc(100% + 4px);
-    z-index: 30;
-    min-width: 168px;
-    padding: var(--sp-1);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-md);
-  }
-
-  &__menu-item {
-    display: block;
-    width: 100%;
-    border: none;
-    background: transparent;
-    border-radius: var(--radius-sm);
-    padding: 8px var(--sp-2);
-    font-size: var(--fs-13);
-    color: var(--ink-2);
-    text-align: left;
-    cursor: pointer;
-    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
-
-    &:hover:not(:disabled) {
-      background: var(--danger-tint);
-      color: var(--danger);
-    }
-
-    &:disabled {
-      opacity: 0.5;
-      cursor: default;
     }
   }
 

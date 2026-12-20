@@ -1,5 +1,5 @@
 // 插话输入框用例（票 67）：说明键按 prop 渲染并与输入框 aria 关联、禁用
-// 态不发事件、点击发送发出修剪后的正文、“看进展”内联动作只在 showView 出。
+// 态不发事件、点击发送发出修剪后的正文；票 68 去掉了“看进展”内联入口。
 import { describe, expect, it } from 'vitest'
 import ChatInterjectComposer from '@/components/ChatInterjectComposer.vue'
 import { mountWithApp } from '@/test-utils/mount'
@@ -48,19 +48,10 @@ describe('ChatInterjectComposer（票 67）', () => {
     expect(sending.emitted('send')).toBeUndefined()
   })
 
-  it('showView 为真出“看进展”说明与内联动作并发出 view；缺省不渲染', async () => {
-    const withView = mountComposer({ showView: true })
-    // 票 67 审查修复 3：说明与事实相符——还没有跟随行，点了“看进展”才显示最新内容。
-    expect(withView.text()).toContain('还没看进展')
-    expect(withView.text()).toContain('点“看进展”后')
-    const button = withView.find('[data-testid="interject-view"]')
-    expect(button.text()).toBe('看进展')
-    await button.trigger('click')
-    expect(withView.emitted('view')).toHaveLength(1)
-
-    const withoutView = mountComposer({})
-    expect(withoutView.find('[data-testid="interject-view"]').exists()).toBe(false)
-    expect(withoutView.text()).not.toContain('还没看进展')
+  it('不再渲染“看进展”内联入口与说明（票 68 去掉）', () => {
+    const wrapper = mountComposer({})
+    expect(wrapper.find('[data-testid="interject-view"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('看进展')
   })
 
   // 票 67 审查修复 1：留话成功后由父层通知清空输入框；失败（信号不动）保留草稿。

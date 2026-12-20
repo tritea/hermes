@@ -45,9 +45,20 @@ func TestUp_CreatesAllV1Tables(t *testing.T) {
 	sqlDB, provider := openProvider(t)
 	ctx := context.Background()
 
+	// 当前应有的迁移版本号清单（显式列出，不能从同一份嵌入清单里取数
+	// 自证：某条迁移漏注册时两边一起少也会通过）。新增迁移时在此加一行。
+	wantVersions := []int64{
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+	}
+
 	results, err := migrate.Up(ctx, provider)
 	require.NoError(t, err)
-	require.Len(t, results, 14, "v1 建表、v2 补 created_ip、v3 补 decision_via、v4 补值守策略与节流上限、v5 补提醒等待结束时间、v6 补请求历史复合索引、v7 补会话标题列、v8 补通知策略、v9 补快捷文案模板、v10 补指令送达时机、v11 补代理消息表、v12 补一轮结束提醒的在场阈值、v13 补高危操作邮箱二次验证列、v14 补异地登录地区守卫列")
+	gotVersions := make([]int64, 0, len(results))
+	for _, r := range results {
+		require.NotNil(t, r.Source)
+		gotVersions = append(gotVersions, r.Source.Version)
+	}
+	assert.Equal(t, wantVersions, gotVersions, "实际执行的迁移版本集合应完全等于当前应有清单")
 
 	// 幂等：迁移齐了之后再 Up 不动任何东西。
 	results, err = migrate.Up(ctx, provider)
@@ -56,7 +67,7 @@ func TestUp_CreatesAllV1Tables(t *testing.T) {
 
 	version, err := migrate.Version(ctx, provider)
 	require.NoError(t, err)
-	assert.Equal(t, int64(14), version, "最新版本是 v14（异地登录地区守卫的可信地区/失败锁定列，票 25）")
+	assert.Equal(t, int64(18), version, "版本号等于最后一条迁移的版本")
 
 	rows, err := sqlDB.Query("SELECT name FROM sqlite_master WHERE type='table'")
 	require.NoError(t, err)

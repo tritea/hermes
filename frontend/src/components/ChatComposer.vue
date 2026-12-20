@@ -20,8 +20,10 @@ const props = withDefaults(
     sending?: boolean
     stopping?: boolean
     placeholder?: string
+    // 票 68：“在网页上继续”形态的发送键文案（缺省用 sessions.chatSend）。
+    sendLabel?: string
   }>(),
-  { disabled: false, running: false, ended: false, sending: false, stopping: false, placeholder: '' },
+  { disabled: false, running: false, ended: false, sending: false, stopping: false, placeholder: '', sendLabel: '' },
 )
 
 const emit = defineEmits<{ send: []; stop: [] }>()
@@ -63,8 +65,8 @@ useViewportScrollReset({ blurTarget: inputEl })
         type="button"
         class="chat-composer__send"
         :disabled="props.sending || props.disabled"
-        :aria-label="t('sessions.chatSend')"
-        :title="t('sessions.chatSend')"
+        :aria-label="props.sendLabel !== '' ? props.sendLabel : t('sessions.chatSend')"
+        :title="props.sendLabel !== '' ? props.sendLabel : t('sessions.chatSend')"
         data-testid="chat-send"
         @click="emit('send')"
       >

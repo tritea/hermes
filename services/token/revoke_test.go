@@ -42,6 +42,25 @@ func TestRevoke_SetsRevokedAndAudits(t *testing.T) {
 	require.Equal(t, 401, statusOf(t, verr))
 }
 
+// TestRevoke_NotifiesOnRevoked 票 68 审查第 7 条：成功撤销后回调登记方
+// （装配层用它清理该令牌的可续开扫描快照）；撤销失败不回调。
+func TestRevoke_NotifiesOnRevoked(t *testing.T) {
+	h := start(t)
+	uid := h.seedUser(t, "u@example.com", "user", model.UserStatusActive, nil)
+	other := h.seedUser(t, "other@example.com", "user", model.UserStatusActive, nil)
+	_, tok := h.mustCreate(t, uid, "笔记本")
+	var got []string
+	h.OnRevoked = func(tokenID string) { got = append(got, tokenID) }
+
+	// 别人的 Token 撤销失败：不回调。
+	err := h.Svc.Revoke(ctxIP(), other, tok.ID)
+	require.Equal(t, 404, statusOf(t, err))
+	assert.Empty(t, got)
+
+	require.NoError(t, h.Svc.Revoke(ctxIP(), uid, tok.ID))
+	assert.Equal(t, []string{tok.ID}, got, "撤销成功后回调一次")
+}
+
 func TestRevoke_UnknownOrForeignIs404(t *testing.T) {
 	h := start(t)
 	uid := h.seedUser(t, "u@example.com", "user", model.UserStatusActive, nil)
