@@ -3,13 +3,16 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -373,6 +376,146 @@ func TestHookRelay_AlwaysExitZero(t *testing.T) {
 			assert.Empty(t, stdout.String())
 		})
 	}
+}
+
+// TestHookRelay_RecordsInstructionDelivered 票 67：stop 的回应带顶层
+// decision=block（带指令的 Stop 交给了 Claude Code 续做）记一条
+// hook.instruction_delivered（Detail=stop、无 reason），且照常原样写
+// stdout；`{}`、PermissionRequest 的 allow 回应、非 block 的 decision 都
+// 不记；非 stop 事件即使回应带 block 也不记（block 只在 stop 上是“交给
+// Claude 续做”）。
+func TestHookRelay_RecordsInstructionDelivered(t *testing.T) {
+	inside := t.TempDir()
+	input := hookInputJSON(t, map[string]any{"cwd": inside, "session_id": "s", "hook_event_name": "Stop"})
+
+	cases := []struct {
+		name     string
+		event    string
+		response string
+		want     int
+	}{
+		{"stop block", "stop", `{"decision":"block","reason":"用户通过 Hermes 补充了指令"}`, 1},
+		{"空对象", "stop", `{}`, 0},
+		{"permission allow", "stop", `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`, 0},
+		{"非 block", "stop", `{"decision":"approve"}`, 0},
+		{"非 stop 的 block", "user-prompt-submit", `{"decision":"block","reason":"拒绝这条提示"}`, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, subtestRelayDelivery(t, inside, input, tc.event, tc.response, tc.want))
+	}
+}
+
+// subtestRelayDelivery 是送达审计的共用手柄：喂一个事件与回应，断言 stdout
+// 原样带回、审计条数与动作字段。
+func subtestRelayDelivery(t *testing.T, inside, input, event, response string, want int) func(*testing.T) {
+	return func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(response))
+		}))
+		defer srv.Close()
+		cfgPath, auditPath := writeRelayTestConfig(t, srv.URL, []string{inside}, "hermes_x")
+		var stdout, stderr strings.Builder
+		code := runHookRelay(relayInput{
+			Args: relayArgs(cfgPath, event), Stdin: strings.NewReader(input),
+			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil),
+		})
+		assert.Equal(t, 0, code)
+		assert.Equal(t, response, stdout.String(), "回应照常原样写 stdout")
+		entries := readAuditLog(t, auditPath)
+		require.Len(t, entries, want, "审计条数")
+		if want == 1 {
+			assert.Equal(t, "hook.instruction_delivered", entries[0].Action)
+			assert.Equal(t, "stop", entries[0].Detail)
+			assert.Empty(t, entries[0].Reason, "送达不记 reason")
+		}
+	}
+}
+
+// TestHookRelay_DeliveredAuditDoesNotDelayStdout 票 67 审查修复：送达
+// 审计挪到写 stdout 之后——审计写入阻塞时，真正的 stdout 已先拿到回应
+// （走 runHookRelayGuarded 的生产路径，缓冲的回应在写审计前先交出）；审计
+// 出错只写 stderr 一行，退出码仍为 0、stdout 完整。失败路径的审计（票 66）
+// 不在本用例范围。
+func TestHookRelay_DeliveredAuditDoesNotDelayStdout(t *testing.T) {
+	inside := t.TempDir()
+	input := hookInputJSON(t, map[string]any{"cwd": inside, "session_id": "s", "hook_event_name": "Stop"})
+	response := `{"decision":"block","reason":"用户通过 Hermes 补充了指令"}`
+
+	t.Run("阻塞的审计不拖后 stdout", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(response))
+		}))
+		defer srv.Close()
+		cfgPath, _ := writeRelayTestConfig(t, srv.URL, []string{inside}, "hermes_x")
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var out syncBuffer // 审计在另一协程里阻塞时，主测试线程读 stdout
+		var stderr strings.Builder
+		done := make(chan int, 1)
+		go func() {
+			done <- runHookRelayGuarded(relayInput{
+				Args: relayArgs(cfgPath, "stop"), Stdin: strings.NewReader(input),
+				Stdout: &out, Stderr: &stderr, Getenv: envLookup(nil),
+				Audit: func(cfg relayConfig, action, detail, reason string) error {
+					close(entered)
+					<-release
+					return nil
+				},
+			})
+		}()
+
+		<-entered // 审计已被调用（且正阻塞在写入上）
+		assert.Equal(t, response, out.String(), "审计阻塞期间回应已完整写出 stdout")
+		select {
+		case code := <-done:
+			t.Fatalf("审计仍阻塞时不应返回（code=%d）", code)
+		default:
+		}
+		close(release)
+		assert.Equal(t, 0, <-done, "审计结束后退出码仍为 0")
+		assert.Equal(t, response, out.String(), "回应只写一次")
+		assert.NotContains(t, stderr.String(), "写审计失败")
+	})
+
+	t.Run("审计出错只记 stderr、退出码仍 0", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(response))
+		}))
+		defer srv.Close()
+		cfgPath, _ := writeRelayTestConfig(t, srv.URL, []string{inside}, "hermes_x")
+
+		var stdout, stderr strings.Builder
+		code := runHookRelayGuarded(relayInput{
+			Args: relayArgs(cfgPath, "stop"), Stdin: strings.NewReader(input),
+			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil),
+			Audit: func(cfg relayConfig, action, detail, reason string) error {
+				return errors.New("审计盘已满")
+			},
+		})
+		assert.Equal(t, 0, code, "审计失败不影响退出码")
+		assert.Equal(t, response, stdout.String(), "回应照常原样写 stdout")
+		assert.Contains(t, stderr.String(), "写审计失败")
+		assert.NotContains(t, stdout.String(), "写审计失败", "错误只进 stderr")
+	})
+}
+
+// syncBuffer 是经互斥保护的 bytes.Buffer（跨协程读 stdout 用）。
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // TestHookRelay_PanicRecovered 票 66 审查项 3：hook 子命令分支发生 panic

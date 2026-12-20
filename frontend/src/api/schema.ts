@@ -382,6 +382,21 @@ export const instructionSchema = z.object({
   delivered_via: z.string(),
 })
 
+// —— 插话详情块（票 67，api.md 第 8 节 InterjectView 形态）——
+
+// interjectSchema 是会话详情里的插话块：enabled=true 表示页面行能插话
+// （只读形态且同会话键解析出了 hook 上报的本机行）；enabled=false 表示
+// 这台电脑还没装 hook（local_session_id/state 为 null）。state 是本机行
+// 校正后的状态；hold_until 只在值守挂起未到期时给；hold_notice_id 是
+// “结束等待”用的那条挂起提醒。旧服务端缺键按 null 收（解析不失败）。
+export const interjectSchema = z.object({
+  enabled: z.boolean(),
+  local_session_id: z.string().nullable(),
+  state: z.string().nullable(),
+  hold_until: z.string().nullable(),
+  hold_notice_id: z.string().nullable(),
+})
+
 // —— 会话（api.md 第 8 节，票 14 定稿）——
 
 export const sessionSummarySchema = z.object({
@@ -431,6 +446,9 @@ export const sessionDetailSchema = sessionSummarySchema.extend({
   // false / null 收，存量手写 fixture 才能省略。
   view_only: z.boolean().default(false).optional(),
   follow_session_id: z.string().nullable().default(null).optional(),
+  // 票 67：插话块（只读形态才有值；非只读的代理行服务端回 null，旧服务端
+  // 缺键同样按 null 收——没有输入框的既有行为不变）。
+  interject: interjectSchema.nullable().default(null).optional(),
 })
 
 export const sessionsListSchema = z.object({
@@ -687,6 +705,7 @@ export function tokenPolicyOf(item: TokenItem): TokenPolicy {
 }
 export type HookConfig = z.infer<typeof hookConfigSchema>
 export type Instruction = z.infer<typeof instructionSchema>
+export type InterjectGate = z.infer<typeof interjectSchema>
 export type SessionSummary = z.infer<typeof sessionSummarySchema>
 export type SessionDetail = z.infer<typeof sessionDetailSchema>
 export type SessionEvent = z.infer<typeof sessionEventSchema>

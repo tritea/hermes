@@ -340,9 +340,10 @@ func (m *SessionManager) sessionError(frame agentserver.Frame, code string) {
 func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 	switch frame.Type {
 	case agentserver.FrameSessionStart, agentserver.FrameSessionResume, agentserver.FrameMessageSend,
-		agentserver.FrameSessionSetModel:
+		agentserver.FrameSessionSetModel, agentserver.FrameInstructionInterject:
 		// 票 23 入口门：拒绝时只回错误帧，处理器与审计都不再走。票 58：
-		// 切换模型与续开同一门槛（签名 + 急停 + 限流）。
+		// 切换模型与续开同一门槛（签名 + 急停 + 限流）。票 67：插话与发
+		// 消息同一道门（ADR-0018）。
 		if code := m.remoteGateCode(frame); code != "" {
 			m.sessionError(frame, code)
 			return
@@ -364,6 +365,9 @@ func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 	case agentserver.FrameSessionSetModel:
 		// 票 58：切换下一轮的模型/推理强度（不打断正在跑的轮次）。
 		m.handleSetModel(frame)
+	case agentserver.FrameInstructionInterject:
+		// 票 67：插话过门后回执（session_interject.go）——不起进程、不找会话。
+		m.handleInterject(frame)
 	case agentserver.FrameSessionFollow:
 		// 票 64：跟随登记（C1）——只做校验与登记，尾部同步排进单 worker
 		// 串行做，不阻塞读循环；不是用户指令，不过入口门、不签名。
@@ -1569,6 +1573,8 @@ func auditActionOf(frameType string) string {
 		return "session.interrupt"
 	case agentserver.FrameSessionSetModel:
 		return "session.set_model"
+	case agentserver.FrameInstructionInterject:
+		return "instruction.interject"
 	default:
 		return frameType
 	}

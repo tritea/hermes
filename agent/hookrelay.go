@@ -39,6 +39,9 @@ const (
 	hookStdinLimit    = 1 << 20 // hook 输入上限（超过按范围外处理）
 	hookResponseLimit = 1 << 20 // 回应体读取上限
 	hookRelayAction   = "hook.relay_failed"
+	// hookDeliveredAction 是票 67 的送达审计动作：stop 的回应带顶层
+	// decision=block，是“带指令的回应交给了 Claude Code 续做”的那一刻。
+	hookDeliveredAction = "hook.instruction_delivered"
 )
 
 // hookEventSpec 是一个核心 hook 事件的固定契约（§0 第 3 条与 §1.1）。
@@ -79,6 +82,25 @@ type relayInput struct {
 	// 钉扎客户端。
 	Timeout time.Duration
 	Client  *http.Client
+	// Audit 是转发进程本机审计的测试缝（票 67 审查修复）：非 nil 时替代
+	// recordRelayAudit（送达审计经此写入，阻塞/出错由用例注入）；返回错误时
+	// 只写 stderr 一行，退出码仍为 0。
+	Audit func(cfg relayConfig, action, detail, reason string) error
+	// flushStdout 由 runHookRelayGuarded 注入：把已缓冲的回应先交给真正的
+	// stdout——审计排在回应写出之后，不能拖后给 Claude Code 的回应。
+	flushStdout func()
+}
+
+// audit 写一条转发进程的本机审计（送达路径走测试缝与 stderr 提示；失败
+// 只记 stderr，不影响退出码）。
+func (in relayInput) audit(cfg relayConfig, action, detail, reason string) {
+	write := in.Audit
+	if write == nil {
+		write = recordRelayAudit
+	}
+	if err := write(cfg, action, detail, reason); err != nil && in.Stderr != nil {
+		fmt.Fprintf(in.Stderr, "hook：写审计失败（%s）：%v\n", action, err)
+	}
 }
 
 // relayConfig 是转发 hook 从 agent.yaml 读到的配置子集（§1.4 第 4 步）。
@@ -240,8 +262,19 @@ func runHookRelay(in relayInput) int {
 		recordHookRelayFailure(cfg, spec.Key, "bad_response")
 		return 0
 	}
-	// 2xx 且回应体是 JSON 对象：原样写 stdout（字节不动）。
+	// 2xx 且回应体是 JSON 对象：原样写 stdout（字节不动）。票 67：stop 的
+	// 回应顶层 decision=block 记一条 hook.instruction_delivered（插话经这
+	// 台电脑交给 Claude Code 的那一刻）。顺序是先写 stdout 再记审计（审查
+	// 修复）：这条 hook 在“电脑上的对话停下等你回话”的路径上，审计追加写
+	// 慢不能拖后交给 Claude Code 的回应；guarded 路径先冲刷缓冲的回应，审
+	// 计失败只写 stderr、不影响退出码。
 	_, _ = in.Stdout.Write(respBody)
+	if in.flushStdout != nil {
+		in.flushStdout()
+	}
+	if spec.Event == "Stop" && topLevelDecision(respBody) == "block" {
+		in.audit(cfg, hookDeliveredAction, spec.Key, "")
+	}
 	return 0
 }
 
@@ -320,6 +353,14 @@ func runHookRelayGuarded(in relayInput) (code int) {
 	out := in.Stdout
 	var buf bytes.Buffer
 	in.Stdout = &buf
+	// 票 67 审查修复：回应写完立即冲刷到真正的 stdout——后面的审计追加
+	// 写再慢也不拖后回应；冲刷前 panic 仍一个字节都不写。
+	in.flushStdout = func() {
+		if out != nil {
+			_, _ = out.Write(buf.Bytes())
+		}
+		buf.Reset()
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			if in.Stderr != nil {
@@ -351,6 +392,18 @@ func isJSONObject(raw []byte) bool {
 	return dec.Decode(&extra) == io.EOF
 }
 
+// topLevelDecision 取回应体顶层 decision 字段的字符串值（缺失或非串回空；
+// 前置条件：isJSONObject 已通过）。
+func topLevelDecision(raw []byte) string {
+	var fields struct {
+		Decision string `json:"decision"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &fields); err != nil {
+		return ""
+	}
+	return fields.Decision
+}
+
 // isTimeoutErr 报告 HTTP 错误是否属于超时（上下文截止或网络超时）。
 func isTimeoutErr(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -363,23 +416,31 @@ func isTimeoutErr(err error) bool {
 	return os.IsTimeout(err)
 }
 
-// recordHookRelayFailure 追加一条 hook.relay_failed 审计（不含接入码、不含
-// 请求体与回应体；路径解析同代理：security.audit_log 为空用缺省）。审计
-// 尽力而为，打开失败不影响放行。
-func recordHookRelayFailure(cfg relayConfig, eventKey, reason string) {
+// recordRelayAudit 追加一条转发进程的本机审计（票 66 的 hook.relay_failed
+// 与票 67 的 hook.instruction_delivered 共用打开逻辑）：不含接入码、不含
+// 请求体与回应体；路径解析同代理（security.audit_log 为空用缺省）。返回
+// 打开/建目录失败的错误，由调用方决定怎么提示（失败不影响主路径）。
+func recordRelayAudit(cfg relayConfig, action, detail, reason string) error {
 	path := cfg.AuditLog
 	if path == "" {
 		path = DefaultAuditLogPath()
 	}
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return
+			return fmt.Errorf("failed to create audit log dir: %w", err)
 		}
 	}
 	audit, err := OpenAuditLog(path)
 	if err != nil {
-		return
+		return fmt.Errorf("failed to open audit log: %w", err)
 	}
 	defer audit.Close()
-	audit.Record(AuditEntry{Action: hookRelayAction, Detail: eventKey, Reason: reason})
+	audit.Record(AuditEntry{Action: action, Detail: detail, Reason: reason})
+	return nil
+}
+
+// recordHookRelayFailure 追加一条 hook.relay_failed 审计（不含接入码、不含
+// 请求体与回应体）。审计尽力而为，打开失败不影响放行（沿用票 66 口径）。
+func recordHookRelayFailure(cfg relayConfig, eventKey, reason string) {
+	_ = recordRelayAudit(cfg, hookRelayAction, eventKey, reason)
 }

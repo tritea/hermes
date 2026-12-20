@@ -29,6 +29,8 @@ import MarkdownBody from '@/components/MarkdownBody.vue'
 import { failPendingEcho, makeEcho, reconcileEchoes } from '@/components/chatEchoModel'
 import type { ChatEcho } from '@/components/chatEchoModel'
 import { followStatusOf } from '@/components/chatFollowStatus'
+import { isInterjectionEcho } from '@/components/chatInterjectModel'
+import type { InterjectionItem } from '@/components/chatInterjectModel'
 import { rejectionOf, rejectionReasonKey } from '@/components/agentRejections'
 import { buildTimelineItems } from '@/components/chatTimeline'
 import { groupToolSteps } from '@/components/chatToolGroups'
@@ -70,6 +72,10 @@ const props = withDefaults(
     // 票 65：消息拉取、实时事件匹配、时间线行与取图用的会话 ID（缺省 =
     // sessionID；本机对话页看进展后指向跟随行；权限卡/发送/打断仍用本机行）。
     messagesSessionID?: string
+    // 票 67：本机行上的插话气泡（含收件箱下的指令）；非空时按“正文与某条
+    // 已送达插话全等、时间相差 2 分钟内”过滤重复的 user 行（Stop 的 block
+    // 回应 reason 若进了记录文件，跟随通道会把它当消息再传一遍）。
+    interjections?: InterjectionItem[]
   }>(),
   {
     ended: false,
@@ -83,14 +89,16 @@ const props = withDefaults(
     model: '',
     effort: '',
     messagesSessionID: '',
+    interjections: () => [],
     signing: () => ({ proxyFP: '', requireSigned: '', paired: false, blocked: false, needsHTTPS: false }),
   },
 )
 
 
 // pendingChange 向父层上报本会话 pending 权限数量：工作台头部据此显示
-// “等待审批”徽标（优先于 running）。决策后归零时同样上报。
-const emit = defineEmits<{ pendingChange: [count: number] }>()
+// “等待审批”徽标（优先于 running）。决策后归零时同样上报。票 67：撤销
+// 一条排队中的插话，接口编排在工作台。
+const emit = defineEmits<{ pendingChange: [count: number]; revokeInterject: [id: string] }>()
 
 // composerDisabled 输入与发送键的禁用条件（票 32 扩展）：会话“已结束”
 // 只对本机 hooks 会话禁用——远程会话的 ended 只是这一轮的句点，服务端经
@@ -127,6 +135,13 @@ const stickToBottom = ref(true)
 
 // sortedMessages 渲染顺序：seq 升序。复制后排序，不重排原数组。
 const sortedMessages = computed(() => [...messages.value].sort((a, b) => a.seq - b.seq))
+
+// timelineMessages 渲染用的消息：插话气泡存在时先滤掉回显重复的 user 行
+// （票 67，isInterjectionEcho）；没有插话时零开销走原序。
+const timelineMessages = computed(() => {
+  const remarks = props.interjections ?? []
+  return remarks.length === 0 ? sortedMessages.value : sortedMessages.value.filter((msg) => !isInterjectionEcho(msg, remarks))
+})
 
 // —— 跟随状态行（票 64，方案 E）——
 // 对话里有本机窗口写入的消息时，对话区顶部一行“电脑上的窗口：N 前有更新”
@@ -183,10 +198,11 @@ function clearStreaming(): void {
   streaming.value = []
 }
 
-// isEmpty 只在“拉完且确实没有内容（消息/回显/痕迹/卡）、也没有进行中的
-// 流”时为真：首拉未完成不闪空态。
+// isEmpty 只在“拉完且确实没有内容（消息/回显/痕迹/卡/插话气泡）、也没有
+// 进行中的流”时为真：首拉未完成不闪空态。
 const hasTimelineContent = computed(
-  () => sortedMessages.value.length > 0 || permTraces.value.length > 0 || echoes.value.length > 0,
+  () => sortedMessages.value.length > 0 || permTraces.value.length > 0 || echoes.value.length > 0 ||
+    (props.interjections ?? []).length > 0,
 )
 const isEmpty = computed(
   () => loaded.value && !hasTimelineContent.value && permCards.value.length === 0 && streaming.value.length === 0,
@@ -323,9 +339,10 @@ const {
 
 watchPendingCount((count) => emit('pendingChange', count))
 
-// timelineItems 渲染序列：消息（seq 升序）+ 审批痕迹/已决策卡 + 回显副本。
+// timelineItems 渲染序列：消息（seq 升序）+ 审批痕迹/已决策卡 + 回显副本
+// + 插话气泡（票 67，按 created_at 落位）。
 const timelineItems = computed(() =>
-  buildTimelineItems(sortedMessages.value, echoes.value, permCards.value, permTraces.value),
+  buildTimelineItems(timelineMessages.value, echoes.value, permCards.value, permTraces.value, props.interjections ?? []),
 )
 
 // —— 过程组（票 55 折叠条 → 票 62 过程组，spec 决策 65/69）——
@@ -556,6 +573,12 @@ watch(
     <!-- 消息区容器恒存在（ui 评审修复 1）：fullHeight 形态 flex:1 撑开剩余
          高度，loading/错误/空态分支都渲染在这里——输入区恒钉底。 -->
     <div class="session-chat__body" data-testid="chat-body">
+      <!-- 挂起横幅槽（票 67）：值守挂起的倒计时与“结束等待”。独立于下方
+           各分支（错误/加载/空态/消息流都照常），恒在消息流之上。 -->
+      <template v-if="$slots.banner">
+        <slot name="banner" />
+      </template>
+
       <!-- 首拉失败：明确错误态 + 重试，替代会一直转圈的 loading。 -->
       <EmptyState
         v-if="loadFailed && !loaded"
@@ -594,7 +617,7 @@ watch(
                 @toggle-result="toggleResult"
               />
 
-              <!-- 时间线行：审批卡 / 决策痕迹 / 发送回显 / 持久化消息。 -->
+              <!-- 时间线行：审批卡 / 决策痕迹 / 发送回显 / 插话气泡 / 持久化消息。 -->
               <ChatTimelineRow
                 v-else
                 :item="entry"
@@ -605,6 +628,7 @@ watch(
                 @dismiss="(entry) => dismissEcho(entry.echo)"
                 @decide="(item, body) => decidePerm(item.card, body)"
                 @expand-image="(message, previewUrl) => { lightboxMessage = message; lightboxPreviewUrl = previewUrl }"
+                @revoke="(id) => emit('revokeInterject', id)"
               />
             </template>
 

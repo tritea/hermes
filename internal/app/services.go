@@ -382,6 +382,7 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Events:       hookeventrepo.NewStore(db),
 		Pending:      pendingrequestrepo.NewStore(db),
 		Messages:     agentMessageStore,
+		Holds:        noticeStore,
 	})
 	// 代理通道（票 01，ADR-0013）：WS 连接生命周期、注册表与消息落地。
 	// 鉴权复用 tokenSvc 的代理半边（VerifyAgentToken）；消息与 agent.message
@@ -417,6 +418,12 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		ResumableTimeout: cfg.Agent.ResumableTimeout,
 		// 票 07：实时流式增量经总线发布（agent.delta，bus-only 不落库）。
 		Bus: bus,
+		// 票 67：插话的入队与审计——经远程助手往返验签通过后才调
+		// instructionsSvc 入队（先于 agentSvc 构造，无循环），审计走审计仓
+		// 库（instruction.created 自本票起写入）；等待上限来自配置（默认 15 秒）。
+		Instructions:     instructionsSvc,
+		Audit:            auditRepo,
+		InterjectTimeout: cfg.Agent.InterjectTimeout,
 		// 票 24：验签失败（invalid_signature / invalid_approval）发安全提醒
 		// ——尽力而为，未接线时只记日志。
 		SecurityAlerts: alertAdapter{svc: noticesSvc},

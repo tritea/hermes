@@ -148,6 +148,28 @@ func (s *Store) GetNoticeRow(ctx context.Context, userID, noticeID string) (*mod
 	return s.getNoticeRow(ctx, userID, noticeID)
 }
 
+// GetActiveHoldBySession 取属主一条会话仍在值守挂起中的最新 turn_finished
+// 提醒的 ID（票 67 详情的 hold_notice_id）：kind='turn_finished' 且
+// hold_ended_at 为空，最新的在前；没有返回 model.ErrNotFound。属主条件
+// 内建（ADR-0006）。只 SELECT id 一列，不读出也不解密正文（调用方只需要
+// 提醒 ID，票 67 审查）。
+func (s *Store) GetActiveHoldBySession(ctx context.Context, userID, claudeSessionID string) (*model.Notice, error) {
+	var row model.Notice
+	err := dbtx.From(ctx, s.db).Model(&model.Notice{}).
+		Select("id").
+		Where("user_id = ? AND claude_session_id = ? AND kind = ? AND hold_ended_at IS NULL",
+			userID, claudeSessionID, model.NoticeKindTurnFinished).
+		Order("created_at DESC, id DESC").
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("active hold notice of session %s 不存在: %w", claudeSessionID, model.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get active hold notice: %w", err)
+	}
+	return &row, nil
+}
+
 // GetNoticeNotificationMeta 取属主一条提醒的通知源字段（标题与类型，
 // 邮件主题按类型分派，票 P2-02；票 07 起另带来源：接入名、项目名、
 // 短标识与子代理标记经 LEFT JOIN 会话行带出——会话行被到期清理时

@@ -17,6 +17,7 @@ import type { VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import SessionChatPanel from '@/components/SessionChatPanel.vue'
 import SessionDetailView from '@/views/SessionDetailView.vue'
+import { interjectionEchoText } from '@/components/chatInterjectDelivery'
 import { mountWithApp } from '@/test-utils/mount'
 import {
   agentMessageEvent,
@@ -29,7 +30,7 @@ import {
   stubScrollMetrics,
 } from '@/test-utils/chatPanelHarness'
 import { agentMessageSchema, messagesPageSchema, sessionSummarySchema, StreamEventType } from '@/api/schema'
-import type { AgentMessage, MessagesPage, SessionDetail, SessionSummary, StreamEvent } from '@/api/schema'
+import type { AgentMessage, Instruction, MessagesPage, SessionDetail, SessionSummary, StreamEvent } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
 import { dispatchEvent } from '@/realtime/wiring'
 
@@ -809,6 +810,139 @@ describe('assistant 气泡防塌缩（ui 评审修复 2）', () => {
     expect(status.exists()).toBe(true)
     expect(echo.find('.session-chat__bubble').find('[data-testid="chat-echo-status"]').exists()).toBe(false)
     expect(echo.find('.session-chat__bubble').text()).not.toContain('发送中')
+  })
+})
+
+// —— 票 67：插话气泡进时间线（落位）、回显去重、挂起横幅槽 ——
+
+describe('SessionChatPanel 的插话（票 67）', () => {
+  // interjectRow 造一条本机行指令（时间线气泡的数据来源）。
+  function instructionRow(overrides: Partial<Instruction> = {}): Instruction {
+    return {
+      id: 'ins-1',
+      body: '记得跑一遍测试',
+      status: 'queued',
+      created_via: 'web',
+      on_stop: true,
+      on_prompt: false,
+      created_at: '2026-01-02T00:05:00Z',
+      delivered_at: null,
+      delivered_via: '',
+      ...overrides,
+    }
+  }
+
+  it('插话按 created_at 落在两条消息之间；排队中的（晚于全部消息）在最末', async () => {
+    listSessionMessages.mockResolvedValue(
+      pageOf([
+        messageRow(1, { created_at: '2026-01-02T00:01:00Z', text: '第一条' }),
+        messageRow(2, { created_at: '2026-01-02T00:09:00Z', text: '第二条' }),
+      ]),
+    )
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: {
+        sessionID: 'sess-1',
+        running: false,
+        ended: false,
+        interjections: [
+          { id: 'ins-1', text: '记得跑一遍测试', status: 'queued', deliveredVia: '', createdAt: '2026-01-02T00:05:00Z', deliverableAt: null },
+        ],
+      },
+    }) as VueWrapper
+    await flush()
+
+    // 消息流的行序：第一条消息 → 插话气泡 → 第二条消息。
+    const col = wrapper.find('.session-chat__col')
+    const order = [...col.element.children].map((node) => node.getAttribute('data-testid'))
+    expect(order.filter((id) => id === 'chat-message' || id === 'chat-interject')).toEqual([
+      'chat-message',
+      'chat-interject',
+      'chat-message',
+    ])
+    expect(wrapper.find('[data-testid="chat-interject"]').text()).toContain('记得跑一遍测试')
+    expect(wrapper.find('[data-testid="chat-interject-status"]').text()).toBe('留给电脑上的对话，一轮结束时送达')
+  })
+
+  it('去重：user 行恰为 固定说明+换行+已送达插话正文 且相差 2 分钟内 → 只渲染气泡，不再渲染消息行', async () => {
+    listSessionMessages.mockResolvedValue(
+      pageOf([
+        messageRow(1, { created_at: '2026-01-02T00:06:00Z', text: interjectionEchoText('记得跑一遍测试') }),
+        messageRow(2, { created_at: '2026-01-02T00:07:00Z', text: '另一条消息' }),
+      ]),
+    )
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: {
+        sessionID: 'sess-1',
+        running: false,
+        ended: false,
+        interjections: [
+          {
+            id: 'ins-1',
+            text: '记得跑一遍测试',
+            status: 'delivered',
+            deliveredVia: 'turn_end',
+            createdAt: '2026-01-02T00:05:00Z',
+            deliverableAt: '2026-01-02T00:05:30Z',
+          },
+        ],
+      },
+    }) as VueWrapper
+    await flush()
+
+    // 回显重复被滤掉：消息只剩一条，插话气泡还在（状态行换成已送达）。
+    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="chat-message"]')[0]!.text()).toContain('另一条消息')
+    expect(wrapper.find('[data-testid="chat-interject-status"]').text()).toBe('已送达：电脑上的对话接着做了')
+  })
+
+  it('误吞保护：user 行正文与插话相同但没有固定说明 → 照常显示为消息', async () => {
+    listSessionMessages.mockResolvedValue(
+      pageOf([messageRow(1, { created_at: '2026-01-02T00:06:00Z', text: '继续' })]),
+    )
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: {
+        sessionID: 'sess-1',
+        running: false,
+        ended: false,
+        interjections: [
+          {
+            id: 'ins-short',
+            text: '继续',
+            status: 'delivered',
+            deliveredVia: 'turn_end',
+            createdAt: '2026-01-02T00:05:00Z',
+            deliverableAt: '2026-01-02T00:05:30Z',
+          },
+        ],
+      },
+    }) as VueWrapper
+    await flush()
+
+    // 气泡与消息行都在：随手输入的同文短句不是回显，不能藏。
+    expect(wrapper.find('[data-testid="chat-interject"]').exists()).toBe(true)
+    const rows = wrapper.findAll('[data-testid="chat-message"]')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.text()).toContain('继续')
+  })
+
+  it('挂起横幅槽：不受空态分支影响，恒在消息流之上；没有槽内容时不占位', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const withBanner = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'sess-1', running: false, ended: false },
+      slots: { banner: '<div data-testid="hold-banner-slot">电脑上的对话在等你回话</div>' },
+    }) as VueWrapper
+    await flush()
+    // 空态照常，横幅也在（不受 isEmpty 分支影响）。
+    expect(withBanner.find('[data-testid="chat-empty"]').exists()).toBe(true)
+    expect(withBanner.find('[data-testid="hold-banner-slot"]').exists()).toBe(true)
+    // 横幅在消息区容器之上（结构契约：chat-body 的第一个内容块）。
+    const body = withBanner.find('[data-testid="chat-body"]')
+    expect(body.element.firstElementChild?.contains(withBanner.find('[data-testid="hold-banner-slot"]').element)).toBe(true)
+
+    const withoutBanner = mountPanel()
+    await flush()
+    expect(withoutBanner.find('[data-testid="hold-banner-slot"]').exists()).toBe(false)
+    expect(withoutBanner.find('[data-testid="chat-empty"]').exists()).toBe(true)
   })
 })
 

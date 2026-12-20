@@ -56,6 +56,10 @@ func (s *Service) dispatch(ctx context.Context, tok model.APIToken, frame Frame,
 		// 模型切换应答（票 58）：投递给等待中的 HTTP 请求；迟到/未知丢弃
 		// （水位照常推进，与其余报告帧一致）。
 		return s.handleModelResult(tok, frame, watermark)
+	case FrameInstructionResult:
+		// 插话应答（票 67）：投递给等待中的 HTTP 请求；迟到/未知丢弃（水位
+		// 照常推进，与其余报告帧一致）。
+		return s.handleInterjectResult(tok, frame, watermark)
 	case FrameDevicesReport:
 		// 已配对设备清单（票 24）：按 Token 登记展示；撤销只能在本机。
 		return s.handleDevicesReport(tok, frame, watermark)

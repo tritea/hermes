@@ -15,6 +15,10 @@ function mountContinue(overrides: {
   follow?: FollowTarget
   following?: boolean
   variant?: 'hook' | 'view'
+  // 票 67：说明开关与插话原因（缺省维持既有形态）。
+  compact?: boolean
+  interjectReason?: 'no_hook' | null
+  hideView?: boolean
 } = {}): ReturnType<typeof mountWithApp> {
   return mountWithApp(ChatHookContinue, {
     props: {
@@ -109,5 +113,41 @@ describe('ChatHookContinue（票 65 看进展入口）', () => {
     expect(button.classes()).toContain('van-button--loading')
     await button.trigger('click')
     expect(wrapper.emitted('view')).toBeUndefined()
+  })
+
+  // 票 67：compact（插话输入框在上方承担说明）与 interjectReason（没装 hook）
+  // 的缺省与行为。缺省维持既有形态：说明照渲染、无插话专属节点。
+  it('缺省：compact=false 说明照渲染，interjectReason=null 无插话专属节点', () => {
+    const wrapper = mountContinue()
+    expect(wrapper.find('.chat-hook-continue__note').exists()).toBe(true)
+    expect(wrapper.text()).toContain('本机记录')
+    expect(wrapper.find('[data-testid="interject-no-hook"]').exists()).toBe(false)
+  })
+
+  it('compact=true：两条说明不渲染，动作按钮保留', () => {
+    const wrapper = mountContinue({ compact: true })
+    expect(wrapper.find('.chat-hook-continue__note').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="hook-view"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="hook-continue"]').exists()).toBe(true)
+  })
+
+  it("interjectReason='no_hook'：第一条说明换成“没装 hook”，挂 interject-no-hook 节点", () => {
+    const wrapper = mountContinue({ interjectReason: 'no_hook' })
+    const noHook = wrapper.find('[data-testid="interject-no-hook"]')
+    expect(noHook.exists()).toBe(true)
+    expect(noHook.text()).toContain('还没装 Hermes 的 hook')
+    // 第二条（审批说明）不受影响——hook 变体仍说明这里能审批。
+    expect(wrapper.text()).toContain('批准')
+  })
+
+  // 票 67 审查修复 3：插话页面的“看进展”由输入框旁的内联入口承担，
+  // 动作块收掉重复按钮（说明与提示一并收起），保留“在电脑上继续”。
+  it('hideView=true：不渲染“看进展”按钮与它的提示，仍保留“在电脑上继续”', () => {
+    const wrapper = mountContinue({ compact: true, hideView: true, follow: { state: 'notAllowed', agentId: '', online: true } })
+    expect(wrapper.find('[data-testid="hook-view"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="hook-view-hint"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="hook-view-offline"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="hook-continue"]').exists()).toBe(true)
+    expect(buttonOrder(wrapper)).toEqual(['hook-continue'])
   })
 })

@@ -151,6 +151,9 @@ type AgentConfig struct {
 	// RateLimitBurst 是限流桶容量（票 23）：允许的短时突发；缺省取
 	// RateLimitPerMinute。停止全部等安全操作不限流（急停永远可达）。
 	RateLimitBurst int `mapstructure:"rate_limit_burst"`
+	// InterjectTimeout 是 HTTP 等待代理回 instruction.result 的上限（票 67：
+	// 15 秒）。0 或负数用服务的默认值。
+	InterjectTimeout time.Duration `mapstructure:"interject_timeout"`
 }
 
 // WebPushConfig 是浏览器推送的 VAPID 凭据，可选。

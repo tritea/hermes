@@ -69,6 +69,27 @@ type Config struct {
 	// ModelSwitchTimeout 是等待代理回 session.model_result 的上限（票 58，
 	// 0 用 DefaultModelSwitchTimeout = 10 秒）。
 	ModelSwitchTimeout time.Duration
+	// 票 67 的插话依赖：Instructions 是指令入队能力（往返验签通过后才入
+	// 队）；Audit 是审计写入能力（instruction.created）；InterjectTimeout
+	// 是等待代理回 instruction.result 的上限（0 用 DefaultInterjectTimeout
+	// = 15 秒）。Instructions 或 Audit 缺省（最小装配）时插话报 internal。
+	Instructions     InstructionCreator
+	Audit            AuditWriter
+	InterjectTimeout time.Duration
+}
+
+// InstructionCreator 是指令的入队能力（票 67，接口定义在使用方），由
+// services/instructions.Service 实现。插话固定 on_stop=true、on_prompt=false
+// （ADR-0008 的"下一轮结束"送达）。
+type InstructionCreator interface {
+	CreateWithDelivery(ctx context.Context, userID, sessionID, body, via string, onStop, onPrompt bool) (*model.Instruction, error)
+}
+
+// AuditWriter 是审计日志的写入能力（票 67，接口定义在使用方），由
+// repository/audit.Store 实现。动作词汇见 model.Audit*（本票写
+// instruction.created，词汇早已存在、自本票起写入）。
+type AuditWriter interface {
+	Create(ctx context.Context, entry *model.AuditEntry) error
 }
 
 // SecurityAlertWriter 是安全提醒的创建能力（票 24，接口定义在使用方），
@@ -179,6 +200,14 @@ type Service struct {
 	switchMu           sync.Mutex
 	pendingSwitches    map[string]*modelSwitchWaiter
 	modelSwitchTimeout time.Duration
+	// 票 67：插话的等待表（按本机行 ID 互斥，一行同时只允许一条在途）与
+	// 等待上限。超时、代理下线、错误帧与应答四条路径都要清理。
+	// instructions/audit 是入队与审计依赖（缺省只出现在最小装配的单测里）。
+	interjectMu       sync.Mutex
+	pendingInterjects map[string]*interjectWaiter
+	interjectTimeout  time.Duration
+	instructions      InstructionCreator
+	audit             AuditWriter
 }
 
 // New 按配置构造服务。AuthTimeout/MaxUnauthPerIP 非正数时取默认值。
@@ -198,6 +227,10 @@ func New(cfg Config) *Service {
 	modelSwitchTimeout := cfg.ModelSwitchTimeout
 	if modelSwitchTimeout <= 0 {
 		modelSwitchTimeout = DefaultModelSwitchTimeout
+	}
+	interjectTimeout := cfg.InterjectTimeout
+	if interjectTimeout <= 0 {
+		interjectTimeout = DefaultInterjectTimeout
 	}
 	maxUnauth := cfg.MaxUnauthPerIP
 	// 下线回调：白名单登记降级为离线快照（票 36：不再整条清除，最后上报
@@ -239,6 +272,10 @@ func New(cfg Config) *Service {
 		imageLimits:        newImageLimits(),
 		pendingSwitches:    map[string]*modelSwitchWaiter{},
 		modelSwitchTimeout: modelSwitchTimeout,
+		pendingInterjects:  map[string]*interjectWaiter{},
+		interjectTimeout:   interjectTimeout,
+		instructions:       cfg.Instructions,
+		audit:              cfg.Audit,
 	}
 	if svc.imageFirstChunkTimeout = cfg.ImageFirstChunkTimeout; svc.imageFirstChunkTimeout <= 0 {
 		svc.imageFirstChunkTimeout = ImageFirstChunkTimeout
@@ -271,9 +308,11 @@ func New(cfg Config) *Service {
 // 写回 running（该路径清 ended_at），未重报的行保持 ended；idle 行走自己
 // 的状态上报，不在这里动。states 缺省（最小装配）时只跳过。
 func (s *Service) reconcileActiveSessions(tokenID string) {
-	// 票 58：同一 Token 的新连接替换旧连接时，旧连接上的在途切换不会等到
-	// 应答——先失败掉，避免旧等待者污染新连接（等待者已随旧连接失效）。
+	// 票 58：同一 Token 的新连接替换旧连接时，旧连接上的在途切换与插话不
+	// 会等到应答——先失败掉，避免旧等待者污染新连接（等待者已随旧连接失
+	// 效，插话与切换按同一处理）。
 	s.failModelSwitches(tokenID, "agent_offline")
+	s.failInterjects(tokenID, "agent_offline")
 	if s.states == nil {
 		return
 	}
@@ -308,6 +347,8 @@ func (s *Service) onOffline(tokenID string) {
 	s.failPendingImages(tokenID)
 	// 票 58：在途的模型切换同样立即失败（409 agent_offline），不等 10 秒。
 	s.failModelSwitches(tokenID, "agent_offline")
+	// 票 67：在途的插话同样立即失败（409 agent_offline），不等 15 秒。
+	s.failInterjects(tokenID, "agent_offline")
 	if s.states != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

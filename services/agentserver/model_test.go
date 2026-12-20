@@ -93,6 +93,41 @@ func TestModelChoiceError(t *testing.T) {
 	assert.Contains(t, agentserver.ModelChoiceError("unknown_frame").Error(), "更新")
 }
 
+// TestInterjectRejectError 票 67：插话应答路径与切换模型共用同一张映射，
+// 动作文案换成“插话”；unknown_frame 提示更新、签名门禁 403。
+func TestInterjectRejectError(t *testing.T) {
+	cases := []struct {
+		code       string
+		wantStatus int
+		wantCode   string
+	}{
+		{"unknown_frame", 409, model.CodeConflict},
+		{agentserver.AgentRejectPairingRequired, 403, model.CodeForbidden},
+		{agentserver.AgentRejectInvalidSignature, 403, model.CodeForbidden},
+		{agentserver.AgentRejectAgentPaused, 409, model.CodeConflict},
+		{agentserver.AgentRejectModeOff, 409, model.CodeConflict},
+		{agentserver.AgentRejectRateLimited, 429, model.CodeRateLimited},
+		{"agent_offline", 409, model.CodeAgentOffline},
+		{"some_unknown_code", 500, model.CodeInternal},
+	}
+	for _, tc := range cases {
+		t.Run(tc.code, subfunc(t, tc.code, tc.wantStatus, tc.wantCode))
+	}
+	assert.Contains(t, agentserver.InterjectRejectError("unknown_frame").Error(), "再插话")
+	assert.Contains(t, agentserver.InterjectRejectError(agentserver.AgentRejectAgentPaused).Error(), "暂停，暂时不能插话")
+	assert.Contains(t, agentserver.InterjectRejectError(agentserver.AgentRejectModeOff).Error(), "暂时不能插话")
+}
+
+// subfunc 是 TestInterjectRejectError 的单例子断言（表驱动用）。
+func subfunc(t *testing.T, code string, wantStatus int, wantCode string) func(*testing.T) {
+	return func(t *testing.T) {
+		err := agentserver.InterjectRejectError(code)
+		require.Error(t, err)
+		assert.Equal(t, wantStatus, statusOfErr(t, err))
+		assert.Equal(t, wantCode, codeOfErr(t, err))
+	}
+}
+
 // TestFrameModelFieldsCompatibility 帧词汇只增不改的线上兼容：不带新字段的
 // 帧序列化字节不含新键（老代理/老服务端的形态）；新字段解码进 Frame；老
 // 帧解码到新结构时新字段保持零值。

@@ -681,3 +681,59 @@ func TestUpdateAgentSessionStateFromViewOnly(t *testing.T) {
 		"", model.ClaudeSessionStateRunning, nil, nil)
 	assert.ErrorIs(t, err, model.ErrNotFound)
 }
+
+// TestListHookRowsBySessionKey 票 67：按属主 + 会话键列出 hooks 用途的本机行
+// ——只认 hooks 用途（同键的代理行不出现）、last_event_at 最新的在前、
+// last_event_at 为空的行排在有值的后面、空结果不报错。
+func TestListHookRowsBySessionKey(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	hooksTokenA, hooksTokenB, hooksTokenC := newID(), newID(), newID()
+	agentToken := newID()
+	key := "hook-key-1"
+
+	// 查询按 purpose JOIN api_tokens：先播种 Token 行。public_id 是唯一索
+	// 引，UUIDv7 前 12 位含毫秒时间戳，同毫秒内会撞——取 UUID 尾段的随机位。
+	mkToken := func(id, purpose string) {
+		now := h.Clock.Now()
+		require.NoError(t, h.DB.Create(&model.APIToken{
+			ID: id, UserID: h.UserID, Name: "t-" + id, PublicID: "pub" + id[len(id)-12:],
+			SecretHash: []byte{1}, Purpose: purpose, CreatedAt: now,
+		}).Error)
+	}
+	mkToken(hooksTokenA, model.APITokenPurposeHooks)
+	mkToken(hooksTokenB, model.APITokenPurposeHooks)
+	mkToken(hooksTokenC, model.APITokenPurposeHooks)
+	mkToken(agentToken, model.APITokenPurposeAgent)
+
+	mk := func(id, tokenID string, at *time.Time) {
+		sess := h.freshSession(tokenID, key, "")
+		sess.ID = id
+		sess.LastEventAt = at
+		require.NoError(t, h.Store.CreateClaudeSession(ctx, sess))
+	}
+	now := h.Clock.Now()
+	older := now.Add(-time.Hour)
+	// 同一会话键的多行来自多个 hooks 接入码（唯一键含 api_token_id）。
+	mk("hook-old", hooksTokenA, &older)
+	mk("hook-new", hooksTokenB, &now)
+	mk("hook-null", hooksTokenC, nil)
+	// 同键的代理行（purpose=agent）与别的属主的行不出现。
+	mk("row-agent", agentToken, &now)
+	other := h.freshSession(newID(), key, "")
+	other.ID = "hook-other-user"
+	other.UserID = newID()
+	require.NoError(t, h.Store.CreateClaudeSession(ctx, other))
+
+	rows, err := h.Store.ListHookRowsBySessionKey(ctx, h.UserID, key)
+	require.NoError(t, err)
+	require.Len(t, rows, 3, "只回本属主 hooks 用途的行")
+	assert.Equal(t, "hook-new", rows[0].ID, "last_event_at 最新的在前")
+	assert.Equal(t, "hook-old", rows[1].ID)
+	assert.Equal(t, "hook-null", rows[2].ID, "last_event_at 为空的行排最后")
+
+	// 空结果不报错。
+	rows, err = h.Store.ListHookRowsBySessionKey(ctx, h.UserID, "no-such-key")
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+}

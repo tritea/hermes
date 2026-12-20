@@ -400,6 +400,26 @@ func (s *Store) sessionKeysOwnedByPurpose(ctx context.Context, userID string, ke
 	return owned, nil
 }
 
+// ListHookRowsBySessionKey 列出属主某会话键下属主 hooks 用途（终端 Claude
+// Code）的全部会话行（票 67 插话的本机行解析）：claude_sessions JOIN
+// api_tokens（purpose='hooks'，属主条件两边都带，ADR-0006），按
+// last_event_at 最新的在前（多个 hooks 接入码会在同一会话键上有多行，取
+// 最近的一条）。last_event_at 可空：NULLS LAST 让有事件的行排在前。空结果
+// 返回空切片，不是错误。
+func (s *Store) ListHookRowsBySessionKey(ctx context.Context, userID, sessionKey string) ([]model.ClaudeSession, error) {
+	var rows []model.ClaudeSession
+	err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Joins("JOIN api_tokens ON api_tokens.id = claude_sessions.api_token_id AND api_tokens.user_id = ? AND api_tokens.purpose = ?",
+			userID, model.APITokenPurposeHooks).
+		Where("claude_sessions.user_id = ? AND claude_sessions.session_key = ?", userID, sessionKey).
+		Order("claude_sessions.last_event_at DESC NULLS LAST, claude_sessions.created_at DESC").
+		Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list hook rows by session key: %w", err)
+	}
+	return rows, nil
+}
+
 // TokenPurposeByID 取属主一条 Token 行的用途（票 02 指令通道的
 // AgentSessionReader 半边）：source=agent 判定。Token 行不存在或已删除时
 // 按 hooks 兜底——hook 是默认来源，缺行按“不是代理会话”处理是安全侧。

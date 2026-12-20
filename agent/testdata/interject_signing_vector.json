@@ -1,0 +1,9 @@
+{
+  "comment": "票 67 插话的指令签名共享向量（agent 与 frontend/src/security/__tests__/canonical.spec.ts 对拍；改一边必须同步另一边）。payload_input 的键序故意乱序（text 在前）：规范化后按字典序落 session_row_id 在前。",
+  "action": "instruction.interject",
+  "payload_input": {
+    "text": "留一句话 <继续> & 🚀",
+    "session_row_id": "row-67"
+  },
+  "canonical_payload": "{\"session_row_id\":\"row-67\",\"text\":\"留一句话 <继续> & 🚀\"}"
+}

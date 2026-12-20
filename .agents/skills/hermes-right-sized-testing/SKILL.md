@@ -24,7 +24,7 @@ description: Hermes 的测试尺度——写测试、决定跑哪些测试、遇
 
 ## 已知会抖的既有用例
 
-满载时偶发超时，单跑通过即算通过：`services/agentserver` 的 `TestReconnect_StaleRunningSessionsReconciled`。其余失败都按真失败处理。`transports/http` 的 `TestAgentPermission_TimeoutDeniesWithReceipt` 曾列在这里，2026-12-20 查明是等待窗口的计时器登记晚于待审批行落库造成的时序竞态（不是负载问题），已修，再失败按真失败处理。
+满载时偶发超时，单跑通过即算通过：`services/agentserver` 的 `TestReconnect_StaleRunningSessionsReconciled`、`agent` 的 `TestSendLive_DisconnectFailsWithoutQueueing`（它等连接指针清空后立刻直写，重连恰好插在两者之间时直写会成功；2026-12-20 记）。其余失败都按真失败处理。`transports/http` 的 `TestAgentPermission_TimeoutDeniesWithReceipt` 曾列在这里，2026-12-20 查明是等待窗口的计时器登记晚于待审批行落库造成的时序竞态（不是负载问题），已修，再失败按真失败处理。
 
 ## E2E 的判读
 

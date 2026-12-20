@@ -60,6 +60,10 @@ type AgentSessionAdmin interface {
 	// GetViewOnlyRowByKey 取属主某代理 Token 名下某会话键的只读跟随行
 	// （票 65，电脑条目的入口）；查不到返回 model.ErrNotFound。
 	GetViewOnlyRowByKey(ctx context.Context, userID, tokenID, sessionKey string) (*model.ClaudeSession, error)
+	// ListHookRowsBySessionKey 列出属主某会话键下 hooks 用途的全部本机行，
+	// last_event_at 最新的在前（票 67 插话的本机行解析：页面行是只读跟随行
+	// 时按会话键找本机行；多个 hooks 接入码同键多行时取最近的一条）。
+	ListHookRowsBySessionKey(ctx context.Context, userID, sessionKey string) ([]model.ClaudeSession, error)
 	// CreateViewOnlyRow 插入只读跟随行（票 65）：撞唯一键时回读既有行并返回
 	// created=false（不改既有行）。
 	CreateViewOnlyRow(ctx context.Context, row *model.ClaudeSession) (*model.ClaudeSession, bool, error)

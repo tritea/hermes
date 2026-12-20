@@ -41,8 +41,10 @@ const (
 )
 
 // 审计记录的 target_type 取值。v1 是用户与 API Token 两种：Token 动作
-// 的目标是 Token 本身，操作者是属主。
+// 的目标是 Token 本身，操作者是属主。票 67 起另有 claude_session：服务器
+// 侧的指令动作（instruction.created）目标是挂靠指令的会话行。
 const (
-	AuditTargetUser     = "user"
-	AuditTargetAPIToken = "api_token"
+	AuditTargetUser          = "user"
+	AuditTargetAPIToken      = "api_token"
+	AuditTargetClaudeSession = "claude_session"
 )

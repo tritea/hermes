@@ -17,12 +17,13 @@ import { useI18n } from 'vue-i18n'
 import { showConfirmDialog, showToast } from 'vant'
 import { ApiError } from '@/api/client'
 import { getClaudeSession, listAgentProxies, resumeAgentSession } from '@/api/endpoints'
-import { requestSummarySchema } from '@/api/schema'
 import type { AgentProxy, SessionDetail, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import AppHeader from '@/components/AppHeader.vue'
 import ChatEmptyHint from '@/components/ChatEmptyHint.vue'
 import ChatHookContinue from '@/components/ChatHookContinue.vue'
+import ChatInterjectComposer from '@/components/ChatInterjectComposer.vue'
+import ChatStopHoldBanner from '@/components/ChatStopHoldBanner.vue'
 import ChatModelSwitch from '@/components/ChatModelSwitch.vue'
 import ChatSidebar from '@/components/ChatSidebar.vue'
 import { offersModels } from '@/components/chatModelModel'
@@ -36,6 +37,8 @@ import { commandAuth, findProxyByTokenName, proxySigningStateOf, UNSIGNED_STATE 
 import type { ProxySigningState } from '@/security/sessionSigning'
 import { SIGN_ACTION_RESUME } from '@/security/signing'
 import { useChatDrawer } from '@/views/useChatDrawer'
+import { isListTurnSignal, touchesCurrentSession } from '@/views/chatTurnSignals'
+import { useChatInterject } from '@/views/useChatInterject'
 import { useChatViewFollow, waitForWritableDetail } from '@/views/useChatViewFollow'
 import { useRealtimeStore } from '@/stores/realtime'
 
@@ -144,6 +147,18 @@ async function loadProxies(): Promise<void> {
 
 const { followSessionID, following, followTarget, view: viewProgress } = useChatViewFollow({
   detail: () => session.value, proxies: () => proxies.value ?? [], t, toast: showToast, // 票 65 看进展
+})
+
+// —— 插话（票 67）：只读形态且详情 interject.enabled 是唯一判据；出现与
+// 禁用判定、气泡、留话、撤销、结束等待与事件收敛都在 useChatInterject。 ——
+const {
+  items: interjections, sending: interjectSending, ending: holdEnding, noteKey: interjectNoteKey,
+  disabled: interjectDisabled, interjectable, interjectReason, sentSeq: interjectSentSeq,
+  send: sendInterjection, revoke: revokeInterjection,
+  endHold: endInterjectHold, onStreamEvent: onInterjectEvent, touchesNotice: interjectTouchesNotice,
+} = useChatInterject({
+  detail: () => session.value, followTarget: () => followTarget.value, proxies: () => proxies.value ?? [],
+  chatReadOnly: () => chatReadOnly.value, t, toast: showToast, refreshDetail: refreshSessionQuiet,
 })
 
 // forkTarget 分叉目标的纯判定：会话键缺与目录无法唯一命中一样按目标不明
@@ -349,49 +364,6 @@ function openConversation(id: string): void {
   void router.push(`/chat/${id}`)
 }
 
-// isTurnFinishedNotice 一轮结束提醒（票 09）：载荷 kind=turn_finished。
-function isTurnFinishedNotice(ev: StreamEvent): boolean {
-  if (ev.type !== StreamEventType.NoticeCreated) return false
-  if (ev.payload === null || typeof ev.payload !== 'object') return false
-  return (ev.payload as Record<string, unknown>).kind === 'turn_finished'
-}
-
-// isListTurnSignal 列表态（/chat）下值得重拉侧栏的轮次信号。
-function isListTurnSignal(ev: StreamEvent): boolean {
-  return ev.type === StreamEventType.AgentMessage || isTurnFinishedNotice(ev)
-}
-
-// touchesCurrentSession 选出“本会话有轮次进展”的事件（决策 15）：本会话
-// 的 agent.message、指向本会话的 notice.created、request.created/updated、
-// agent.session_rejected / agent.session_ended（票 27/35）。
-function touchesCurrentSession(ev: StreamEvent): boolean {
-  if (sessionID.value === '') return false
-  if (ev.type === StreamEventType.AgentMessage) return ev.ref_id === sessionID.value
-  if (ev.type === StreamEventType.NoticeCreated) {
-    if (ev.payload === null || typeof ev.payload !== 'object') return false
-    const payloadSession = (ev.payload as Record<string, unknown>).session
-    return payloadSession !== null && typeof payloadSession === 'object' && (payloadSession as Record<string, unknown>).id === sessionID.value
-  }
-  if (ev.type === StreamEventType.RequestCreated || ev.type === StreamEventType.RequestUpdated) {
-    const parsed = requestSummarySchema.safeParse(ev.payload)
-    return parsed.success && parsed.data.session.id === sessionID.value
-  }
-  if (ev.type === StreamEventType.AgentSessionRejected) {
-    return rejectionOf(ev.payload)?.sessionID === sessionID.value
-  }
-  if (ev.type === StreamEventType.AgentSessionEnded) {
-    return ev.ref_id === sessionID.value || endedRowIDOf(ev.payload) === sessionID.value
-  }
-  return false
-}
-
-// endedRowIDOf 宽松解析一条 agent.session_ended 载荷里的会话行 ID（票 35）。
-function endedRowIDOf(payload: unknown): string {
-  if (payload === null || typeof payload !== 'object') return ''
-  const v = (payload as Record<string, unknown>).claude_session_id
-  return typeof v === 'string' ? v : ''
-}
-
 // refreshSessionQuiet 静默重拉选中会话的详情：不清空旧快照，失败保留旧
 // 快照、不进错误态，但不吞掉——轻提示一次。
 async function refreshSessionQuiet(): Promise<void> {
@@ -446,19 +418,22 @@ watch(sessionID, () => {
 })
 
 // 轮次信号（决策 15）：本会话的事件重拉详情与列表；列表态看全局轮次信号；
-// 拒绝事件 toast（票 27）。
+// 拒绝事件 toast（票 27）。匹配规则在 chatTurnSignals；插话的事件收敛
+// （instruction.updated 原地替换、挂起提醒重拉详情）逐条交给组合式函数。
 watch(
   () => realtime.lastSeq,
   () => {
     const fresh = realtime.events.filter((ev) => typeof ev.seq === 'number' && ev.seq > seenEventSeq)
     seenEventSeq = realtime.lastSeq
-    if (fresh.some(touchesCurrentSession)) {
+    const signalCtx = { sessionID: sessionID.value, interjectNotice: interjectTouchesNotice }
+    if (fresh.some((ev) => touchesCurrentSession(ev, signalCtx))) {
       void refreshSessionQuiet()
       listVersion.value += 1
     } else if (sessionID.value === '' && fresh.some(isListTurnSignal)) {
       listVersion.value += 1
     }
     for (const ev of fresh) {
+      onInterjectEvent(ev)
       if (ev.type !== StreamEventType.AgentSessionRejected) continue
       const rejection = rejectionOf(ev.payload)
       if (rejection === null || rejection.sessionID !== sessionID.value) continue
@@ -572,11 +547,27 @@ watch(
             :switching="modelSwitching"
             :model="session?.model ?? ''"
             :effort="session?.effort ?? ''"
+            :interjections="interjections"
             @pending-change="onPendingChange"
+            @revoke-interject="revokeInterjection"
           >
+            <!-- 挂起横幅（票 67）：值守挂起倒计时与“结束等待”，不受消息流空态分支影响。 -->
+            <template #banner>
+              <ChatStopHoldBanner v-if="session?.interject?.hold_until" :until="session.interject.hold_until"
+                :ending="holdEnding" @end="endInterjectHold"
+              />
+            </template>
             <template v-if="chatReadOnly" #composer>
-              <ChatHookContinue :target="forkTarget" :busy="takingOver" :follow="followTarget" :following="following"
-                :variant="viewOnly ? 'view' : 'hook'" @view="viewProgress" @continue="continueOnComputer"
+              <!-- 票 67：可插话 → 输入框 + 紧凑动作块（说明由输入框承担）；
+                   内联“看进展”只在还没有跟随行的本机行页面显示。 -->
+              <ChatInterjectComposer v-if="interjectable" :note-key="interjectNoteKey" :disabled="interjectDisabled"
+                :sending="interjectSending" :show-view="interjectable && !viewOnly && followSessionID === ''"
+                :clear-signal="interjectSentSeq" @send="sendInterjection" @view="viewProgress"
+              />
+              <ChatHookContinue :compact="interjectable" :hide-view="interjectable && !viewOnly"
+                :target="forkTarget" :busy="takingOver" :follow="followTarget"
+                :following="following" :variant="viewOnly ? 'view' : 'hook'" :interject-reason="interjectReason"
+                @view="viewProgress" @continue="continueOnComputer"
               />
             </template>
           </SessionChatPanel>

@@ -110,6 +110,13 @@ func TestCanonicalJSON_ModelEffortVectors(t *testing.T) {
 			frame: agentserver.Frame{Type: agentserver.FrameSessionSetModel, SessionRowID: "row-1", Model: "default", Effort: "max"},
 			want:  `{"effort":"max","model":"default","session_row_id":"row-1"}`,
 		},
+		{
+			// 票 67：插话载荷固定两键（不吃 model/effort 尾巴）；与
+			// agent/testdata/interject_signing_vector.json 同键序。
+			name:  "interject fixed two keys",
+			frame: agentserver.Frame{Type: agentserver.FrameInstructionInterject, SessionRowID: "row-67", Text: "留一句话"},
+			want:  `{"session_row_id":"row-67","text":"留一句话"}`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

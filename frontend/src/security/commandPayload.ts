@@ -111,3 +111,18 @@ export function sendPayload(input: SendPayloadInput): SendPayload {
 export function setModelPayload(input: SetModelPayloadInput): SetModelPayload {
   return { session_row_id: input.session_row_id, ...pickChoice(input.model, input.effort) }
 }
+
+// InterjectPayloadInput 是插话载荷的入参（票 67）：session_row_id 是**本机
+// 行** ID（详情 interject.local_session_id，不是页面行）；text 是服务器
+// 收到的原文（首尾已 trim，调用方负责）。
+export interface InterjectPayloadInput {
+  session_row_id: string
+  text: string
+}
+
+// interjectPayload：{session_row_id, text}——键固定两枚、恒在（与 Go 侧
+// agent/signing.go 的 commandPayloadOf 对 instruction.interject 的取键一致，
+// 键序 canonicalJSON 按字典序排：session_row_id 在前）。禁止再手拼。
+export function interjectPayload(input: InterjectPayloadInput): { session_row_id: string; text: string } {
+  return { session_row_id: input.session_row_id, text: input.text }
+}

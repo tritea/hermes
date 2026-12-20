@@ -40,15 +40,19 @@ const (
 	SignActionResume   = "session.resume"
 	SignActionSend     = "message.send"
 	SignActionSetModel = "session.set_model" // 票 58：切换模型/推理强度
+	// SignActionInterject 是插话（票 67，ADR-0018）：载荷 {"session_row_id",
+	// "text"}，与发消息同一道门。
+	SignActionInterject = "instruction.interject"
 )
 
-// commandPayloadOf 折一帧指令的签名载荷（票 24，四种形态写死；键名与
+// commandPayloadOf 折一帧指令的签名载荷（票 24，形态写死；键名与
 // frontend/src/security/commandPayload.ts 同表）：
 //
 //	session.start    {"cwd", "text"[, "model"][, "effort"]}
 //	session.resume   {"cwd", "fork", "session_id"[, "model"][, "effort"]}
 //	message.send     {"cwd", "session_row_id", "text"[, "model"][, "effort"]}
 //	session.set_model {"session_row_id"[, "model"][, "effort"]}
+//	instruction.interject {"session_row_id", "text"}
 //
 // WHY message.send 也绑 cwd：代理对无存活进程的行按服务器的 Cwd 自动续开，
 // 不绑 cwd 时被攻陷的服务器可以把续开指到另一个（仍白名单内的）目录而不
@@ -58,6 +62,10 @@ const (
 // （共享向量 canonical_test.go 与前端 canonical.spec.ts 对拍）。WHY 绑进
 // 载荷：message.send 的自动续开与 session.set_model 都会让代理按帧里的取值
 // spawn/重启，不绑就是被攻陷的服务器换模型的口子。
+//
+// 票 67：插话载荷固定两键（text 是服务器收到的原文），不吃下面的
+// model/effort 尾巴——插话不起进程，帧上没有模型取值，前端也按固定键构造
+// （键序 session_row_id、text；共享向量 agent/testdata/interject_signing_vector.json）。
 //
 // 返回 nil 表示该帧型不在签名范围（stop/interrupt 免签，直接放行）。
 func commandPayloadOf(frame agentserver.Frame) map[string]any {
@@ -71,6 +79,8 @@ func commandPayloadOf(frame agentserver.Frame) map[string]any {
 		payload = map[string]any{"cwd": frame.Cwd, "session_row_id": frame.SessionRowID, "text": frame.Text}
 	case agentserver.FrameSessionSetModel:
 		payload = map[string]any{"session_row_id": frame.SessionRowID}
+	case agentserver.FrameInstructionInterject:
+		return map[string]any{"session_row_id": frame.SessionRowID, "text": frame.Text}
 	default:
 		return nil
 	}

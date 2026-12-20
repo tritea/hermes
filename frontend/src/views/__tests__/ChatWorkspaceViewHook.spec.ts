@@ -15,6 +15,7 @@ import { StreamEventType } from '@/api/schema'
 import type { SessionDetail, StreamEvent } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
 import { followLocalSession } from '@/api/agentFollow'
+import { interject as interjectApi } from '@/api/agentInterject'
 import {
   agentMessageEvent,
   agentSessionEndedEvent,
@@ -44,10 +45,16 @@ vi.mock('@/api/endpoints', () => ({
   createAgentSession: vi.fn(),
   resumeAgentSession: vi.fn(),
   stopAllAgentSessions: vi.fn(),
+  // 票 67：插话编排（useChatInterject）用到的三个既有端点。
+  listInstructions: vi.fn(),
+  cancelInstruction: vi.fn(),
+  endNoticeHold: vi.fn(),
 }))
 
 // 票 65：看进展走独立的 agentFollow 模块（新端点不在 endpoints.ts）。
 vi.mock('@/api/agentFollow', () => ({ followLocalSession: vi.fn() }))
+// 票 67：插话走独立的 agentInterject 模块（新端点不在 endpoints.ts）。
+vi.mock('@/api/agentInterject', () => ({ interject: vi.fn() }))
 
 // vant 只替身 showToast 与 showConfirmDialog（jsdom 里两者都异步挂载，节点
 // 断言不稳；后者是接管确认弹窗）：组件全量照旧装配。
@@ -100,6 +107,9 @@ const listResumableSessions = vi.mocked(endpoints.listResumableSessions)
 const listAgentDirs = vi.mocked(endpoints.listAgentDirs)
 const stopAllAgentSessions = vi.mocked(endpoints.stopAllAgentSessions)
 const followLocalSessionMock = vi.mocked(followLocalSession)
+const listInstructionsMock = vi.mocked(endpoints.listInstructions)
+const endNoticeHoldMock = vi.mocked(endpoints.endNoticeHold)
+const interjectApiMock = vi.mocked(interjectApi)
 
 enableAutoUnmount(afterEach)
 
@@ -132,6 +142,23 @@ beforeEach(() => {
   stopAllAgentSessions.mockResolvedValue({ stopped: 0 })
   followLocalSessionMock.mockReset()
   followLocalSessionMock.mockResolvedValue({ follow_session_id: 'follow-row-1', online: true })
+  // 票 67：本机行指令队列缺省为空；插话接口回一条排队指令。
+  listInstructionsMock.mockReset()
+  listInstructionsMock.mockResolvedValue([])
+  endNoticeHoldMock.mockReset()
+  endNoticeHoldMock.mockResolvedValue(undefined)
+  interjectApiMock.mockReset()
+  interjectApiMock.mockImplementation(async ({ text }: { text: string }) => ({
+    id: 'ins-new-1',
+    body: text,
+    status: 'queued',
+    created_via: 'web',
+    on_stop: true,
+    on_prompt: false,
+    created_at: '2026-01-02T00:00:00Z',
+    delivered_at: null,
+    delivered_via: '',
+  }))
 })
 
 afterEach(() => {
@@ -481,5 +508,137 @@ describe('hook 会话只读（票 48 A）', () => {
 
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="hook-continue"]').attributes('disabled')).toBeDefined()
+  })
+})
+
+// —— 票 67：插话——只读形态 + 详情 interject.enabled 是唯一判据 ——
+//
+// 本机行页面：输入框替代只读说明（动作块收成紧凑形态），留话创建“下一轮
+// 结束”指令，气泡立即上屏；跟随行页面没有 hook 行时不出输入框，说明换成
+// “没装 hook”；值守挂起时横幅倒计时 + “结束等待”（沿用 ADR-0011 接口）。
+
+// interjectBlock 造详情里的插话块（local_session_id 是本机行 ID）。
+function interjectBlock(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    enabled: true,
+    local_session_id: 'sess-a',
+    state: 'running',
+    hold_until: null,
+    hold_notice_id: null,
+    ...overrides,
+  }
+}
+
+describe('插话（票 67）', () => {
+  it('hook 行可插话：出输入框、chat-composer 仍无；无跟随行时内联只留一个“看进展”；留话成功清空输入框', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail({ interject: interjectBlock() as never }))
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('[data-testid="interject-input"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
+    // 说明按本机行状态给；动作块收成紧凑形态（不渲染两条说明），按钮保留。
+    expect(wrapper.find('[data-testid="interject-note"]').text()).toContain('这一轮正在跑')
+    expect(wrapper.find('[data-testid="hook-readonly"]').text()).not.toContain('本机记录')
+    // 票 67 审查修复 3：还没有跟随行 → 输入框旁的内联入口显示；动作块不再给同一个按钮。
+    expect(wrapper.find('[data-testid="hook-view"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="interject-view"]').exists()).toBe(true)
+    const viewButtons = wrapper.findAll('button').filter((node) => node.text() === '看进展')
+    expect(viewButtons).toHaveLength(1)
+
+    await wrapper.find('[data-testid="interject-input"] textarea').setValue('记得跑一遍测试')
+    await wrapper.find('[data-testid="interject-send"]').trigger('click')
+    await flush()
+
+    expect(interjectApiMock).toHaveBeenCalledWith({
+      session_id: 'sess-a',
+      agent_id: 'agent-1',
+      text: '记得跑一遍测试',
+    })
+    expect(commandAuthMock).toHaveBeenCalledWith(expect.anything(), 'instruction.interject', {
+      session_row_id: 'sess-a',
+      text: '记得跑一遍测试',
+    })
+    // 返回的指令并入气泡：排队中文案 + 撤销可用；指令队列取自本机行 ID。
+    expect(wrapper.find('[data-testid="chat-interject"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-interject-status"]').text()).toBe('留给电脑上的对话，一轮结束时送达')
+    expect(listInstructionsMock).toHaveBeenCalledWith('sess-a')
+    // 票 67 审查修复 1：成功后输入框清空（不会再点一次入队重复的话）。
+    expect((wrapper.find('[data-testid="interject-input"] textarea').element as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('留话失败：输入框保留草稿可重试，toast 服务端白话', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail({ interject: interjectBlock() as never }))
+    interjectApiMock.mockRejectedValueOnce(new ApiError(409, 'agent_offline', '电脑上的远程助手不在线'))
+    const wrapper = mountWorkspace()
+    await flush()
+
+    await wrapper.find('[data-testid="interject-input"] textarea').setValue('再试一次')
+    await wrapper.find('[data-testid="interject-send"]').trigger('click')
+    await flush()
+
+    expect(showToastMock).toHaveBeenCalledWith('电脑上的远程助手不在线')
+    expect((wrapper.find('[data-testid="interject-input"] textarea').element as HTMLTextAreaElement).value).toBe('再试一次')
+  })
+
+  it('已有跟随行：不再出内联“看进展”与说明，动作块也不重复给按钮', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail({ follow_session_id: 'follow-row-9', interject: interjectBlock() as never }))
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('[data-testid="interject-input"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="interject-view"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('还没看进展')
+    expect(wrapper.find('[data-testid="hook-view"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="hook-continue"]').exists()).toBe(true)
+    expect(wrapper.findAll('button').filter((node) => node.text() === '看进展')).toHaveLength(0)
+  })
+
+  it('no_hook 跟随行：无输入框，说明换成“没装 hook”；其余跟随页文案保留', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(
+      detailRow({
+        source: 'agent',
+        view_only: true,
+        session_key: 'claude-key-a',
+        cwd: 'C:/work',
+        state: 'ended',
+        interject: interjectBlock({ enabled: false, local_session_id: null, state: null, hold_notice_id: null }) as never,
+      }),
+    )
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('[data-testid="interject-input"]').exists()).toBe(false)
+    const noHook = wrapper.find('[data-testid="interject-no-hook"]')
+    expect(noHook.exists()).toBe(true)
+    expect(noHook.text()).toContain('还没装 Hermes 的 hook')
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
+  })
+
+  it('值守挂起：横幅出倒计时，“结束等待”调 POST /notices/{id}/end', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(
+      hookDetail({
+        interject: interjectBlock({
+          state: 'running',
+          hold_until: new Date(Date.now() + 30_000).toISOString(),
+          hold_notice_id: 'notice-hold-9',
+        }) as never,
+      }),
+    )
+    const wrapper = mountWorkspace()
+    await flush()
+
+    const banner = wrapper.find('[data-testid="stop-hold-banner"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toMatch(/还剩 \d+ 秒/)
+    await wrapper.find('[data-testid="stop-hold-end"]').trigger('click')
+    await flush()
+    expect(endNoticeHoldMock).toHaveBeenCalledWith('notice-hold-9')
   })
 })

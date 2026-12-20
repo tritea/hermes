@@ -77,9 +77,14 @@ func (s *Service) handleAgentError(ctx context.Context, tok model.APIToken, fram
 		s.publishAgentReject(ctx, tok.UserID, model.UserEventAgentMessageRejected, frame.SessionRowID, code)
 	case FrameSessionSetModel:
 		// 票 58：切换的拒绝投递给等待中的 HTTP 请求（不发用户事件——切换
-		// 没有“未送达的回显”可改；HTTP 回应就是可见结果）。用原样码：老代理
-		// 的 unknown_frame 必须映射成“请先更新”，不能归一成 internal。
+		// 没有”未送达的回显”可改；HTTP 回应就是可见结果）。用原样码：老代理
+		// 的 unknown_frame 必须映射成”请先更新”，不能归一成 internal。
 		s.failModelSwitch(tok.ID, frame.SessionRowID, frame.Error)
+	case FrameInstructionInterject:
+		// 票 67：插话的拒绝同样投递给等待中的 HTTP 请求（入口门/验签的拒绝
+		// 与超时都不入队、不写服务器审计——审计在通过后才有）。用原样码，
+		// 理由同上。
+		s.failInterject(tok.ID, frame.SessionRowID, frame.Error)
 	default:
 		// 其余帧型没有可见结果对象：保留既有日志语义。
 	}

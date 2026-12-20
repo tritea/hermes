@@ -571,3 +571,21 @@ retention:
 	assert.Equal(t, 2160*time.Hour, cfg.Retention.Sessions)
 	assert.Equal(t, 8760*time.Hour, cfg.Retention.Audit)
 }
+
+// TestLoad_AgentInterjectTimeout 票 67：agent.interject_timeout 从 YAML 解析
+// 为时长；缺省为零值（服务层兜底默认 15 秒）。
+func TestLoad_AgentInterjectTimeout(t *testing.T) {
+	setRequiredEnv(t)
+	body := `server:
+  public_url: "https://hermes.test"
+agent:
+  interject_timeout: 8s
+`
+	cfg, err := config.Load(writeConfigFile(t, body))
+	require.NoError(t, err)
+	assert.Equal(t, 8*time.Second, cfg.Agent.InterjectTimeout)
+
+	cfg, err = config.Load("")
+	require.NoError(t, err)
+	assert.Zero(t, cfg.Agent.InterjectTimeout, "缺省零值，服务层兜底 15 秒")
+}

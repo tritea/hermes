@@ -487,6 +487,29 @@ type SessionDetailDoc struct {
 	// ID，没有为 null。
 	ViewOnly        bool    `json:"view_only"`
 	FollowSessionID *string `json:"follow_session_id"`
+	// Interject 是插话块（票 67）：只读形态的页面行非 null；代理行为 null。
+	Interject *InterjectViewDoc `json:"interject"`
+}
+
+// InterjectViewDoc 是会话详情的 interject 块（票 67）：enabled=true 表示能
+// 留话；local_session_id 是插话挂靠的本机行 ID；state 是本机行校正后的状
+// 态；hold_until 是值守挂起的截止时刻（null 表示不在挂起中）；hold_notice_id
+// 是"结束等待"要用的提醒 ID。
+type InterjectViewDoc struct {
+	Enabled        bool       `json:"enabled"`
+	LocalSessionID *string    `json:"local_session_id"`
+	State          *string    `json:"state" enums:"running,waiting,idle,ended"`
+	HoldUntil      *time.Time `json:"hold_until"`
+	HoldNoticeID   *string    `json:"hold_notice_id"`
+}
+
+// AgentInterjectRequestDoc 是 POST /agent/sessions/interject 的请求体
+// （票 67）：session_id 是页面上的行 ID（本机行或只读跟随行都行）。
+type AgentInterjectRequestDoc struct {
+	SessionID string          `json:"session_id" example:"3f1c2a9e-7d4b-4e2a-9f00-1a2b3c4d5e6f"`
+	AgentID   string          `json:"agent_id" example:"a1b2c3d4e5f6"`
+	Text      string          `json:"text" example:"把失败的用例修一下" minLength:"1" maxLength:"9000"`
+	Auth      *CommandAuthDoc `json:"auth"`
 }
 
 // SessionEventDoc 是事件时间线条目：只含元数据（api.md 第 8 节）。

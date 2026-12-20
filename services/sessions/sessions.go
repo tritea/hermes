@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"git.podcode.net/podcode/hermes/model"
@@ -25,6 +26,9 @@ type SessionStore interface {
 	// FollowRowIDOfLocal 取属主某本机行当前的跟随行 ID（票 65，详情字段）：
 	// 没有返回空串。
 	FollowRowIDOfLocal(ctx context.Context, userID, localRowID string) (string, error)
+	// ListHookRowsBySessionKey 列出属主某会话键下 hooks 用途的本机行，最新的
+	// 在前（票 67 详情的 interject 块：只读跟随行按会话键找本机行）。
+	ListHookRowsBySessionKey(ctx context.Context, userID, sessionKey string) ([]model.ClaudeSession, error)
 }
 
 // InstructionCounter 是排队指令的计数能力，由 repository/instruction.Store 实现：
@@ -60,6 +64,11 @@ type Config struct {
 	// Messages 是代理消息的读取能力（票 01，ADR-0013）：与 Pending 同理，
 	// 不装配的单元测试缺省，生产装配恒有（internal/app）。
 	Messages MessageStore
+	// Holds 是值守挂起提醒的读取能力（票 67）：详情 interject 块的
+	// hold_notice_id。缺省（nil，最小装配）时不算挂起字段。
+	Holds HoldReader
+	// Log 允许为 nil（用 slog.Default()）。票 67：插话块的查询降级时记 Warn。
+	Log *slog.Logger
 }
 
 // Service 是会话视图域服务。
@@ -70,10 +79,15 @@ type Service struct {
 	events       EventReader
 	pending      PendingRequestCounter
 	messages     MessageStore
+	holds        HoldReader
+	log          *slog.Logger
 }
 
 // New 按配置构造服务。
 func New(cfg Config) *Service {
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
 	return &Service{
 		clock:        cfg.Clock,
 		sessions:     cfg.Sessions,
@@ -81,6 +95,8 @@ func New(cfg Config) *Service {
 		events:       cfg.Events,
 		pending:      cfg.Pending,
 		messages:     cfg.Messages,
+		holds:        cfg.Holds,
+		log:          cfg.Log,
 	}
 }
 
@@ -145,6 +161,10 @@ func (s *Service) Get(ctx context.Context, userID, sessionID string) (*model.Cla
 		}
 		corrected[0].FollowSessionID = followID
 	}
+	// 票 67：详情补插话块——只读形态的页面行（本机行或只读跟随行）非 nil，
+	// 代理行为 nil（传输层输出 null）；附加查询出错时降级为不可插话，详情
+	// 照常返回。
+	corrected[0].Interject = s.interjectViewOf(ctx, userID, &corrected[0])
 	return &corrected[0], queued, nil
 }
 

@@ -25,6 +25,12 @@ const (
 	// FrameSessionModelResult 是代理→服务器对 session.set_model 的回应；只
 	// 在收到 set_model 时出现（老代理回 unknown_frame，老服务器不会请求）。
 	FrameSessionModelResult = "session.model_result"
+	// FrameInstructionInterject 是服务器→代理的插话（票 67，ADR-0018）：代
+	// 理只过入口门与验签、回 instruction.result，不起进程、不找会话；服务
+	// 器收到应答后才把指令入队。
+	FrameInstructionInterject = "instruction.interject"
+	// FrameInstructionResult 是代理→服务器对 instruction.interject 的回应。
+	FrameInstructionResult = "instruction.result"
 	// ModelDefault 是保留 id：不带 --model（用那台电脑的 Claude Code 默认）。
 	ModelDefault = "default"
 	// MaxModelIDBytes 是模型取值的长度上限（字节）。
@@ -156,6 +162,34 @@ func CheckModelChoice(ann AnnouncedWhitelist, choice ModelChoice) error {
 	return nil
 }
 
+// commandRejectError 把代理错误帧的码映射成 HTTP 错误（票 67 从
+// ModelChoiceError 抽出，供切换模型与插话的应答路径共用）：文案里提到
+// 动作的地方按 action 填（“切换模型”/“插话”）。用原样码，不归一成
+// internal——unknown_frame 必须映射成“请先更新”。
+func commandRejectErrorWith(code, action string) error {
+	switch code {
+	case "unknown_frame":
+		return services.NewError(409, model.CodeConflict, "请先更新这台电脑上的远程助手，再"+action)
+	case AgentRejectPairingRequired, AgentRejectInvalidSignature:
+		return services.NewError(403, model.CodeForbidden, "没有通过电脑的验证，请重新配对后再试")
+	case AgentRejectAgentPaused:
+		return services.NewError(409, model.CodeConflict, "远程助手已暂停，暂时不能"+action)
+	case AgentRejectModeOff:
+		return services.NewError(409, model.CodeConflict, "远程助手已关闭远程指令，暂时不能"+action)
+	case AgentRejectRateLimited:
+		return services.NewError(429, model.CodeRateLimited, "操作太频繁，请稍后再试")
+	case "agent_offline":
+		return services.NewError(409, model.CodeAgentOffline, "远程助手当前不在线，请稍后再试")
+	default:
+		return services.NewError(500, model.CodeInternal, "服务暂不可用，请稍后再试")
+	}
+}
+
+// commandRejectError 是切换模型档的文案（票 58 的映射不变）。
+func commandRejectError(code string) error {
+	return commandRejectErrorWith(code, "切换模型")
+}
+
 // ModelChoiceError 是代理侧拒绝词汇到 HTTP 错误的统一映射（票 58，
 // session.set_model 的应答路径）：
 //
@@ -165,28 +199,28 @@ func CheckModelChoice(ann AnnouncedWhitelist, choice ModelChoice) error {
 //	agent_paused/mode_off/rate_limited 沿用既有白话（409/429）
 //	agent_offline（本地等待表注入）      409 agent_offline
 func ModelChoiceError(code string) error {
-	switch code {
-	case AgentRejectModelNotAllowed:
+	if code == AgentRejectModelNotAllowed {
 		return services.NewError(409, model.CodeConflict, "这台电脑上不能用这个模型或推理强度，请换一个")
-	case "unknown_frame":
-		return services.NewError(409, model.CodeConflict, "请先更新这台电脑上的远程助手，再切换模型")
-	case AgentRejectPairingRequired, AgentRejectInvalidSignature:
-		return services.NewError(403, model.CodeForbidden, "没有通过电脑的验证，请重新配对后再试")
-	case AgentRejectAgentPaused:
-		return services.NewError(409, model.CodeConflict, "远程助手已暂停，暂时不能切换")
-	case AgentRejectModeOff:
-		return services.NewError(409, model.CodeConflict, "远程助手已关闭远程指令，暂时不能切换")
-	case AgentRejectRateLimited:
-		return services.NewError(429, model.CodeRateLimited, "操作太频繁，请稍后再试")
-	case AgentRejectSessionLimit:
+	}
+	if code == AgentRejectSessionLimit {
 		return services.NewError(409, model.CodeConflict, "远程助手的会话数已满，请稍后再试")
-	case "spawn_failed":
+	}
+	if code == "spawn_failed" {
 		return services.NewError(500, model.CodeInternal, "电脑上的助手没能启动这个对话，请稍后再试")
-	case "agent_offline":
-		return services.NewError(409, model.CodeAgentOffline, "远程助手当前不在线，请稍后再试")
-	default:
+	}
+	return commandRejectError(code)
+}
+
+// InterjectRejectError 是插话应答路径的同一映射（票 67）：动作文案换成
+// “插话”；model_not_allowed/session_limit/spawn_failed 不会出现在
+// instruction.interject 的应答里（代理不起进程、不解析清单），按 internal
+// 兜底。
+func InterjectRejectError(code string) error {
+	switch code {
+	case AgentRejectModelNotAllowed, AgentRejectSessionLimit, "spawn_failed":
 		return services.NewError(500, model.CodeInternal, "服务暂不可用，请稍后再试")
 	}
+	return commandRejectErrorWith(code, "插话")
 }
 
 // TrimModelChoice 规范化一次取值（只做首尾空白清理，不做小写化——模型全名

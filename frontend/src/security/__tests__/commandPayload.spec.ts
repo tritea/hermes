@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { canonicalJSON } from '@/security/canonical'
 import {
+  interjectPayload,
   resumePayload,
   sendPayload,
   setModelPayload,
@@ -78,5 +79,14 @@ describe('commandPayload（票 58）', () => {
     expect(canonicalJSON(setModelPayload({ session_row_id: 'row-1', model: '', effort: '' }))).toBe(
       '{"session_row_id":"row-1"}',
     )
+  })
+
+  // 票 67：插话载荷键固定两枚、恒在（session_row_id 是本机行 ID；text 是
+  // 服务器收到的原文）。与 Go 侧 agent/signing.go 的 instruction.interject
+  // 取键对拍（共享向量在 canonical.spec.ts）。
+  it('interject：键固定 session_row_id、text', () => {
+    const payload = interjectPayload({ session_row_id: 'row-1', text: 'go' })
+    expect(payload).toEqual({ session_row_id: 'row-1', text: 'go' })
+    expect(canonicalJSON(payload)).toBe('{"session_row_id":"row-1","text":"go"}')
   })
 })

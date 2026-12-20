@@ -129,3 +129,59 @@ func TestNoticeErrorPaths(t *testing.T) {
 	_, err = store.GetNoticeByID(ctx, "u1", "n1")
 	require.Error(t, err)
 }
+
+// TestGetActiveHoldBySession 票 67：只认 turn_finished 且 hold_ended_at 为空
+// 的最新提醒；已结束的与别的 kind 跳过；非属主与无记录按 ErrNotFound。查询
+// 只取 ID 一列，不读出、不解密正文（票 67 审查）。
+func TestGetActiveHoldBySession(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.OpenSQLite(filepath.Join(t.TempDir(), "notice-hold.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	provider, err := migrate.NewProvider("sqlite", sqlDB)
+	require.NoError(t, err)
+	_, err = migrate.Up(ctx, provider)
+	require.NoError(t, err)
+	store, err := notice.NewStore(db, newTestCodec(t))
+	require.NoError(t, err)
+
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ended := base
+	require.NoError(t, store.CreateNotice(ctx, &model.Notice{
+		ID: "hold-ended", UserID: "u1", ClaudeSessionID: "s1",
+		Kind: model.NoticeKindTurnFinished, Title: "已结束", CreatedAt: base, HoldEndedAt: &ended,
+	}))
+	require.NoError(t, store.CreateNotice(ctx, &model.Notice{
+		ID: "hold-read", UserID: "u1", ClaudeSessionID: "s1",
+		Kind: model.NoticeKindSecurityAlert, Title: "别的类型", CreatedAt: base,
+	}))
+	require.NoError(t, store.CreateNotice(ctx, &model.Notice{
+		ID: "hold-old", UserID: "u1", ClaudeSessionID: "s1",
+		Kind: model.NoticeKindTurnFinished, Title: "旧的挂起", CreatedAt: base.Add(-time.Minute),
+	}))
+	require.NoError(t, store.CreateNotice(ctx, &model.Notice{
+		ID: "hold-new", UserID: "u1", ClaudeSessionID: "s1",
+		Kind: model.NoticeKindTurnFinished, Title: "新的挂起",
+		Body: []byte("新的挂起"), CreatedAt: base.Add(time.Minute),
+	}))
+	// 别人的会话同名 ID 不串。
+	require.NoError(t, store.CreateNotice(ctx, &model.Notice{
+		ID: "hold-other", UserID: "u2", ClaudeSessionID: "s1",
+		Kind: model.NoticeKindTurnFinished, Title: "别人的", CreatedAt: base.Add(time.Hour),
+	}))
+
+	got, err := store.GetActiveHoldBySession(ctx, "u1", "s1")
+	require.NoError(t, err)
+	assert.Equal(t, "hold-new", got.ID, "取最新的未结束挂起")
+	assert.Nil(t, got.Body, "只取需要的列（ID），不解密正文")
+
+	// 无记录与非属主都按 ErrNotFound（不泄露存在）。
+	_, err = store.GetActiveHoldBySession(ctx, "u1", "no-such-session")
+	assert.ErrorIs(t, err, model.ErrNotFound)
+}

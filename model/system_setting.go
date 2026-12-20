@@ -129,4 +129,8 @@ type ClaudeSessionView struct {
 	// FollowSessionID 是只读跟随行（票 65）：仅本机对话行在详情读取时补齐
 	// 其跟随行 ID，没有跟随行为空串；读视图层补齐，库里没有对应列。
 	FollowSessionID string
+	// Interject 是插话（票 67）的详情块：仅只读形态的页面行非 nil
+	// （本机行或只读跟随行）；代理行（view_only=false）为 nil，不适用。
+	// 读视图层拼装，库里没有对应列。
+	Interject *InterjectView
 }

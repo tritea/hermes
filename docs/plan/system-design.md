@@ -64,6 +64,7 @@ Token 明文形态是 `hermes_<public_id>_<secret>`：`public_id` 有 12 个 bas
 | `status`、`created_via` | `queued`、`delivered`、`expired`、`cancelled`；`web` 或 `api` |
 | `expires_at` | 有效期 |
 | `delivered_at`、`delivered_via`、`delivered_event_id` | 送达时间，由追问窗口、工作结束还是提交提示词带走，以及是哪次入口记录 |
+插话（票 67）是 `on_stop` 指令的一种来源：网页经 `POST /agent/sessions/interject` 发起，经在线远程助手往返验签（ADR-0018）后才入队，`created_via=web`、服务器审计 Meta 记 `via=interject`；指令挂在 hook 接入码的本机行上，Stop 事件只认领本机行上的队列。
 **hook_events**（入口记录，只存元数据）：`user_id`、`api_token_id`、`claude_session_id`、`event`、`outcome`（`received`（到达时先落库，结束时 finalize 为最终值）、`held`、`passed`、`rejected`、`unhandled`、`shed`、`failed`）、`http_status`、`latency_ms`、`request_id`。
 **user_events**（每个用户的事件流，供长轮询）：`user_id`、`seq`（每个用户各自递增）、`type`、`ref_id`、`payload`（JSON，不含敏感内容）、`created_at`。主键是 (`user_id`, `seq`)。
 ### 1.3 通知、审计与设置
@@ -190,7 +191,7 @@ queued ──▶ delivered   被某次事件带走
 - 用户：`user.register`、`user.verify_email`、`user.disabled`、`user.enabled`
 - 登录：`auth.login`、`auth.login_failed`、`auth.logout`、`auth.session_revoked`、`auth.password_changed`、`auth.password_reset_requested`、`auth.password_reset`、`auth.refresh_reuse`
 - Token：`token.created`、`token.revoked`
-- 请求与指令：`request.decided`、`request.timed_out`、`instruction.created`、`instruction.delivered`、`instruction.cancelled`
+- 请求与指令：`request.decided`、`request.timed_out`、`instruction.created`、`instruction.delivered`、`instruction.cancelled`。`instruction.created` 自票 67（插话）起写入：`target_type=claude_session`（插话是插话挂靠的会话行）、`target_id` 是本机行 ID、`meta` 记 `via=interject` 与代理公开 ID——服务器侧此前从没有代码写过这个动作。`claude_session` 也是 `target_type` 的取值之一（用户动作的目标是它名下的一条会话行）。
 - 设置与管理：`settings.updated`、`admin.registration_mode_changed`、`admin.quota_changed`、`admin.reset_email_sent`
 - 系统：`notification.suppressed`
 ## 5. 配置项

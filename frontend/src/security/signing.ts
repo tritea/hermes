@@ -42,6 +42,9 @@ export const SIGN_ACTION_SEND = 'message.send'
 // 票 58：切换模型（服务器→代理的 session.set_model）——载荷由
 // security/commandPayload.ts 的 setModelPayload 构造。
 export const SIGN_ACTION_SET_MODEL = 'session.set_model'
+// 票 67（ADR-0018）：插话（服务器→代理的 instruction.interject）——载荷由
+// security/commandPayload.ts 的 interjectPayload 构造。
+export const SIGN_ACTION_INTERJECT = 'instruction.interject'
 
 // randomNonceHex 生成 128-bit 随机 nonce 的小写 hex。
 function randomNonceHex(): string {

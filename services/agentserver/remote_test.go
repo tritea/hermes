@@ -268,6 +268,23 @@ func (f *fakeSessionRepo) ListAgentSessionRowsByToken(_ context.Context, tokenID
 	return rows, nil
 }
 
+// ListHookRowsBySessionKey 票 67：按 (属主, 会话键) 返回 hooks 用途的行，
+// last_event_at 最新的在前（假实现按预置顺序返回；播种时自己排好）。
+func (f *fakeSessionRepo) ListHookRowsBySessionKey(_ context.Context, userID, sessionKey string) ([]model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var rows []model.ClaudeSession
+	for _, row := range f.rows {
+		if row.UserID == userID && row.SessionKey == sessionKey && f.purposes[row.APITokenID] == model.APITokenPurposeHooks {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		return rows[i].CreatedAt.After(rows[j].CreatedAt)
+	})
+	return rows, nil
+}
+
 // ListActiveAgentSessions 返回该属主名下 purpose=agent Token 的全部未结束
 // 会话行（票 23 停止全部的清单来源；假实现不筛状态——用例自己播种）。
 func (f *fakeSessionRepo) ListActiveAgentSessions(_ context.Context, userID string) ([]model.ClaudeSession, error) {

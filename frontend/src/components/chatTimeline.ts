@@ -4,6 +4,7 @@
 import type { AgentMessage } from '@/api/schema'
 import type { ChatEcho } from '@/components/chatEchoModel'
 import type { ChatPermCard, ChatPermTrace } from '@/components/chatPermissions'
+import type { InterjectionItem } from '@/components/chatInterjectModel'
 
 // —— “本轮结束”系统行的收敛视图（票 34，spec 决策 42）——
 // 服务端 result 事件落库的 system 行原文是“本轮结束（success，N 轮，耗时
@@ -53,12 +54,15 @@ export function isStoppedMarker(msg: Pick<AgentMessage, 'role' | 'text'>): boole
 //   “已送达”徽标），未对账的（发送中/失败）永远排在最新处；
 // - trace/card：审批事件（票 09）——落在请求发生的时刻（claude 停下来
 //   等审批的位置），决策后的卡从底部卡区“随流上滚”到这里，后续消息排
-//   在它之后。
+//   在它之后；
+// - interject：插话气泡（票 67）——落在创建时刻之后（按 created_at 与
+//   消息行对位），排队中的自然在最末。
 export type TimelineItem =
   | { kind: 'message'; key: string; msg: AgentMessage }
   | { kind: 'echo'; key: string; echo: ChatEcho }
   | { kind: 'trace'; key: string; trace: ChatPermTrace }
   | { kind: 'card'; key: string; card: ChatPermCard }
+  | { kind: 'interject'; key: string; item: InterjectionItem }
 
 // ApprovalEntry 是一条“审批事件”：来源可以是挂载拉的痕迹（渲染成
 // system 行）或会话内决策后的卡（渲染成已决策卡，信息更全）。同一请求
@@ -77,11 +81,15 @@ function echoForSeq(echoes: ChatEcho[], seq: number): ChatEcho | null {
 
 // buildTimelineItems 合成时间线。createdAt 用 RFC3339 文本比较（同为 UTC
 // 格式，字典序即时序）；同一时刻消息在前（痕迹是那一刻之后的旁观说明）。
+// 票 67：插话按 created_at 落在“最后一条 created_at 不晚于它的消息”之后，
+// 与审批事件同一批按位合并——审批在前、插话在后；排队中的插话自然落在
+// 最末。
 export function buildTimelineItems(
   messages: AgentMessage[],
   echoes: ChatEcho[],
   cards: ChatPermCard[],
   traces: ChatPermTrace[],
+  interjections: InterjectionItem[] = [],
 ): TimelineItem[] {
   const byID = new Map<string, ApprovalEntry>()
   for (const trace of traces) {
@@ -98,6 +106,8 @@ export function buildTimelineItems(
     })
   }
   const approvals = [...byID.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const remarks = [...interjections].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  let remark = 0
 
   const items: TimelineItem[] = []
   let at = 0
@@ -114,6 +124,14 @@ export function buildTimelineItems(
       else if (entry.trace !== null) items.push({ kind: 'trace', key: `trace-${entry.id}`, trace: entry.trace })
       at += 1
     }
+    while (remark < remarks.length) {
+      const item = remarks[remark]
+      // 插话落在“最后一条 created_at 不晚于它的消息”之后：相等时刻消息
+      // 在前（与审批痕迹相反——插话是那一刻留给下一轮的话）。
+      if (item === undefined || item.createdAt >= msg.created_at) break
+      items.push({ kind: 'interject', key: `interject-${item.id}`, item })
+      remark += 1
+    }
     items.push({ kind: 'message', key: `msg-${msg.seq}`, msg })
   }
   while (at < approvals.length) {
@@ -122,6 +140,12 @@ export function buildTimelineItems(
     if (entry.card !== null) items.push({ kind: 'card', key: `card-${entry.id}`, card: entry.card })
     else if (entry.trace !== null) items.push({ kind: 'trace', key: `trace-${entry.id}`, trace: entry.trace })
     at += 1
+  }
+  while (remark < remarks.length) {
+    const item = remarks[remark]
+    if (item === undefined) break
+    items.push({ kind: 'interject', key: `interject-${item.id}`, item })
+    remark += 1
   }
   for (const echo of echoes) {
     if (echo.matchedSeq === null) items.push({ kind: 'echo', key: `echo-${echo.id}`, echo })

@@ -3,7 +3,9 @@
 // 才能互通。键乱序、嵌套对象、数组、HTML 敏感字符、unicode 全覆盖。
 import { describe, expect, it } from 'vitest'
 import { canonicalJSON, hexToBytes, bytesToBase64, base64ToBytes, sha256Hex } from '@/security/canonical'
+import { commandSigningString, SIGN_ACTION_INTERJECT } from '@/security/signing'
 import {
+  interjectPayload,
   resumePayload,
   sendPayload,
   setModelPayload,
@@ -99,6 +101,12 @@ describe('commandPayload 共享向量（票 58）', () => {
       json: canonicalJSON({ cwd: '/x/hermes', fork: true, session_id: 'sid-1', model: 'default' }),
       sha256: 'bcb4dfa8f26156abf1db13da55aaeb7a6b4a2bf5fc9fe7fa95250177ea0e79d7',
     },
+    {
+      // 票 67：插话载荷键固定两枚（与 agent/signing_test.go 的共享向量对拍）。
+      name: 'instruction.interject',
+      json: canonicalJSON(interjectPayload({ session_row_id: 'row-1', text: 'go' })),
+      sha256: '3ba12c9f8c8e038f25e4d25b2400b43f13e27f2533d614bee0893d531ce64182',
+    },
   ]
 
   it('逐字节 JSON 固定（Go 侧同一向量）', () => {
@@ -116,6 +124,7 @@ describe('commandPayload 共享向量（票 58）', () => {
         '{"effort":"medium","session_row_id":"row-1"}',
       '兼容：旧客户端显式 default 值':
         '{"cwd":"/x/hermes","fork":true,"model":"default","session_id":"sid-1"}',
+      'instruction.interject': '{"session_row_id":"row-1","text":"go"}',
     }
     for (const vector of vectors) {
       expect(vector.json, vector.name).toBe(expected[vector.name])
@@ -138,5 +147,30 @@ describe('commandPayload 共享向量（票 58）', () => {
     expect(await sha256Hex(explicitDefault)).toBe(await sha256Hex(legacy))
     expect(await sha256Hex(canonicalJSON(startPayload({ cwd: '/x/hermes', text: 'hi', model: 'sonnet' }))))
       .not.toBe(await sha256Hex(legacy))
+  })
+})
+
+// 票 67（与代理侧 agent/signing_test.go 的共享向量逐字节对拍）：动作
+// instruction.interject，输入故意乱序、含 HTML 敏感字符与非 ASCII——
+// 规范化后键序固定 session_row_id、text，紧凑编码、不转义、非 ASCII 原样。
+// 两端规范化不一致（多转义、多空格、键序不同）时这里首先红。
+describe('instruction.interject 共享向量（票 67，与代理侧对拍）', () => {
+  const canonical = '{"session_row_id":"row-67","text":"留一句话 <继续> & 🚀"}'
+
+  it('乱序输入规范化成固定键序的字节串（65 字节）', () => {
+    // 故意乱序：与 Go 侧测试同输入——canonicalJSON 按键名排序收口。
+    const payload = interjectPayload({ session_row_id: 'row-67', text: '留一句话 <继续> & 🚀' })
+    expect(canonicalJSON({ text: payload.text, session_row_id: payload.session_row_id })).toBe(canonical)
+    expect(Buffer.byteLength(canonical, 'utf8')).toBe(65)
+  })
+
+  it('sha256 与代理侧同值；签名串形态固定', async () => {
+    const payload = interjectPayload({ session_row_id: 'row-67', text: '留一句话 <继续> & 🚀' })
+    const hash = await sha256Hex(canonicalJSON(payload))
+    expect(hash).toBe('ef4aa1773cea69c596a0e528b2c4789359878b727c9f01859012e74e2ccd6ce1')
+    // 签名串：hermes-cmd-v1\n<设备指纹>\ninstruction.interject\n<哈希>\n<时间戳>\n<nonce>
+    expect(commandSigningString('proxy-fp', SIGN_ACTION_INTERJECT, hash, 1766233200, 'nonce-1')).toBe(
+      'hermes-cmd-v1\nproxy-fp\ninstruction.interject\nef4aa1773cea69c596a0e528b2c4789359878b727c9f01859012e74e2ccd6ce1\n1766233200\nnonce-1',
+    )
   })
 })

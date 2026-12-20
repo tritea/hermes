@@ -70,6 +70,13 @@ func TestSessionsFlow_ListDetailEvents(t *testing.T) {
 	// 票 65：详情带只读跟随字段（普通本机行缺省 false / null）。
 	assert.Equal(t, false, detail["view_only"])
 	assert.Nil(t, detail["follow_session_id"])
+	// 票 67：本机行详情带插话块——enabled=true、本机行就是自身；没有挂起。
+	interject := detail["interject"].(map[string]any)
+	assert.Equal(t, true, interject["enabled"])
+	assert.Equal(t, sessID, interject["local_session_id"])
+	assert.Equal(t, "running", interject["state"])
+	assert.Nil(t, interject["hold_until"])
+	assert.Nil(t, interject["hold_notice_id"])
 
 	st, env := k.PostJSON("/api/v1/sessions/"+sessID+"/instructions",
 		map[string]string{"body": "把测试补完"})
@@ -196,13 +203,19 @@ func TestSessionViews_DetailFieldsAndListExcludesFollowRows(t *testing.T) {
 	endedItems, _ := sessionsList(t, k, token, "?state=ended")
 	assert.Empty(t, endedItems, "state=ended 也不含只读跟随行")
 
-	// 本机行详情：view_only=false，follow_session_id 是跟随行 ID。
+	// 本机行详情：view_only=false，follow_session_id 是跟随行 ID；插话块
+	// enabled=true（票 67）。
 	localDetail := sessionDetail(t, k, token, local.ID)
 	assert.Equal(t, false, localDetail["view_only"])
 	assert.Equal(t, "row-follow-view-1", localDetail["follow_session_id"])
+	assert.Equal(t, true, localDetail["interject"].(map[string]any)["enabled"])
 
-	// 跟随行详情：view_only=true，follow_session_id 为 null。
+	// 跟随行详情：view_only=true，follow_session_id 为 null；插话块同键有
+	// 本机行 → enabled=true、指向本机行（票 67）。
 	followDetail := sessionDetail(t, k, token, "row-follow-view-1")
 	assert.Equal(t, true, followDetail["view_only"])
 	assert.Nil(t, followDetail["follow_session_id"])
+	followInterject := followDetail["interject"].(map[string]any)
+	assert.Equal(t, true, followInterject["enabled"])
+	assert.Equal(t, local.ID, followInterject["local_session_id"])
 }

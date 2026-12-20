@@ -1,7 +1,10 @@
 package sessions_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,12 +32,42 @@ type fakeStore struct {
 	// 票 65：本机行的跟随行 ID 与查询次数（详情字段补全用例）。
 	followRowID string
 	followCalls int
+	// 票 67：同会话键的 hooks 行清单与挂起提醒（interject 块用例）；错误注入
+	// 与调用计数（降级与跳过查询的用例）。
+	hookRows      []model.ClaudeSession
+	hold          *model.Notice
+	hookRowsErr   error
+	holdErr       error
+	hookRowsCalls int
+	holdCalls     int
 }
 
 // FollowRowIDOfLocal 是详情读取本机行跟随行 ID 的记录型假实现（票 65）。
 func (f *fakeStore) FollowRowIDOfLocal(_ context.Context, _, _ string) (string, error) {
 	f.followCalls++
 	return f.followRowID, nil
+}
+
+// ListHookRowsBySessionKey 返回预置的 hooks 行清单（票 67 的 interject 解析
+// 假实现；清单已按“最新在前”预置）。
+func (f *fakeStore) ListHookRowsBySessionKey(_ context.Context, _, _ string) ([]model.ClaudeSession, error) {
+	f.hookRowsCalls++
+	if f.hookRowsErr != nil {
+		return nil, f.hookRowsErr
+	}
+	return f.hookRows, nil
+}
+
+// GetActiveHoldBySession 返回预置的挂起提醒（票 67；没有回 ErrNotFound）。
+func (f *fakeStore) GetActiveHoldBySession(_ context.Context, _, _ string) (*model.Notice, error) {
+	f.holdCalls++
+	if f.holdErr != nil {
+		return nil, f.holdErr
+	}
+	if f.hold == nil {
+		return nil, model.ErrNotFound
+	}
+	return f.hold, nil
 }
 
 func (f *fakeStore) ListClaudeSessionViewsByUser(_ context.Context, _ string, state string, page, limit int) ([]model.ClaudeSessionView, int64, error) {
@@ -175,3 +208,248 @@ func TestGet_FillsFollowSessionIDForHookRows(t *testing.T) {
 	assert.Empty(t, view.FollowSessionID)
 	assert.Zero(t, agentStore.followCalls, "非本机行不查跟随行")
 }
+
+// untilAt 构造相对假时钟的时刻指针。
+func untilAt(d time.Duration) *time.Time {
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(d)
+	return &at
+}
+
+// hookView 构造一条本机行视图（hooks 用途）。
+func hookView(id, key string, followup *time.Time) *model.ClaudeSessionView {
+	return &model.ClaudeSessionView{
+		ClaudeSession: model.ClaudeSession{
+			ID: id, SessionKey: key, State: model.ClaudeSessionStateRunning, FollowupUntil: followup,
+		},
+		TokenPurpose: model.APITokenPurposeHooks,
+	}
+}
+
+// followView 构造一条只读跟随行视图（agent 用途、view_only=true）。
+func followView(id, key string) *model.ClaudeSessionView {
+	return &model.ClaudeSessionView{
+		ClaudeSession: model.ClaudeSession{
+			ID: id, SessionKey: key, State: model.ClaudeSessionStateEnded, ViewOnly: true,
+		},
+		TokenPurpose: model.APITokenPurposeAgent,
+	}
+}
+
+// TestGet_Interject_HookRow 本机行页面：enabled=true、本机行就是自身、
+// 状态随读视图；挂起字段只在未到期时给（hold_notice_id 来自挂起提醒），
+// 已到期或没有挂起窗口时连挂起提醒都不查。
+func TestGet_Interject_HookRow(t *testing.T) {
+	future := untilAt(5 * time.Minute)
+	store := &fakeStore{
+		detail: hookView("local-1", "key-1", future),
+		hold:   &model.Notice{ID: "notice-hold-1"},
+	}
+	svc := servicessessions.New(servicessessions.Config{
+		Clock:    clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Sessions: store, Instructions: store, Events: store, Holds: store,
+	})
+
+	view, _, err := svc.Get(context.Background(), "u", "local-1")
+	require.NoError(t, err)
+	require.NotNil(t, view.Interject)
+	assert.True(t, view.Interject.Enabled)
+	assert.Equal(t, "local-1", *localIDOf(view.Interject))
+	assert.Equal(t, model.ClaudeSessionStateRunning, *stateOf(view.Interject))
+	require.NotNil(t, view.Interject.HoldUntil)
+	assert.True(t, view.Interject.HoldUntil.Equal(*future))
+	assert.Equal(t, "notice-hold-1", view.Interject.HoldNoticeID)
+	assert.Equal(t, 1, store.holdCalls, "未到期的挂起窗口才查挂起提醒")
+
+	// 已到期的挂起窗口：hold_until 为空，且不再查挂起提醒（否则每次详情都多
+	// 一次无谓的查询）。
+	past := untilAt(-time.Minute)
+	store.detail = hookView("local-1", "key-1", past)
+	view, _, err = svc.Get(context.Background(), "u", "local-1")
+	require.NoError(t, err)
+	require.NotNil(t, view.Interject)
+	assert.Nil(t, view.Interject.HoldUntil, "已到期的窗口不给 hold_until")
+	assert.Empty(t, view.Interject.HoldNoticeID, "没有未到期的挂起不查挂起提醒")
+	assert.Equal(t, 1, store.holdCalls, "已到期时跳过查询")
+}
+
+// TestGet_Interject_SkipsHoldQueryWithoutActiveHold 没有挂起窗口（followup_until
+// 为空）时连挂起提醒都不查（票 67 审查：详情是高频接口，能省就省）。
+func TestGet_Interject_SkipsHoldQueryWithoutActiveHold(t *testing.T) {
+	store := &fakeStore{
+		detail: hookView("local-1", "key-1", nil),
+		hold:   &model.Notice{ID: "notice-hold-1"},
+	}
+	svc := servicessessions.New(servicessessions.Config{
+		Clock:    clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Sessions: store, Instructions: store, Events: store, Holds: store,
+	})
+
+	view, _, err := svc.Get(context.Background(), "u", "local-1")
+	require.NoError(t, err)
+	require.NotNil(t, view.Interject)
+	assert.True(t, view.Interject.Enabled)
+	assert.Nil(t, view.Interject.HoldUntil)
+	assert.Empty(t, view.Interject.HoldNoticeID)
+	assert.Zero(t, store.holdCalls, "没有未到期的挂起时不查挂起提醒")
+}
+
+// TestGet_Interject_DegradesOnQueryError 查询失败不拖垮详情（票 67 审查）：
+// 解析本机行或挂起提醒的查询出错时记 Warn 日志、interject 置为不可插话
+// （enabled=false、其余字段为空），详情照常返回。
+func TestGet_Interject_DegradesOnQueryError(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	t.Run("挂起提醒查询失败", func(t *testing.T) {
+		buf.Reset()
+		store := &fakeStore{
+			detail:  hookView("local-1", "key-1", untilAt(5*time.Minute)),
+			holdErr: services.NewError(500, model.CodeInternal, "boom"),
+		}
+		svc := servicessessions.New(servicessessions.Config{
+			Clock:    clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+			Sessions: store, Instructions: store, Events: store, Holds: store, Log: logger,
+		})
+
+		view, _, err := svc.Get(context.Background(), "u", "local-1")
+		require.NoError(t, err, "详情照常返回")
+		require.NotNil(t, view.Interject)
+		assert.False(t, view.Interject.Enabled, "查询失败按不可插话处理")
+		assert.Empty(t, view.Interject.LocalSessionID)
+		assert.Empty(t, view.Interject.State)
+		assert.Nil(t, view.Interject.HoldUntil)
+		assert.Empty(t, view.Interject.HoldNoticeID)
+		assert.Contains(t, buf.String(), "level=WARN", "记一条 Warn 日志")
+		assert.Contains(t, buf.String(), "interject")
+	})
+
+	t.Run("本机行查询失败", func(t *testing.T) {
+		buf.Reset()
+		store := &fakeStore{
+			detail:      followView("row-follow", "key-1"),
+			hookRowsErr: services.NewError(500, model.CodeInternal, "boom"),
+		}
+		svc := servicessessions.New(servicessessions.Config{
+			Clock:    clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+			Sessions: store, Instructions: store, Events: store, Holds: store, Log: logger,
+		})
+
+		view, _, err := svc.Get(context.Background(), "u", "row-follow")
+		require.NoError(t, err, "详情照常返回")
+		require.NotNil(t, view.Interject)
+		assert.False(t, view.Interject.Enabled)
+		assert.Empty(t, view.Interject.LocalSessionID)
+		assert.Nil(t, view.Interject.HoldUntil)
+		assert.Empty(t, view.Interject.HoldNoticeID)
+		assert.Contains(t, buf.String(), "level=WARN", "记一条 Warn 日志")
+		assert.Contains(t, buf.String(), "interject")
+	})
+}
+
+// TestGet_Interject_DeletedHookTokenNotInterjectable 接入码已被删除的本机行
+// （Token 用途查不到 → 空串）：与插话接口的 409 一致，详情判为不可插话，
+// 不去按会话键找别的 hooks 行。
+func TestGet_Interject_DeletedHookTokenNotInterjectable(t *testing.T) {
+	store := &fakeStore{
+		detail: &model.ClaudeSessionView{
+			ClaudeSession: model.ClaudeSession{ID: "local-deleted", SessionKey: "key-1", State: model.ClaudeSessionStateRunning},
+			TokenPurpose:  "",
+		},
+		hookRows: []model.ClaudeSession{{ID: "local-other", State: model.ClaudeSessionStateRunning}},
+	}
+	svc := servicessessions.New(servicessessions.Config{
+		Clock:    clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Sessions: store, Instructions: store, Events: store, Holds: store,
+	})
+
+	view, _, err := svc.Get(context.Background(), "u", "local-deleted")
+	require.NoError(t, err)
+	require.NotNil(t, view.Interject)
+	assert.False(t, view.Interject.Enabled, "接入码已删除的本机行不可插话")
+	assert.Empty(t, view.Interject.LocalSessionID)
+	assert.Zero(t, store.hookRowsCalls, "非只读行不按会话键找别处本机行")
+}
+
+// strings 引用占位（日志断言用）。
+var _ = strings.Contains
+
+// TestGet_Interject_FollowRowWithLocal 跟随行页面且同键有本机行：本机行 ID
+// 指向清单里最新的一条，状态按 EffectiveSessionState 校正。
+func TestGet_Interject_FollowRowWithLocal(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := &fakeStore{
+		detail: followView("row-follow", "key-1"),
+		hookRows: []model.ClaudeSession{
+			{ID: "local-new", State: model.ClaudeSessionStateIdle, CreatedAt: now},
+			{ID: "local-old", State: model.ClaudeSessionStateRunning, CreatedAt: now.Add(-time.Hour)},
+		},
+	}
+	svc := servicessessions.New(servicessessions.Config{
+		Clock:    clock.NewFake(now),
+		Sessions: store, Instructions: store, Events: store, Holds: store,
+	})
+
+	view, _, err := svc.Get(context.Background(), "u", "row-follow")
+	require.NoError(t, err)
+	require.NotNil(t, view.Interject)
+	assert.True(t, view.Interject.Enabled)
+	assert.Equal(t, "local-new", *localIDOf(view.Interject), "同键多行取最新一条")
+	assert.Equal(t, model.ClaudeSessionStateIdle, *stateOf(view.Interject))
+}
+
+// TestGet_Interject_FollowRowWithoutLocal 跟随行页面且同键没有本机行：
+// enabled=false，其余字段为空——没有 hook 就没有送达时机。
+func TestGet_Interject_FollowRowWithoutLocal(t *testing.T) {
+	store := &fakeStore{detail: followView("row-follow", "key-none")}
+	svc := servicessessions.New(servicessessions.Config{
+		Clock:    clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Sessions: store, Instructions: store, Events: store, Holds: store,
+	})
+
+	view, _, err := svc.Get(context.Background(), "u", "row-follow")
+	require.NoError(t, err)
+	require.NotNil(t, view.Interject)
+	assert.False(t, view.Interject.Enabled)
+	assert.Empty(t, view.Interject.LocalSessionID)
+	assert.Empty(t, view.Interject.State)
+	assert.Nil(t, view.Interject.HoldUntil)
+	assert.Empty(t, view.Interject.HoldNoticeID)
+}
+
+// TestGet_Interject_AgentRowNil 已接管的代理行（view_only=false）不适用：
+// 整块为 nil。
+func TestGet_Interject_AgentRowNil(t *testing.T) {
+	store := &fakeStore{detail: &model.ClaudeSessionView{
+		ClaudeSession: model.ClaudeSession{ID: "row-agent", State: model.ClaudeSessionStateRunning},
+		TokenPurpose:  model.APITokenPurposeAgent,
+	}}
+	svc := servicessessions.New(servicessessions.Config{
+		Clock:    clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Sessions: store, Instructions: store, Events: store, Holds: store,
+	})
+
+	view, _, err := svc.Get(context.Background(), "u", "row-agent")
+	require.NoError(t, err)
+	assert.Nil(t, view.Interject)
+}
+
+// TestGet_Interject_HoldsAbsent 缺省 Holds（最小装配）：enabled 照常判定，
+// hold_until 来自行上的 followup_until 照常给，hold_notice_id 恒空。
+func TestGet_Interject_HoldsAbsent(t *testing.T) {
+	store := &fakeStore{detail: hookView("local-1", "key-1", untilAt(time.Minute))}
+	svc := servicessessions.New(servicessessions.Config{
+		Clock:    clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Sessions: store, Instructions: store, Events: store,
+	})
+
+	view, _, err := svc.Get(context.Background(), "u", "local-1")
+	require.NoError(t, err)
+	require.NotNil(t, view.Interject)
+	assert.True(t, view.Interject.Enabled)
+	require.NotNil(t, view.Interject.HoldUntil, "hold_until 来自行上的 followup_until")
+	assert.Empty(t, view.Interject.HoldNoticeID, "缺省 Holds 时不给挂起提醒 ID")
+}
+
+// localIDOf / stateOf 取视图字段的指针（断言辅助）。
+func localIDOf(v *model.InterjectView) *string { return &v.LocalSessionID }
+func stateOf(v *model.InterjectView) *string   { return &v.State }

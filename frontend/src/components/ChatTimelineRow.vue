@@ -13,6 +13,7 @@ import type { DecisionBody } from '@/api/endpoints'
 import type { AgentMessage } from '@/api/schema'
 import { traceLabelKey } from '@/components/chatPermissions'
 import { rejectionReasonKey } from '@/components/agentRejections'
+import { interjectionPending, interjectionStatusKey } from '@/components/chatInterjectModel'
 import { isStoppedMarker, turnEndOf } from '@/components/chatTimeline'
 import type { TimelineItem } from '@/components/chatTimeline'
 import { isImageMessage } from '@/api/images'
@@ -33,6 +34,8 @@ const emit = defineEmits<{
   decide: [card: Extract<TimelineItem, { kind: 'card' }>, body: DecisionBody]
   // expandImage 点开图片气泡的全屏看图（面板持有一份打开状态与预览 URL）。
   expandImage: [message: AgentMessage, previewUrl: string | null]
+  // revoke 撤销一条排队中的插话（票 67）：接口调用在面板/工作台编排。
+  revoke: [id: string]
 }>()
 
 const { t } = useI18n({ useScope: 'global' })
@@ -84,6 +87,16 @@ const turnEndStopped = computed(() => {
 function onDecide(body: DecisionBody): void {
   if (props.item.kind === 'card') emit('decide', props.item, body)
 }
+
+// interjectStatus 插话气泡的状态行文案键；onRevoke 收窄判别联合再发事件。
+const interjectStatus = computed(() =>
+  props.item.kind === 'interject' ? interjectionStatusKey(props.item.item) : '',
+)
+
+function onRevoke(): void {
+  if (props.item.kind !== 'interject') return
+  emit('revoke', props.item.item.id)
+}
 </script>
 
 <template>
@@ -128,6 +141,29 @@ function onDecide(body: DecisionBody): void {
           ×
         </button>
       </template>
+    </span>
+  </div>
+
+  <!-- 插话气泡（票 67）：用户侧气泡 + 气泡外状态行；排队中的带“撤销”。
+       它不是会话正文，是“留给电脑上的对话”的一句话，状态从排队中到已
+       送达（按送达途径分两句）/已撤销/已过期。 -->
+  <div
+    v-else-if="props.item.kind === 'interject'"
+    class="session-chat__row session-chat__row--user"
+    data-testid="chat-interject"
+  >
+    <div class="session-chat__bubble session-chat__bubble--echo">
+      <span class="session-chat__echo-text">{{ props.item.item.text }}</span>
+    </div>
+    <span class="session-chat__echo-meta">
+      <span class="session-chat__echo-status" data-testid="chat-interject-status">{{ t(interjectStatus) }}</span>
+      <button
+        v-if="interjectionPending(props.item.item)"
+        type="button"
+        class="session-chat__echo-action"
+        data-testid="chat-interject-revoke"
+        @click="onRevoke"
+      >{{ t('chatInterject.revoke') }}</button>
     </span>
   </div>
 

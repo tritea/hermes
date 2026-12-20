@@ -150,6 +150,40 @@ func TestCommandGate_SetModelSignature(t *testing.T) {
 	}, 3*time.Second, 10*time.Millisecond, "篡改取值应再被拒一次")
 }
 
+// TestCommandPayload_InterjectSharedVector 票 67：插话载荷的共享向量（
+// agent/testdata/interject_signing_vector.json，与前端
+// canonical.spec.ts 对拍；改一边必须同步另一边）。输入键序故意乱序（text
+// 在前），规范化后按字典序落 session_row_id 在前；载荷固定两键——帧上即使
+// 误带 model/effort 也不进载荷。
+func TestCommandPayload_InterjectSharedVector(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "interject_signing_vector.json"))
+	require.NoError(t, err)
+	var vec struct {
+		Action           string         `json:"action"`
+		PayloadInput     map[string]any `json:"payload_input"`
+		CanonicalPayload string         `json:"canonical_payload"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &vec))
+	require.Equal(t, SignActionInterject, vec.Action, "动作名与代理常量一致")
+
+	rowID, _ := vec.PayloadInput["session_row_id"].(string)
+	text, _ := vec.PayloadInput["text"].(string)
+	frame := agentserver.Frame{
+		Type:         agentserver.FrameInstructionInterject,
+		SessionRowID: rowID,
+		Text:         text,
+		Model:        "sonnet", // 帧上误带的取值不得进载荷（插话载荷固定两键）
+	}
+	got, err := CanonicalJSON(commandPayloadOf(frame))
+	require.NoError(t, err)
+	assert.Equal(t, vec.CanonicalPayload, string(got))
+
+	// 签名串第三段是规范载荷的 sha256（hermes-cmd-v1\nfp\naction\nhash\nts\nnonce）。
+	msg, err := commandSigningString("fp-67", vec.Action, 1731500000, "nonce-67", commandPayloadOf(frame))
+	require.NoError(t, err)
+	assert.Contains(t, msg, sha256Hex(got), "签名串含规范载荷的 sha256")
+}
+
 // TestApprovalSignatureRequired 四档矩阵（票 24 验收）。
 func TestApprovalSignatureRequired(t *testing.T) {
 	assert.True(t, approvalSignatureRequired(SecuritySignAll, RiskGreen), "all 档连绿色批准都要签")

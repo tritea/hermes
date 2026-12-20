@@ -23,6 +23,8 @@ import zhCNImage from '@/i18n/locales/zh-CN.image'
 import zhCNProcess from '@/i18n/locales/zh-CN.process'
 import enUSView from '@/i18n/locales/en-US.view'
 import zhCNView from '@/i18n/locales/zh-CN.view'
+import enUSInterject from '@/i18n/locales/en-US.interject'
+import zhCNInterject from '@/i18n/locales/zh-CN.interject'
 
 // CJK 术语按子串匹配；拉丁词按整词边界匹配（避免误伤 consequence、
 // seconds 之类无关词）。pattern 命中即违规，why 说明白话替代词。
@@ -120,11 +122,24 @@ describe('主流程文案术语清零（票 18，spec 决策 27）', () => {
     ['en-US.follow', enUSFollow],
     ['zh-CN.view', zhCNView],
     ['en-US.view', enUSView],
+    ['zh-CN.interject', zhCNInterject],
+    ['en-US.interject', enUSInterject],
   ]
 
   it('分票文案模块（票 56/60/61/62/64 的新文件）同样不含术语词', () => {
     for (const [name, messages] of extraModules) {
       expect(violationsOf(messages), name).toEqual([])
     }
+  })
+
+  // 票 67 审查修复 5：英文撤销是祈使式、按钮名与实际一致、无未引用的词条。
+  it('插话文案（票 67）：英文用词与按钮一致，未引用词条已删', () => {
+    const zh = (zhCNInterject as { chatInterject: Record<string, string> }).chatInterject
+    const en = (enUSInterject as { chatInterject: Record<string, string> }).chatInterject
+    expect(en.revoke).toBe('Revoke')
+    expect(en.noteNoFollow).toContain('View progress')
+    expect(en.noteNoFollow).not.toContain('Follow along')
+    expect('takenOver' in zh).toBe(false)
+    expect('takenOver' in en).toBe(false)
   })
 })
