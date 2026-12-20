@@ -145,8 +145,12 @@ type Frame struct {
 	// 行当前没有任何 agent 消息时置 true，代理据此读取本机 transcript 把
 	// user/assistant 历史回填上传；行上已有消息不带（幂等：重复 resume 不
 	// 重复回填）。
-	ImportHistory bool     `json:"import_history,omitempty"`
-	Folders       []string `json:"folders,omitempty"` // whitelist.announce 的白名单目录
+	ImportHistory bool `json:"import_history,omitempty"`
+	// Unspawned 是 session.follow 的“从未起过进程”标记（票 65）：这条行是
+	// 只读跟随行，没有任何远程助手为它起过进程。代理据此不套用退出宽限
+	// 与观察期——它们是给自己的进程认领尾行用的，这里没有进程可认领。
+	Unspawned bool     `json:"unspawned,omitempty"`
+	Folders   []string `json:"folders,omitempty"` // whitelist.announce 的白名单目录
 	// 以下为票 58 的可选模型与推理强度字段（只增不改，线上形态见 api.md
 	// 第 7.1/7.2/8 节）。取值是 CLI 参数原样值：model 是 --model 的参数
 	// （档位别名或自定义全名；保留值 default = 不带参数），effort 是

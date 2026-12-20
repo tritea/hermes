@@ -59,6 +59,10 @@ type followEntry struct {
 	// notified 标记提示已插过（每条目一次；代理重启后服务端按提示行的固
 	// 定 uuid 再去重一次）。
 	notified bool
+	// unspawned 是 session.follow 带来的“从未起过进程”标记（票 65 的只读跟
+	// 随行）：只要本条目还没有见过本代理的进程，新增内容直接上传，不套用退
+	// 出宽限与观察期（那是给自己的进程认领尾行用的）。起过进程后自然失效。
+	unspawned bool
 	// syncing 是“排在同步队列里或正在同步”；synced 是“尾部同步成功过”。
 	// 同步没成功的条目（队列满被丢、读取失败）下次收到 session.follow 时补
 	// 排——否则它在代理重启前既不同步也没有监视器。
@@ -84,6 +88,7 @@ func (m *SessionManager) handleFollow(frame agentserver.Frame) {
 	entry, _ := m.registerFollow(frame.SessionRowID, frame.ClaudeSessionID, frame.Cwd)
 	m.mu.Lock()
 	entry.importHistory = frame.ImportHistory
+	entry.unspawned = entry.unspawned || (frame.Unspawned && entry.lastProc == nil)
 	m.enqueueFollowSyncLocked(entry)
 	m.mu.Unlock()
 }

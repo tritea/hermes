@@ -36,6 +36,7 @@ import { commandAuth, findProxyByTokenName, proxySigningStateOf, UNSIGNED_STATE 
 import type { ProxySigningState } from '@/security/sessionSigning'
 import { SIGN_ACTION_RESUME } from '@/security/signing'
 import { useChatDrawer } from '@/views/useChatDrawer'
+import { useChatViewFollow, waitForWritableDetail } from '@/views/useChatViewFollow'
 import { useRealtimeStore } from '@/stores/realtime'
 
 // WIDE_QUERY 桌面双栏断点：≥900px 双栏，窄屏单栏两态（票 45）。
@@ -127,6 +128,8 @@ const chatReady = computed(() => session.value !== null && !sessionMissing.value
 
 // isAgentSession 代理托管会话判定：composer 形态与顶部说明行的开关。
 const isAgentSession = computed(() => session.value?.source === 'agent')
+const viewOnly = computed(() => session.value?.view_only === true) // 票 65 只读跟随行
+const chatReadOnly = computed(() => !isAgentSession.value || viewOnly.value)
 
 // —— 分叉续开（票 15 / ADR-0014；票 48 A 起只读详情的接管目标）——
 const proxies = ref<AgentProxy[] | null>(null)
@@ -139,11 +142,15 @@ async function loadProxies(): Promise<void> {
   }
 }
 
+const { followSessionID, following, followTarget, view: viewProgress } = useChatViewFollow({
+  detail: () => session.value, proxies: () => proxies.value ?? [], t, toast: showToast, // 票 65 看进展
+})
+
 // forkTarget 分叉目标的纯判定：会话键缺与目录无法唯一命中一样按目标不明
 // 收——不出猜测性请求。
 const forkTarget = computed(() => {
   const detail = session.value
-  if (detail === null || isAgentSession.value) return { state: 'offline' as const, agentId: '' }
+  if (detail === null || (isAgentSession.value && !viewOnly.value)) return { state: 'offline' as const, agentId: '' }
   if (detail.session_key === undefined || detail.session_key === '') return { state: 'ambiguous' as const, agentId: '' }
   return pickForkAgent(proxies.value ?? [], detail.cwd ?? '')
 })
@@ -226,7 +233,11 @@ async function continueOnComputer(): Promise<void> {
       ...(effort !== '' ? { effort } : {}),
       auth,
     })
-    await router.replace(`/chat/${resumeTargetId(created.claude_session_id, sessionID.value)}`)
+    const targetID = resumeTargetId(created.claude_session_id, sessionID.value)
+    await router.replace(`/chat/${targetID}`)
+    if (chatReadOnly.value || targetID === sessionID.value) {
+      await waitForWritableDetail(targetID, () => sessionID.value === targetID, (detail) => { session.value = detail })
+    }
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('agentPanel.resumeFailed'))
   } finally {
@@ -253,7 +264,7 @@ function onPendingChange(count: number): void {
 // mainStateKey 主区头部徽标的文案键：pending 权限优先于会话状态；封闭
 // 词汇内才给，未知或未选会话不给徽标。
 const mainStateKey = computed(() => {
-  if (session.value === null) return null
+  if (session.value === null || viewOnly.value) return null
   if (pendingPerms.value > 0) return 'sessions.chatAwaitingApproval'
   return stateLabelKey(session.value.state)
 })
@@ -288,6 +299,7 @@ const hasSessionModelChoice = computed(
 const showModelSwitch = computed(
   () =>
     isAgentSession.value &&
+    !viewOnly.value &&
     offersModels(sessionProxy.value) &&
     (!agentOffline.value || hasSessionModelChoice.value),
 )
@@ -548,10 +560,11 @@ watch(
             class="chat-workspace__chat"
             full-height
             :sessionID="sessionID"
+            :messagesSessionID="followSessionID || sessionID"
             :running="session?.state === 'running'"
             :ended="session?.state === 'ended'"
             :remote="isAgentSession"
-            :read-only="!isAgentSession"
+            :read-only="chatReadOnly"
             :agent-offline="agentOffline"
             :paused="sessionPaused"
             :signing="signingState"
@@ -561,8 +574,10 @@ watch(
             :effort="session?.effort ?? ''"
             @pending-change="onPendingChange"
           >
-            <template v-if="!isAgentSession" #composer>
-              <ChatHookContinue :target="forkTarget" :busy="takingOver" @continue="continueOnComputer" />
+            <template v-if="chatReadOnly" #composer>
+              <ChatHookContinue :target="forkTarget" :busy="takingOver" :follow="followTarget" :following="following"
+                :variant="viewOnly ? 'view' : 'hook'" @view="viewProgress" @continue="continueOnComputer"
+              />
             </template>
           </SessionChatPanel>
         </template>

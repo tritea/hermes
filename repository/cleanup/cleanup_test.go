@@ -286,3 +286,86 @@ func TestErrorPathsWhenDatabaseClosed(t *testing.T) {
 	_, err = h.Store.DeleteAuditBefore(ctx, before)
 	require.Error(t, err)
 }
+
+// TestDeleteEndedSessionsBefore_ViewOnlyRows 票 65 的清理规则：(1) 关联本机行
+// 的只读跟随行与原本机行同寿——本机行到期时一并删除（先删消息再删行）；
+// (2) 本机行还在跑时它再老也留着；(3) 没有关联的只读跟随行按普通规则到期
+// 删除；(4) 已接管（view_only=false、保留 follows_session_id）的远程行不
+// 会被原本机行的到期连带删掉。
+func TestDeleteEndedSessionsBefore_ViewOnlyRows(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	now := baseTime
+	old := now.Add(-31 * 24 * time.Hour)
+
+	seed := func(id, state string, viewOnly bool, follows string, createdAt, endedAt time.Time) {
+		t.Helper()
+		s := model.ClaudeSession{
+			ID: id, UserID: "u1", APITokenID: "t-" + id, SessionKey: id,
+			ProjectName: "demo", CWD: `C:/work/demo`,
+			State: state, FirstSeenAt: createdAt, CreatedAt: createdAt,
+			ViewOnly: viewOnly, FollowsSessionID: follows,
+		}
+		if !endedAt.IsZero() {
+			at := endedAt
+			s.EndedAt = &at
+		}
+		require.NoError(t, h.DB.Create(&s).Error)
+	}
+	seedMsg := func(sessionID string, seq int64) {
+		t.Helper()
+		m := model.AgentMessage{
+			ID:              fmt.Sprintf("msg-%s-%d", sessionID, seq),
+			ClaudeSessionID: sessionID, Seq: seq,
+			Role: model.AgentMessageRoleAssistant, ContentType: model.AgentMessageContentTypeText,
+			Text: []byte("消息"), CreatedAt: old,
+		}
+		require.NoError(t, h.DB.Create(&m).Error)
+	}
+
+	// (1) 到期的本机行 + 它的跟随行（跟随行自己创建/结束都很新，仍随本机行删）。
+	seed("local-expired", model.ClaudeSessionStateEnded, false, "", old, old.Add(time.Hour))
+	seed("follow-expired", model.ClaudeSessionStateEnded, true, "local-expired", now, now)
+	seedMsg("follow-expired", 1)
+	seedMsg("follow-expired", 2)
+	// (2) 还在跑的本机行 + 它的老跟随行：都留下。
+	seed("local-live", model.ClaudeSessionStateRunning, false, "", old, time.Time{})
+	seed("follow-live", model.ClaudeSessionStateEnded, true, "local-live", old, old)
+	// (3) 无关联的老跟随行：没再同步过的按普通规则到期删除。
+	seed("follow-unattached", model.ClaudeSessionStateEnded, true, "", old, old)
+	seedMsg("follow-unattached", 1)
+	// (3b) 无关联、建行与结束都很老但最近仍在同步的跟随行：按最后一次同步
+	// 计算寿命，未满 30 天保留（票 65 审查）。
+	seed("follow-synced", model.ClaudeSessionStateEnded, true, "", old, old)
+	// (4) 已接管（view_only=false、保留 follows_session_id）且仍新的远程行：
+	// 不随本机行到期被连带删除。
+	seed("remote-taken-over", model.ClaudeSessionStateEnded, false, "local-expired", now, now)
+	seedMsg("remote-taken-over", 1)
+	// 关联本机行的跟随行即使最近还在同步（last_event_at 很新），寿命仍跟
+	// 原本机行走：本机行到期它照样删，本机行还在跑它照样留。
+	require.NoError(t, h.DB.Model(&model.ClaudeSession{}).
+		Where("id IN ?", []string{"follow-expired", "follow-live", "follow-synced"}).
+		Update("last_event_at", now).Error)
+
+	n, err := h.Store.DeleteEndedSessionsBefore(ctx, now)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), n, "删除本机行、其跟随行与无关联跟随行共三行")
+
+	var remaining []model.ClaudeSession
+	require.NoError(t, h.DB.Order("id").Find(&remaining).Error)
+	ids := make([]string, 0, len(remaining))
+	for _, r := range remaining {
+		ids = append(ids, r.ID)
+	}
+	assert.Equal(t, []string{"follow-live", "follow-synced", "local-live", "remote-taken-over"}, ids)
+
+	var msgs []model.AgentMessage
+	require.NoError(t, h.DB.Order("claude_session_id, seq").Find(&msgs).Error)
+	msgSessions := map[string]int{}
+	for _, m := range msgs {
+		msgSessions[m.ClaudeSessionID]++
+	}
+	assert.Zero(t, msgSessions["follow-expired"], "跟随行的消息一并删除")
+	assert.Zero(t, msgSessions["follow-unattached"], "无关联跟随行的消息一并删除")
+	assert.Equal(t, 1, msgSessions["remote-taken-over"], "已接管的远程行消息保留")
+}

@@ -20,6 +20,9 @@ type SessionStateWriter interface {
 	// UpdateAgentSessionState 更新属主一行会话：claude 会话键（分叉续开后
 	// 的新 ID 落到 targetRow，ADR-0014）、映射后的状态与结束时间点（nil 不动）。
 	UpdateAgentSessionState(ctx context.Context, userID, rowID, sessionKey, state string, endedAt *time.Time) error
+	// UpdateAgentSessionStateFromViewOnly 是只读跟随行第一次起进程时的合并
+	// 更新（票 65 审查）：去掉 view_only、同步标题与写新状态合并为一次更新。
+	UpdateAgentSessionStateFromViewOnly(ctx context.Context, userID, rowID, sessionKey, state string, endedAt *time.Time, title *string) error
 	// EndActiveSessionsByToken 把一个代理 Token 名下未结束的会话标记结束：
 	// 代理连接下线时“web 显示离线”（票 02 验收）。返回被结束的行（票 35：
 	// 离线结束要对每行发布 agent.session_ended，发布方需要行 ID 与属主）。
@@ -48,8 +51,9 @@ func (s *Service) handleSessionState(ctx context.Context, tok model.APIToken, fr
 		return nil // 防御分支：封闭词汇已在上面拦下
 	}
 	prior := ""
+	var existing *model.ClaudeSession
 	if s.sessions != nil {
-		existing, err := s.sessions.GetOwnedSession(ctx, tok.UserID, frame.SessionRowID)
+		row, err := s.sessions.GetOwnedSession(ctx, tok.UserID, frame.SessionRowID)
 		if err != nil {
 			if errors.Is(err, model.ErrNotFound) {
 				// 行不存在或不属该属主：不给代理探测别人会话的通道。
@@ -59,14 +63,29 @@ func (s *Service) handleSessionState(ctx context.Context, tok model.APIToken, fr
 				"token_id", tok.ID, "row_id", frame.SessionRowID, "err", err)
 			return &Frame{Type: FrameError, Error: "internal", Received: FrameSessionState}
 		}
-		prior = existing.State
+		existing = row
+		prior = row.State
 	}
 	var endedAt *time.Time
 	if ended {
 		t := s.clock.Now()
 		endedAt = &t
 	}
-	err := s.states.UpdateAgentSessionState(ctx, tok.UserID, frame.SessionRowID, frame.ClaudeSessionID, rowState, endedAt)
+	// 票 65：只读跟随行第一次收到代理上报的非 ended 状态（接管起进程）——
+	// 去 view_only、同步本机行当前标题与写新状态合并成一次更新，避免两步
+	// 之间失败留下“view_only 为假且已结束”的空白远程对话。ended 重报
+	// （spawn 失败/退出）不清标记，失败的接管不留痕。
+	clearViewOnly := existing != nil && existing.ViewOnly && rowState != model.ClaudeSessionStateEnded
+	var updateErr error
+	if clearViewOnly {
+		title := s.localTitleForFollow(ctx, tok, existing)
+		updateErr = s.states.UpdateAgentSessionStateFromViewOnly(ctx, tok.UserID,
+			frame.SessionRowID, frame.ClaudeSessionID, rowState, endedAt, title)
+	} else {
+		updateErr = s.states.UpdateAgentSessionState(ctx, tok.UserID,
+			frame.SessionRowID, frame.ClaudeSessionID, rowState, endedAt)
+	}
+	err := updateErr
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			// 行不存在或不属该属主：不给代理探测别人会话的通道。
@@ -89,6 +108,23 @@ func (s *Service) handleSessionState(ctx context.Context, tok model.APIToken, fr
 		s.publishAgentSessionEnded(ctx, tok.UserID, frame.SessionRowID)
 	}
 	return nil
+}
+
+// localTitleForFollow 取只读跟随行指向的本机行当前标题（票 65）：有指向时
+// 读本机行标题一并抄过来；没有指向或读取失败返回 nil（读取失败只记日志）。
+func (s *Service) localTitleForFollow(ctx context.Context, tok model.APIToken, existing *model.ClaudeSession) *string {
+	if existing.FollowsSessionID == "" || s.sessions == nil {
+		return nil
+	}
+	local, err := s.sessions.GetOwnedSession(ctx, tok.UserID, existing.FollowsSessionID)
+	if err != nil {
+		s.log.Warn("failed to load local session title for clearing view_only",
+			"token_id", tok.ID, "row_id", existing.ID,
+			"local_row_id", existing.FollowsSessionID, "err", err)
+		return nil
+	}
+	title := local.Title
+	return &title
 }
 
 // shouldNotifySessionEnded 报告一次状态迁移是否意味着“会话被服务端/代理

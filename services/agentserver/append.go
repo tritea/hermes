@@ -174,16 +174,27 @@ func (s *Service) handleAppend(ctx context.Context, tok model.APIToken, frame Fr
 		}
 		return nil
 	})
-	if err == nil && maxSeq > 0 && s.bus != nil {
-		// 提交后唤醒等待中的长轮询。agent.message 与消息在同一事务里写入，
-		// userfeed 只在没有外层事务时才发提交后唤醒——这里不发的话，没有
-		// 流式增量顺带唤醒的消息（电脑上的窗口写入、跟随的尾部同步）要等
-		// 这一轮 25 秒的长轮询到期才会到网页（票 64）。
-		s.bus.Publish(tok.UserID, realtime.Event{
-			Type:    string(model.UserEventAgentMessage),
-			RefID:   frame.ClaudeSessionID,
-			Payload: map[string]any{"claude_session_id": frame.ClaudeSessionID, "max_seq": maxSeq},
-		})
+	if err == nil && maxSeq > 0 {
+		// 票 65 审查：只读跟随行有新消息落库后刷新 last_event_at——无关联的
+		// 跟随行按“最后一次同步 30 天后”清理（会话行的 ended_at 是建行时刻，
+		// 不会随同步推进）。失败只记日志：消息已提交，不因此回错误帧。
+		if s.sessionAdmin != nil {
+			if err := s.sessionAdmin.TouchViewOnlySessionLastEventAt(ctx, tok.UserID, frame.ClaudeSessionID, s.clock.Now()); err != nil {
+				s.log.Warn("failed to touch view-only session last_event_at",
+					"token_id", tok.ID, "session_id", frame.ClaudeSessionID, "err", err)
+			}
+		}
+		if s.bus != nil {
+			// 提交后唤醒等待中的长轮询。agent.message 与消息在同一事务里写入，
+			// userfeed 只在没有外层事务时才发提交后唤醒——这里不发的话，没有
+			// 流式增量顺带唤醒的消息（电脑上的窗口写入、跟随的尾部同步）要等
+			// 这一轮 25 秒的长轮询到期才会到网页（票 64）。
+			s.bus.Publish(tok.UserID, realtime.Event{
+				Type:    string(model.UserEventAgentMessage),
+				RefID:   frame.ClaudeSessionID,
+				Payload: map[string]any{"claude_session_id": frame.ClaudeSessionID, "max_seq": maxSeq},
+			})
+		}
 	}
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {

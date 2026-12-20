@@ -264,6 +264,11 @@ func (s *Service) SendMessage(ctx context.Context, userID, rowID, text string, c
 	if err != nil {
 		return err
 	}
+	// 票 65 审查：只读跟随行不能被直接发话（无进程的行会自动续开起进程，
+	// 绕过“在电脑上继续”的确认）；接管只走 session.resume。
+	if row != nil && row.ViewOnly {
+		return readOnlyFollowErr()
+	}
 	if !ok || !s.registry.Online(row.APITokenID) {
 		return offlineErr()
 	}

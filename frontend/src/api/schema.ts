@@ -426,6 +426,11 @@ export const sessionDetailSchema = sessionSummarySchema.extend({
   queued_instructions: z.number(),
   first_seen_at: z.string().optional(),
   ended_at: z.string().nullable().optional(),
+  // 票 65：只读跟随行（view_only=true，电脑条目或本机行看进展建的行）与
+  // 关联的跟随行 ID（仅本机行：其跟随行 ID；没有则 null）。旧服务端缺键按
+  // false / null 收，存量手写 fixture 才能省略。
+  view_only: z.boolean().default(false).optional(),
+  follow_session_id: z.string().nullable().default(null).optional(),
 })
 
 export const sessionsListSchema = z.object({

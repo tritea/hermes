@@ -54,6 +54,18 @@ type AgentSessionAdmin interface {
 	// ListAgentSessionRowsByToken 列出一个代理 Token 名下 cwd 非空的全部
 	// 会话行（票 64：认证通过后按行下发 session.follow 的清单来源）。
 	ListAgentSessionRowsByToken(ctx context.Context, tokenID string) ([]model.ClaudeSession, error)
+	// GetViewOnlyRowOfLocal 取属主某代理 Token 名下指向某本机行的只读跟随
+	// 行（票 65）；查不到返回 model.ErrNotFound。
+	GetViewOnlyRowOfLocal(ctx context.Context, userID, tokenID, localRowID string) (*model.ClaudeSession, error)
+	// GetViewOnlyRowByKey 取属主某代理 Token 名下某会话键的只读跟随行
+	// （票 65，电脑条目的入口）；查不到返回 model.ErrNotFound。
+	GetViewOnlyRowByKey(ctx context.Context, userID, tokenID, sessionKey string) (*model.ClaudeSession, error)
+	// CreateViewOnlyRow 插入只读跟随行（票 65）：撞唯一键时回读既有行并返回
+	// created=false（不改既有行）。
+	CreateViewOnlyRow(ctx context.Context, row *model.ClaudeSession) (*model.ClaudeSession, bool, error)
+	// TouchViewOnlySessionLastEventAt 刷新只读跟随行的 last_event_at（票 65
+	// 审查：messages.append 落库后调用；非只读行不动）。
+	TouchViewOnlySessionLastEventAt(ctx context.Context, userID, rowID string, at time.Time) error
 }
 
 // AgentProxy 是代理面板的一行（api.md 第 7 节 GET /agent/proxies）：

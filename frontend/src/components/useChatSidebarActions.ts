@@ -6,10 +6,12 @@
 import { ref } from 'vue'
 import { showConfirmDialog } from 'vant'
 import { ApiError } from '@/api/client'
+import { followLocalSession } from '@/api/agentFollow'
 import { interruptSession, resumeAgentSession, stopAllAgentSessions, stopSession } from '@/api/endpoints'
 import type { AgentProxy } from '@/api/schema'
 import { resumablePageCache } from '@/components/chatSidebarCache'
 import type { SidebarRowView } from '@/components/chatSidebarModel'
+import { pickFollowAgent } from '@/components/chatViewModel'
 import { resumeTargetId } from '@/components/agentPanelModel'
 import { modelForWire, resumePayload } from '@/security/commandPayload'
 import { commandAuth, proxySigningStateOf } from '@/security/sessionSigning'
@@ -218,6 +220,33 @@ export function useChatSidebarActions(deps: ChatSidebarActionsDeps) {
     if (actionRow.value !== null) void resumeRow(actionRow.value, 'fork')
   }
 
+  // viewRow 看进展（票 65）：电脑条目按会话键 + 目录请远程助手只读跟随，
+  // 不起进程、不要签名；成功后收起面板并进入跟随行工作台（离线也进入，
+  // 页面给离线提示），失败 toast 服务端消息。
+  async function viewRow(): Promise<void> {
+    const row = actionRow.value
+    const item = row?.resumable ?? null
+    const proxy = deps.selectedProxy()
+    if (row === null || row.kind !== 'computer' || item === null || proxy === undefined || actionBusy.value) return
+    const folder = item.folder !== undefined && item.folder !== '' ? item.folder : actionFolder.value
+    const target = pickFollowAgent([proxy], folder)
+    if (target.state !== 'ready' || target.agentId === '') return
+    actionBusy.value = true
+    try {
+      const result = await followLocalSession({
+        agent_id: target.agentId,
+        session_key: item.session_id,
+        cwd: folder,
+      })
+      closeAction()
+      deps.openSession(result.follow_session_id)
+    } catch (err) {
+      deps.toast(err instanceof ApiError ? err.message : deps.t('chatView.failed'))
+    } finally {
+      actionBusy.value = false
+    }
+  }
+
   return {
     stoppingIds,
     stoppedIds,
@@ -234,5 +263,6 @@ export function useChatSidebarActions(deps: ChatSidebarActionsDeps) {
     continueRow,
     takeoverRow,
     forkRow,
+    viewRow,
   }
 }

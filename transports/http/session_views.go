@@ -366,11 +366,19 @@ func sessionView(v *model.ClaudeSessionView) gin.H {
 	}
 }
 
-// sessionDetailView 拼详情：列表条目加排队指令数与首见/结束时间点。
+// sessionDetailView 拼详情：列表条目加排队指令数与首见/结束时间点，以及
+// 票 65 的只读跟随字段：view_only（布尔，缺省 false）与 follow_session_id
+// （仅本机行：其跟随行 ID；没有或代理行为 null）。
 func sessionDetailView(v *model.ClaudeSessionView, queued int64) gin.H {
 	body := sessionView(v)
 	body["queued_instructions"] = queued
 	body["first_seen_at"] = v.ClaudeSession.FirstSeenAt.UTC().Format(time.RFC3339)
 	body["ended_at"] = timeStrOf(v.ClaudeSession.EndedAt)
+	body["view_only"] = v.ClaudeSession.ViewOnly
+	if v.FollowSessionID != "" {
+		body["follow_session_id"] = v.FollowSessionID
+	} else {
+		body["follow_session_id"] = nil
+	}
 	return body
 }

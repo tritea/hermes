@@ -14,6 +14,7 @@ import { ApiError } from '@/api/client'
 import { StreamEventType } from '@/api/schema'
 import type { SessionDetail, StreamEvent } from '@/api/schema'
 import * as endpoints from '@/api/endpoints'
+import { followLocalSession } from '@/api/agentFollow'
 import {
   agentMessageEvent,
   agentSessionEndedEvent,
@@ -44,6 +45,9 @@ vi.mock('@/api/endpoints', () => ({
   resumeAgentSession: vi.fn(),
   stopAllAgentSessions: vi.fn(),
 }))
+
+// 票 65：看进展走独立的 agentFollow 模块（新端点不在 endpoints.ts）。
+vi.mock('@/api/agentFollow', () => ({ followLocalSession: vi.fn() }))
 
 // vant 只替身 showToast 与 showConfirmDialog（jsdom 里两者都异步挂载，节点
 // 断言不稳；后者是接管确认弹窗）：组件全量照旧装配。
@@ -95,6 +99,7 @@ const listAgentFolders = vi.mocked(endpoints.listAgentFolders)
 const listResumableSessions = vi.mocked(endpoints.listResumableSessions)
 const listAgentDirs = vi.mocked(endpoints.listAgentDirs)
 const stopAllAgentSessions = vi.mocked(endpoints.stopAllAgentSessions)
+const followLocalSessionMock = vi.mocked(followLocalSession)
 
 enableAutoUnmount(afterEach)
 
@@ -125,6 +130,8 @@ beforeEach(() => {
   listResumableSessions.mockResolvedValue({ items: [], total: 0, offset: 0, limit: 50 })
   listAgentDirs.mockResolvedValue({ items: [], total: 0, offset: 0, limit: 50 })
   stopAllAgentSessions.mockResolvedValue({ stopped: 0 })
+  followLocalSessionMock.mockReset()
+  followLocalSessionMock.mockResolvedValue({ follow_session_id: 'follow-row-1', online: true })
 })
 
 afterEach(() => {
@@ -362,6 +369,107 @@ describe('hook 会话只读（票 48 A）', () => {
 
     expect(wrapper.find('[data-testid="hook-continue"]').attributes('disabled')).toBeDefined()
     expect(wrapper.find('[data-testid="hook-continue-hint"]').exists()).toBe(true)
+  })
+
+  // 票 65：本机对话页面上的“看进展”——按本机行 ID 请远程助手只读跟随，
+  // 成功后消息改从跟随行拉，页面地址不变。
+  it('本机行页面点“看进展”：面板改从跟随行拉消息，详情带跟随行 ID 时初值即生效', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(hookDetail({ follow_session_id: 'follow-row-0' }))
+    followLocalSessionMock.mockResolvedValue({ follow_session_id: 'follow-row-1', online: true })
+    const wrapper = mountWorkspace()
+    await flush()
+
+    // 详情已带 follow_session_id（之前看过进展）：挂载即按跟随行拉消息。
+    expect(listSessionMessages).toHaveBeenCalledWith('follow-row-0', 0, 100)
+    const viewButton = wrapper.find('[data-testid="hook-view"]')
+    expect(viewButton.exists()).toBe(true)
+    expect(viewButton.text()).toBe('看进展')
+    expect(viewButton.attributes('disabled')).toBeUndefined()
+
+    listSessionMessages.mockClear()
+    listSessionMessages.mockResolvedValue({ messages: [], has_more: false })
+    await viewButton.trigger('click')
+    await flush()
+
+    expect(followLocalSessionMock).toHaveBeenCalledWith({ agent_id: 'agent-1', local_session_id: 'sess-a' })
+    expect(listSessionMessages).toHaveBeenCalledWith('follow-row-1', 0, 100)
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(replaceMock).not.toHaveBeenCalled()
+  })
+
+  // 票 65：电脑条目的跟随行工作台——只读跟随形态（无输入框、无状态徽标与
+  // 模型芯片、说明换跟随页文案）；接管命中当前行并显式重拉详情后原地变成
+  // 普通远程对话。
+  it('view_only 详情：只读跟随形态；接管成功后原地重拉成普通远程对话', async () => {
+    stubWide(true)
+    listAgentProxies.mockResolvedValue([proxyRow({ models: [{ id: 'sonnet', label: 'Sonnet' }] })])
+    const viewOnlyDetail = detailRow({
+      id: 'sess-a',
+      source: 'agent',
+      view_only: true,
+      session_key: 'claude-key-a',
+      cwd: 'C:/work',
+      state: 'ended',
+      token_name: '工作机',
+    })
+    const normalDetail = detailRow({
+      id: 'sess-a',
+      source: 'agent',
+      view_only: false,
+      session_key: 'claude-key-a',
+      cwd: 'C:/work',
+      state: 'running',
+      token_name: '工作机',
+    })
+    // 接管成功后服务器要等代理第一次上报非 ended 状态才清 view_only：前几次
+    // 重读仍回只读，之后才回可写——页面要有界地重读直到变成普通对话。
+    getClaudeSession
+      .mockResolvedValueOnce(viewOnlyDetail)
+      .mockResolvedValueOnce(viewOnlyDetail)
+      .mockResolvedValueOnce(viewOnlyDetail)
+      .mockResolvedValueOnce(normalDetail)
+    resumeAgentSession.mockResolvedValue({ claude_session_id: 'sess-a' })
+    showConfirmDialogMock.mockResolvedValueOnce('confirm')
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-main-state"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-model-chip"]').exists()).toBe(false)
+    const readonly = wrapper.find('[data-testid="hook-readonly"]')
+    expect(readonly.text()).toContain('这里显示的是电脑上这条对话的最新内容')
+    expect(readonly.text()).not.toContain('审批卡照旧显示')
+    expect(readonly.text()).not.toContain('同意或拒绝')
+    expect(readonly.text()).not.toContain('本机记录')
+    expect(wrapper.find('[data-testid="hook-continue"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.find('[data-testid="hook-continue"]').trigger('click')
+    await flush()
+
+    expect(resumeAgentSession).toHaveBeenLastCalledWith({
+      agent_id: 'agent-1',
+      session_id: 'claude-key-a',
+      folder: 'C:/work',
+      mode: 'takeover',
+      auth: undefined,
+    })
+    expect(replaceMock).toHaveBeenLastCalledWith('/chat/sess-a')
+    // 同地址 replace 不触发路由 watch：第一次重读仍只读，页面保持只读形态。
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-main-state"]').exists()).toBe(false)
+
+    await new Promise((resolve) => setTimeout(resolve, 550))
+    await flush()
+    expect(wrapper.find('[data-testid="chat-input"]').exists(), '第二次重读仍只读').toBe(false)
+
+    await new Promise((resolve) => setTimeout(resolve, 550))
+    await flush()
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-main-state"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-model-chip"]').exists()).toBe(true)
+    expect(getClaudeSession).toHaveBeenCalledTimes(4)
   })
 
   it('助手面板拉取失败（旧服务端 404）：动作禁用但不打断布局', async () => {

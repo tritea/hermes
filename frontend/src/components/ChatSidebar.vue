@@ -34,6 +34,7 @@ import { useChatSidebarTree } from '@/components/useChatSidebarTree'
 import { useChatSidebarActions } from '@/components/useChatSidebarActions'
 import { useChatOpenGroup, resetOpenGroupCache } from '@/components/useChatOpenGroup'
 import { onlineAgents, proxyDisplayName } from '@/components/agentPanelModel'
+import { pickFollowAgent } from '@/components/chatViewModel'
 
 const props = defineProps<{
   // currentId 当前打开的会话行 ID（已知行高亮）。
@@ -190,6 +191,12 @@ const actions = useChatSidebarActions({
     openGroup.hideUntilRefresh(rowId, END_REFRESH_DELAY_MS)
   },
 })
+
+// followTarget 看进展目标（票 65）：动作者面板按选中助手与动作所在目录
+// 判定（允许的文件夹命中、离线也可选；多助手/目录越界时禁用并说明）。
+const followTarget = computed(() =>
+  pickFollowAgent(selectedProxy.value === undefined ? [] : [selectedProxy.value], actions.actionFolder.value),
+)
 
 // —— 数据加载：会话第一页、代理、文件夹索引 ——
 
@@ -531,9 +538,12 @@ onMounted(() => {
     <ChatActionPanel
       :row="actions.actionRow.value"
       :busy="actions.actionBusy.value"
+      :follow-target="followTarget"
+      :agent-online="selectedProxy?.online === true"
       @continue="actions.continueRow"
       @takeover="actions.takeoverRow"
       @fork="actions.forkRow"
+      @view="actions.viewRow"
       @close="actions.closeAction"
     />
     <ChatNewConversationPanel :open="newOpen" :agents="onlineList" @close="newOpen = false" @created="onCreated" />

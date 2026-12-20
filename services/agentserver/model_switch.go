@@ -121,6 +121,11 @@ func (s *Service) SwitchSessionModel(ctx context.Context, userID, rowID string, 
 	if err != nil {
 		return nil, err
 	}
+	// 票 65 审查：只读跟随行不能切换模型（可能触发自动续开起进程）；
+	// 接管只走 session.resume。
+	if row != nil && row.ViewOnly {
+		return nil, readOnlyFollowErr()
+	}
 	if !ok || !s.registry.Online(row.APITokenID) {
 		return nil, offlineErr()
 	}

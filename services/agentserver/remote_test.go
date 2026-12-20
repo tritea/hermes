@@ -142,6 +142,111 @@ func (f *fakeSessionRepo) CountRunningSessionsByTokens(_ context.Context, _ stri
 	return map[string]int64{}, nil
 }
 
+// GetViewOnlyRowOfLocal 票 65：按 (属主, 代理 Token, follows_session_id,
+// view_only=true) 取只读跟随行。
+func (f *fakeSessionRepo) GetViewOnlyRowOfLocal(_ context.Context, userID, tokenID, localRowID string) (*model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, row := range f.rows {
+		if row.UserID == userID && row.APITokenID == tokenID && row.FollowsSessionID == localRowID && row.ViewOnly {
+			out := row
+			return &out, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+// GetViewOnlyRowByKey 票 65：按 (属主, 代理 Token, session_key, view_only=true)
+// 取电脑条目的只读跟随行。
+func (f *fakeSessionRepo) GetViewOnlyRowByKey(_ context.Context, userID, tokenID, sessionKey string) (*model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, row := range f.rows {
+		if row.UserID == userID && row.APITokenID == tokenID && row.SessionKey == sessionKey && row.ViewOnly {
+			out := row
+			return &out, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+// CreateViewOnlyRow 票 65：撞唯一键 (api_token_id, session_key, agent_id) 时
+// 返回既有行与 created=false，不改既有行。
+func (f *fakeSessionRepo) CreateViewOnlyRow(_ context.Context, row *model.ClaudeSession) (*model.ClaudeSession, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, existing := range f.rows {
+		if existing.APITokenID == row.APITokenID && existing.SessionKey == row.SessionKey && existing.AgentID == row.AgentID {
+			out := existing
+			return &out, false, nil
+		}
+	}
+	f.rows[row.ID] = *row
+	out := *row
+	return &out, true, nil
+}
+
+// FollowRowIDOfLocal 票 65：按 follows_session_id 找跟随行 ID，没有回空串。
+func (f *fakeSessionRepo) FollowRowIDOfLocal(_ context.Context, userID, localRowID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, row := range f.rows {
+		if row.UserID == userID && row.FollowsSessionID == localRowID {
+			return row.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// ClearViewOnly 票 65：清只读标记，title 非空指针时同写；不存在回 ErrNotFound。
+func (f *fakeSessionRepo) ClearViewOnly(_ context.Context, userID, rowID string, title *string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row, ok := f.rows[rowID]
+	if !ok || row.UserID != userID {
+		return model.ErrNotFound
+	}
+	row.ViewOnly = false
+	if title != nil {
+		row.Title = *title
+	}
+	f.rows[rowID] = row
+	return nil
+}
+
+// TouchViewOnlySessionLastEventAt 票 65 审查：只读行刷新 last_event_at。
+func (f *fakeSessionRepo) TouchViewOnlySessionLastEventAt(_ context.Context, userID, rowID string, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row, ok := f.rows[rowID]
+	if !ok || row.UserID != userID || !row.ViewOnly {
+		return nil
+	}
+	t := at
+	row.LastEventAt = &t
+	f.rows[rowID] = row
+	return nil
+}
+
+// rowByID 取一行副本（票 65 用例断言落行字段用）。
+func (f *fakeSessionRepo) rowByID(rowID string) (model.ClaudeSession, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row, ok := f.rows[rowID]
+	return row, ok
+}
+
+// rowsSnapshot 返回全部行的副本（按 ID 排序的前置：调用方自己比对）。
+func (f *fakeSessionRepo) rowsSnapshot() map[string]model.ClaudeSession {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]model.ClaudeSession, len(f.rows))
+	for id, row := range f.rows {
+		out[id] = row
+	}
+	return out
+}
+
 // ListAgentSessionRowsByToken 返回该 Token 名下 cwd 非空的全部行，按
 // created_at 升序（票 64：follow 帧清单的假实现）；errListRows 非空时返回
 // 注入错误（follow 的失败路径用例）。

@@ -246,6 +246,12 @@ func (w *transcriptWatcher) directMode() bool {
 	m := w.mgr
 	m.mu.Lock()
 	exitAt := w.entry.exitAt
+	// 从未起过进程的只读条目（票 65）：没有进程可认领，不存在“自己进程的
+	// 尾行”，从第一拍起就是直传。
+	if w.entry.unspawned && w.entry.lastProc == nil {
+		m.mu.Unlock()
+		return true
+	}
 	m.mu.Unlock()
 	if exitAt.IsZero() {
 		return false

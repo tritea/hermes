@@ -67,6 +67,9 @@ const props = withDefaults(
     // 与服务器下发的帧保持一致）。
     model?: string
     effort?: string
+    // 票 65：消息拉取、实时事件匹配、时间线行与取图用的会话 ID（缺省 =
+    // sessionID；本机对话页看进展后指向跟随行；权限卡/发送/打断仍用本机行）。
+    messagesSessionID?: string
   }>(),
   {
     ended: false,
@@ -79,6 +82,7 @@ const props = withDefaults(
     switching: false,
     model: '',
     effort: '',
+    messagesSessionID: '',
     signing: () => ({ proxyFP: '', requireSigned: '', paired: false, blocked: false, needsHTTPS: false }),
   },
 )
@@ -97,6 +101,12 @@ const composerDisabled = computed(
 
 const { t } = useI18n({ useScope: 'global' })
 const realtime = useRealtimeStore()
+
+// messagesSessionID 消息区实际读写的会话 ID：票 65 起可由工作台指向跟随行
+// （本机对话页看进展后），缺省仍是本面板的会话行 ID。
+const messagesSessionID = computed(() =>
+  props.messagesSessionID === undefined || props.messagesSessionID === '' ? props.sessionID : props.messagesSessionID,
+)
 
 // MESSAGE_PAGE_LIMIT 是契约的单页大小（spec 3.5：limit=100）。
 const MESSAGE_PAGE_LIMIT = 100
@@ -238,9 +248,12 @@ function scrollStreamToBottom(): void {
 let pullChain: Promise<void> = Promise.resolve()
 
 // pullOnce 从 after=lastSeq 拉到 has_more=false；成功才算加载完成。
+// 票 65：途中消息区换到别的会话（看进展指向跟随行）就丢弃旧会话的回应。
 async function pullOnce(): Promise<void> {
+  const targetID = messagesSessionID.value
   for (;;) {
-    const page = await listSessionMessages(props.sessionID, lastSeq.value, MESSAGE_PAGE_LIMIT)
+    const page = await listSessionMessages(targetID, lastSeq.value, MESSAGE_PAGE_LIMIT)
+    if (messagesSessionID.value !== targetID) return
     const before = lastSeq.value
     appendMessages(page.messages)
     if (!page.has_more || lastSeq.value === before) break
@@ -274,12 +287,24 @@ function retryLoad(): void {
   enqueuePull()
 }
 
+// 票 65：消息源换到另一条会话（看进展成功、指向跟随行）时清空旧消息并从
+// 新会话的 after=0 重拉；权限卡等仍按本机行，不随这里变。
+watch(messagesSessionID, (next, prev) => {
+  if (next === prev) return
+  messages.value = []
+  lastSeq.value = 0
+  loaded.value = false
+  loadFailed.value = false
+  clearStreaming()
+  enqueuePull()
+})
+
 // isAgentMessageForSession 只认本会话的 agent.message。
 function isAgentMessageForSession(ev: StreamEvent): boolean {
   if (ev.type !== StreamEventType.AgentMessage) return false
   if (ev.payload === null || typeof ev.payload !== 'object') return false
   const payload = ev.payload as Record<string, unknown>
-  return payload.claude_session_id === props.sessionID
+  return payload.claude_session_id === messagesSessionID.value
 }
 
 // —— 权限卡的装配（remote-agent 票 09）——
@@ -371,7 +396,7 @@ watch(
     const fresh = realtime.deltas.slice(realtime.deltas.length - (realtime.deltaCount - seenDeltaCount))
     seenDeltaCount = realtime.deltaCount
     for (const ev of fresh) {
-      const delta = deltaOf(ev, props.sessionID)
+      const delta = deltaOf(ev, messagesSessionID.value)
       if (delta !== null) applyDelta(delta.streamKey, delta.text)
     }
   },
@@ -574,7 +599,7 @@ watch(
                 v-else
                 :item="entry"
                 :deny-on-timeout="denyOnTimeout"
-                :sessionID="props.sessionID"
+                :sessionID="messagesSessionID"
                 :agentOnline="agentOnline"
                 @resend="(entry) => resendEcho(entry.echo)"
                 @dismiss="(entry) => dismissEcho(entry.echo)"
@@ -612,7 +637,7 @@ watch(
            关闭即释放（blob 只在组件存活期持有）。 -->
       <ChatImageLightbox
         v-if="lightboxMessage !== null"
-        :sessionID="props.sessionID"
+        :sessionID="messagesSessionID"
         :message="lightboxMessage"
         :agentOnline="agentOnline"
         :previewUrl="lightboxPreviewUrl"

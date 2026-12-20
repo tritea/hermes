@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"git.podcode.net/podcode/hermes/internal/testkit"
+	"git.podcode.net/podcode/hermes/model"
 )
 
 // promptSess 用 UserPromptSubmit 登记一个会话（入口记录+会话行）。
@@ -65,6 +67,9 @@ func TestSessionsFlow_ListDetailEvents(t *testing.T) {
 	detail := sessionDetail(t, k, token, sessID)
 	assert.Equal(t, float64(0), detail["queued_instructions"])
 	assert.Equal(t, "sess-view-1", detail["session_key"], "详情同样带 claude 会话键")
+	// 票 65：详情带只读跟随字段（普通本机行缺省 false / null）。
+	assert.Equal(t, false, detail["view_only"])
+	assert.Nil(t, detail["follow_session_id"])
 
 	st, env := k.PostJSON("/api/v1/sessions/"+sessID+"/instructions",
 		map[string]string{"body": "把测试补完"})
@@ -147,4 +152,57 @@ func sessionDetail(t *testing.T, k *testkit.Kit, token, id string) map[string]an
 	var data map[string]any
 	require.NoError(t, json.Unmarshal(env.Data, &data))
 	return data
+}
+
+// TestSessionViews_DetailFieldsAndListExcludesFollowRows 票 65：本机对话详情
+// 带跟随行 ID；只读跟随行详情 view_only=true、follow_session_id=null；列表
+// 任何 state 都不含只读跟随行。
+func TestSessionViews_DetailFieldsAndListExcludesFollowRows(t *testing.T) {
+	k := testkit.New(t)
+	const email = "sess-follow@example.com"
+	token := k.NewUser(email, "password-123")
+	userID := userIDByEmail(t, k, email)
+
+	hooksPlain := k.CreateAPIToken("本机 hook")
+
+	status, env := k.PostJSON("/api/v1/tokens", map[string]any{"name": "远程代理", "purpose": "agent"})
+	require.Equal(t, http.StatusCreated, status, "%+v", env.Error)
+	var created struct {
+		Token string `json:"token"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &created))
+	agentTokenID := agentTokenRowID(t, k, created.Token[len("hermes_"):][:12])
+
+	res := promptSess(k, hooksPlain, "sess-view-follow-1")
+	require.Equal(t, http.StatusOK, res.Status, "%s", res.Body)
+	var local model.ClaudeSession
+	require.NoError(t, k.DB.Where("session_key = ?", "sess-view-follow-1").First(&local).Error)
+
+	// 直接播种一条只读跟随行（绕过代理 WS）：建行即 ended、view_only=true。
+	now := time.Now().UTC()
+	follow := &model.ClaudeSession{
+		ID: "row-follow-view-1", UserID: userID, APITokenID: agentTokenID,
+		SessionKey: local.SessionKey, CWD: local.CWD, ProjectName: local.ProjectName,
+		State: model.ClaudeSessionStateEnded, EndedAt: &now,
+		FirstSeenAt: now, CreatedAt: now, ViewOnly: true, FollowsSessionID: local.ID,
+	}
+	require.NoError(t, k.DB.Create(follow).Error)
+
+	// 列表任何 state 都不含只读跟随行。
+	items, meta := sessionsList(t, k, token, "")
+	require.Len(t, items, 1, "只读跟随行不进列表")
+	assert.Equal(t, local.ID, items[0]["id"])
+	assert.Equal(t, float64(1), meta["total"])
+	endedItems, _ := sessionsList(t, k, token, "?state=ended")
+	assert.Empty(t, endedItems, "state=ended 也不含只读跟随行")
+
+	// 本机行详情：view_only=false，follow_session_id 是跟随行 ID。
+	localDetail := sessionDetail(t, k, token, local.ID)
+	assert.Equal(t, false, localDetail["view_only"])
+	assert.Equal(t, "row-follow-view-1", localDetail["follow_session_id"])
+
+	// 跟随行详情：view_only=true，follow_session_id 为 null。
+	followDetail := sessionDetail(t, k, token, "row-follow-view-1")
+	assert.Equal(t, true, followDetail["view_only"])
+	assert.Nil(t, followDetail["follow_session_id"])
 }

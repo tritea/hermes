@@ -47,6 +47,7 @@ func (s *Service) followFrames(ctx context.Context, tok model.APIToken) []Frame 
 			ClaudeSessionID: row.SessionKey,
 			Cwd:             row.CWD,
 			ImportHistory:   !presence[row.ID],
+			Unspawned:       row.ViewOnly,
 		})
 	}
 	return frames

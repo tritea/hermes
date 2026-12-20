@@ -26,6 +26,15 @@ type fakeStore struct {
 	eventsN  int64
 	queued   int64
 	notFound bool
+	// 票 65：本机行的跟随行 ID 与查询次数（详情字段补全用例）。
+	followRowID string
+	followCalls int
+}
+
+// FollowRowIDOfLocal 是详情读取本机行跟随行 ID 的记录型假实现（票 65）。
+func (f *fakeStore) FollowRowIDOfLocal(_ context.Context, _, _ string) (string, error) {
+	f.followCalls++
+	return f.followRowID, nil
 }
 
 func (f *fakeStore) ListClaudeSessionViewsByUser(_ context.Context, _ string, state string, page, limit int) ([]model.ClaudeSessionView, int64, error) {
@@ -129,4 +138,40 @@ func assertNotFound(t *testing.T, err error) *services.Error {
 	var e *services.Error
 	require.ErrorAs(t, err, &e)
 	return e
+}
+
+// TestGet_FillsFollowSessionIDForHookRows 票 65：本机（hook 用途）行的详情
+// 填其跟随行 ID；代理行不填也不查；没有跟随行时保持空串。
+func TestGet_FillsFollowSessionIDForHookRows(t *testing.T) {
+	hookView := &model.ClaudeSessionView{
+		ClaudeSession: model.ClaudeSession{ID: "local-1", State: model.ClaudeSessionStateRunning},
+		TokenPurpose:  model.APITokenPurposeHooks,
+	}
+	store := &fakeStore{detail: hookView, followRowID: "row-follow-1"}
+	svc := newSvc(store)
+
+	view, _, err := svc.Get(context.Background(), "u", "local-1")
+	require.NoError(t, err)
+	assert.Equal(t, "row-follow-1", view.FollowSessionID, "本机行填跟随行 ID")
+	assert.Equal(t, 1, store.followCalls)
+
+	// 没有跟随行：空串。
+	store.followRowID = ""
+	view, _, err = svc.Get(context.Background(), "u", "local-1")
+	require.NoError(t, err)
+	assert.Empty(t, view.FollowSessionID)
+
+	// 代理行不查也不填。
+	agentStore := &fakeStore{
+		detail: &model.ClaudeSessionView{
+			ClaudeSession: model.ClaudeSession{ID: "row-agent", State: model.ClaudeSessionStateRunning},
+			TokenPurpose:  model.APITokenPurposeAgent,
+		},
+		followRowID: "should-not-appear",
+	}
+	agentSvc := newSvc(agentStore)
+	view, _, err = agentSvc.Get(context.Background(), "u", "row-agent")
+	require.NoError(t, err)
+	assert.Empty(t, view.FollowSessionID)
+	assert.Zero(t, agentStore.followCalls, "非本机行不查跟随行")
 }

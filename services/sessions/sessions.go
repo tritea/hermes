@@ -22,6 +22,9 @@ import (
 type SessionStore interface {
 	ListClaudeSessionViewsByUser(ctx context.Context, userID, state string, page, limit int) ([]model.ClaudeSessionView, int64, error)
 	GetClaudeSessionViewByID(ctx context.Context, userID, sessionID string) (*model.ClaudeSessionView, error)
+	// FollowRowIDOfLocal 取属主某本机行当前的跟随行 ID（票 65，详情字段）：
+	// 没有返回空串。
+	FollowRowIDOfLocal(ctx context.Context, userID, localRowID string) (string, error)
 }
 
 // InstructionCounter 是排队指令的计数能力，由 repository/instruction.Store 实现：
@@ -132,6 +135,15 @@ func (s *Service) Get(ctx context.Context, userID, sessionID string) (*model.Cla
 	corrected, err := s.correctViews(ctx, userID, []model.ClaudeSessionView{*view})
 	if err != nil {
 		return nil, 0, err
+	}
+	// 票 65：本机对话行的详情补其跟随行 ID（只读跟随可进入页面）；空串由
+	// 传输层输出为 null。只对 hook 用途的行查询。
+	if view.TokenPurpose == model.APITokenPurposeHooks {
+		followID, err := s.sessions.FollowRowIDOfLocal(ctx, userID, view.ClaudeSession.ID)
+		if err != nil {
+			return nil, 0, fmt.Errorf("failed to load follow row id of local session: %w", err)
+		}
+		corrected[0].FollowSessionID = followID
 	}
 	return &corrected[0], queued, nil
 }

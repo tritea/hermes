@@ -86,19 +86,34 @@ func (s *Store) DeleteUserEventsBefore(ctx context.Context, before time.Time) (i
 func (s *Store) DeleteEndedSessionsBefore(ctx context.Context, before time.Time) (int64, error) {
 	var deleted int64
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 票 65：关联了本机行的只读跟随行不按自己的年龄清理——与原本机行同寿
+		// （本机行到期时随 followees 一并删除）。COALESCE 让 NULL 的旧列值也
+		// 按“无关联”处理。无关联的只读跟随行按“最后一次同步 30 天后”清理：
+		// 它的 ended_at 是建行时刻，不能优先于 messages.append 刷新的
+		// last_event_at（票 65 审查）。
 		expired := func(tx *gorm.DB) *gorm.DB {
 			return tx.Model(&model.ClaudeSession{}).
 				Select("id").
 				Where("state IN ?", []string{model.ClaudeSessionStateEnded, model.ClaudeSessionStateIdle}).
-				Where("COALESCE(ended_at, last_event_at, created_at) < ?", before)
+				Where("NOT (view_only = ? AND COALESCE(follows_session_id, '') <> '')", true).
+				Where("CASE WHEN view_only = ? THEN COALESCE(last_event_at, ended_at, created_at) ELSE COALESCE(ended_at, last_event_at, created_at) END < ?",
+					true, before)
 		}
-		if err := tx.Where("claude_session_id IN (?)", expired(tx)).
+		// followees 是本次到期本机行名下的只读跟随行；并入条件必须带
+		// view_only=true，否则已接管、保留着 follows_session_id 的真实远程
+		// 行会被连带删掉。
+		followees := func(tx *gorm.DB) *gorm.DB {
+			return tx.Model(&model.ClaudeSession{}).
+				Select("id").
+				Where("view_only = ?", true).
+				Where("follows_session_id IN (?)", expired(tx))
+		}
+		if err := tx.Where("claude_session_id IN (?) OR claude_session_id IN (?)", expired(tx), followees(tx)).
 			Delete(&model.AgentMessage{}).Error; err != nil {
 			return fmt.Errorf("failed to delete messages of expired sessions: %w", err)
 		}
 		q := tx.
-			Where("state IN ?", []string{model.ClaudeSessionStateEnded, model.ClaudeSessionStateIdle}).
-			Where("COALESCE(ended_at, last_event_at, created_at) < ?", before).
+			Where("id IN (?) OR id IN (?)", expired(tx), followees(tx)).
 			Delete(&model.ClaudeSession{})
 		if q.Error != nil {
 			return fmt.Errorf("failed to delete ended sessions: %w", q.Error)

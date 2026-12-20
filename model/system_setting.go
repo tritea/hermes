@@ -126,4 +126,7 @@ type ClaudeSessionView struct {
 	// 该会话、status=pending 的行数，不含终态；值守等待中的提醒不算。
 	// 读视图层补齐，库里没有对应列。
 	PendingRequests int64
+	// FollowSessionID 是只读跟随行（票 65）：仅本机对话行在详情读取时补齐
+	// 其跟随行 ID，没有跟随行为空串；读视图层补齐，库里没有对应列。
+	FollowSessionID string
 }

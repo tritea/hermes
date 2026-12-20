@@ -312,3 +312,24 @@ func TestSwitchSessionModel_ClientCancel(t *testing.T) {
 	})
 	time.Sleep(50 * time.Millisecond)
 }
+
+// TestSwitchSessionModel_RejectsViewOnlyRow 票 65 审查：只读跟随行不能切换
+// 模型（否则可能触发自动续开起进程）——409 conflict，不发 session.set_model。
+func TestSwitchSessionModel_RejectsViewOnlyRow(t *testing.T) {
+	h := newSwitchHarness(t, nil)
+	h.seedSwitchRow("sonnet", "low")
+	h.repo.mu.Lock()
+	row := h.repo.rows["row-1"]
+	row.ViewOnly = true
+	h.repo.rows["row-1"] = row
+	h.repo.mu.Unlock()
+	h.connect(t)
+	h.announceModels(t, []agentserver.OfferedModel{{ID: "sonnet"}, {ID: "opus"}}, []string{"low"})
+
+	_, err := h.svc.SwitchSessionModel(context.Background(), agentToken.UserID, "row-1",
+		agentserver.ModelChoice{Model: "opus", Effort: "low"})
+	require.Error(t, err)
+	assert.Equal(t, 409, statusOfErr(t, err))
+	assert.Equal(t, model.CodeConflict, codeOfErr(t, err))
+	assert.Empty(t, setModelFrames(h.conn.snapshot()), "只读行不得下发 session.set_model")
+}

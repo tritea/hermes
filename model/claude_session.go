@@ -33,6 +33,12 @@ type ClaudeSession struct {
 	FirstSeenAt       time.Time  `gorm:"column:first_seen_at;not null"`
 	EndedAt           *time.Time `gorm:"column:ended_at"`
 	CreatedAt         time.Time  `gorm:"column:created_at;not null"`
+	// FollowsSessionID 是只读跟随行（票 65，迁移 18）指向的原本机会话行
+	// ID；电脑条目的跟随行没有本机行，这里为空。不进任何帧。
+	FollowsSessionID string `gorm:"column:follows_session_id;size:36;index:ix_claude_sessions_follows"`
+	// ViewOnly 标记只读跟随行（票 65，迁移 18）：所有“这是跟随行”的判定
+	// 一律看它（不进列表、建行即 ended、第一次起进程时去掉标记）。
+	ViewOnly bool `gorm:"column:view_only;not null;default:false"`
 }
 
 // TableName 指定表名：claude_sessions（system-design 1.2）。

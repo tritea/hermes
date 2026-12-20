@@ -407,3 +407,277 @@ func TestListAgentSessionRowsByToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, rows)
 }
+
+// newViewOnlyRow 构造一条只读跟随行（票 65）：建行即 ended、view_only=true，
+// followsSessionID 为空串表示电脑条目的无关联跟随行。
+func (h *harness) newViewOnlyRow(id, tokenID, sessionKey, followsSessionID string) *model.ClaudeSession {
+	now := h.Clock.Now()
+	return &model.ClaudeSession{
+		ID: id, UserID: h.UserID, APITokenID: tokenID, SessionKey: sessionKey,
+		CWD: `e:\work\demo`, ProjectName: "demo",
+		State: model.ClaudeSessionStateEnded, EndedAt: &now,
+		FirstSeenAt: now, CreatedAt: now,
+		ViewOnly: true, FollowsSessionID: followsSessionID,
+	}
+}
+
+// TestCreateViewOnlyRow_DupKeyReturnsExisting 票 65：撞唯一键（同 Token、会话
+// 键、agent_id）时不改既有行，返回既有行与 created=false。
+func TestCreateViewOnlyRow_DupKeyReturnsExisting(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	tokenID, key := newID(), newID()
+
+	first := h.newViewOnlyRow(newID(), tokenID, key, "local-1")
+	got, created, err := h.Store.CreateViewOnlyRow(ctx, first)
+	require.NoError(t, err)
+	require.True(t, created)
+	assert.Equal(t, first.ID, got.ID)
+
+	dup := h.newViewOnlyRow(newID(), tokenID, key, "local-1")
+	dup.Title = "后来的标题"
+	got2, created2, err := h.Store.CreateViewOnlyRow(ctx, dup)
+	require.NoError(t, err)
+	assert.False(t, created2, "撞唯一键返回既有行")
+	assert.Equal(t, first.ID, got2.ID)
+	assert.Empty(t, got2.Title, "既有行原样保留")
+
+	var count int64
+	require.NoError(t, h.DB.Model(&model.ClaudeSession{}).
+		Where("api_token_id = ? AND session_key = ?", tokenID, key).Count(&count).Error)
+	assert.Equal(t, int64(1), count, "同键只有一行")
+}
+
+// TestGetViewOnlyRowOfLocal 票 65：按 (属主, 代理 Token, follows_session_id,
+// view_only=true) 取跟随行；非 view_only 或别的属主/Token 查不到。
+func TestGetViewOnlyRowOfLocal(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	tokenA, tokenB := newID(), newID()
+
+	want := h.newViewOnlyRow(newID(), tokenA, newID(), "local-1")
+	_, _, err := h.Store.CreateViewOnlyRow(ctx, want)
+	require.NoError(t, err)
+	// 同一本机行的非只读行（已接管，保留 follows_session_id）不算跟随行。
+	taken := h.freshSession(tokenA, newID(), "")
+	taken.FollowsSessionID = "local-1"
+	require.NoError(t, h.Store.CreateClaudeSession(ctx, taken))
+
+	got, err := h.Store.GetViewOnlyRowOfLocal(ctx, h.UserID, tokenA, "local-1")
+	require.NoError(t, err)
+	assert.Equal(t, want.ID, got.ID)
+
+	_, err = h.Store.GetViewOnlyRowOfLocal(ctx, h.UserID, tokenA, "local-none")
+	require.ErrorIs(t, err, model.ErrNotFound)
+	_, err = h.Store.GetViewOnlyRowOfLocal(ctx, h.UserID, tokenB, "local-1")
+	require.ErrorIs(t, err, model.ErrNotFound, "别的代理 Token 查不到")
+	_, err = h.Store.GetViewOnlyRowOfLocal(ctx, newID(), tokenA, "local-1")
+	require.ErrorIs(t, err, model.ErrNotFound, "别的属主查不到")
+}
+
+// TestGetViewOnlyRowByKey 票 65：按 (属主, 代理 Token, session_key,
+// view_only=true) 取电脑条目的跟随行；非 view_only 的同键行不算。
+func TestGetViewOnlyRowByKey(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	tokenA, tokenB, key := newID(), newID(), newID()
+
+	want := h.newViewOnlyRow(newID(), tokenA, key, "")
+	_, _, err := h.Store.CreateViewOnlyRow(ctx, want)
+	require.NoError(t, err)
+
+	got, err := h.Store.GetViewOnlyRowByKey(ctx, h.UserID, tokenA, key)
+	require.NoError(t, err)
+	assert.Equal(t, want.ID, got.ID)
+
+	// 同 Token 下的普通代理行（view_only=false）不算跟随行。
+	plainKey := newID()
+	plain := h.freshSession(tokenA, plainKey, "")
+	require.NoError(t, h.Store.CreateClaudeSession(ctx, plain))
+	_, err = h.Store.GetViewOnlyRowByKey(ctx, h.UserID, tokenA, plainKey)
+	require.ErrorIs(t, err, model.ErrNotFound)
+
+	_, err = h.Store.GetViewOnlyRowByKey(ctx, h.UserID, tokenB, key)
+	require.ErrorIs(t, err, model.ErrNotFound, "别的代理 Token 查不到")
+	_, err = h.Store.GetViewOnlyRowByKey(ctx, newID(), tokenA, key)
+	require.ErrorIs(t, err, model.ErrNotFound, "别的属主查不到")
+}
+
+// TestClearViewOnly 票 65：去掉只读标记；title 非空指针时同写；属主条件与
+// 不存在回 model.ErrNotFound。
+func TestClearViewOnly(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	tokenID := newID()
+
+	withTitle := h.newViewOnlyRow(newID(), tokenID, newID(), "local-1")
+	withTitle.Title = "旧标题"
+	_, _, err := h.Store.CreateViewOnlyRow(ctx, withTitle)
+	require.NoError(t, err)
+	keepTitle := h.newViewOnlyRow(newID(), tokenID, newID(), "local-2")
+	keepTitle.Title = "保留标题"
+	_, _, err = h.Store.CreateViewOnlyRow(ctx, keepTitle)
+	require.NoError(t, err)
+
+	newTitle := "本机当前标题"
+	require.NoError(t, h.Store.ClearViewOnly(ctx, h.UserID, withTitle.ID, &newTitle))
+	got, err := h.Store.GetOwnedSession(ctx, h.UserID, withTitle.ID)
+	require.NoError(t, err)
+	assert.False(t, got.ViewOnly, "view_only 清掉")
+	assert.Equal(t, "本机当前标题", got.Title, "标题同写")
+	assert.Equal(t, "local-1", got.FollowsSessionID, "follows_session_id 保留")
+
+	require.NoError(t, h.Store.ClearViewOnly(ctx, h.UserID, keepTitle.ID, nil))
+	got, err = h.Store.GetOwnedSession(ctx, h.UserID, keepTitle.ID)
+	require.NoError(t, err)
+	assert.False(t, got.ViewOnly)
+	assert.Equal(t, "保留标题", got.Title, "title 为 nil 不改")
+
+	err = h.Store.ClearViewOnly(ctx, newID(), withTitle.ID, nil)
+	assert.ErrorIs(t, err, model.ErrNotFound, "非属主按不存在处理")
+	err = h.Store.ClearViewOnly(ctx, h.UserID, newID(), nil)
+	assert.ErrorIs(t, err, model.ErrNotFound, "不存在的行")
+}
+
+// TestFollowRowIDOfLocal 票 65：按 follows_session_id 找本机行的跟随行 ID，
+// 没有回空串。
+func TestFollowRowIDOfLocal(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	tokenID := newID()
+
+	view := h.newViewOnlyRow(newID(), tokenID, newID(), "local-1")
+	_, _, err := h.Store.CreateViewOnlyRow(ctx, view)
+	require.NoError(t, err)
+
+	got, err := h.Store.FollowRowIDOfLocal(ctx, h.UserID, "local-1")
+	require.NoError(t, err)
+	assert.Equal(t, view.ID, got)
+
+	got, err = h.Store.FollowRowIDOfLocal(ctx, h.UserID, "local-none")
+	require.NoError(t, err)
+	assert.Empty(t, got, "没有跟随行回空串")
+
+	got, err = h.Store.FollowRowIDOfLocal(ctx, newID(), "local-1")
+	require.NoError(t, err)
+	assert.Empty(t, got, "非属主看不到")
+}
+
+// TestListClaudeSessionViewsByUser_ExcludesViewOnlyRows 票 65：任何 state 过滤
+// 下列表都不含 view_only 为真的行。
+func TestListClaudeSessionViewsByUser_ExcludesViewOnlyRows(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	tokenID := newID()
+
+	normal, _, err := h.Store.UpsertClaudeSessionByKey(ctx, h.freshSession(tokenID, newID(), ""), h.runPatch())
+	require.NoError(t, err)
+	view := h.newViewOnlyRow(newID(), tokenID, newID(), "local-1")
+	_, _, err = h.Store.CreateViewOnlyRow(ctx, view)
+	require.NoError(t, err)
+
+	views, total, err := h.Store.ListClaudeSessionViewsByUser(ctx, h.UserID, "", 1, 20)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, views, 1)
+	assert.Equal(t, normal.ID, views[0].ClaudeSession.ID, "列表不含只读跟随行")
+
+	views, total, err = h.Store.ListClaudeSessionViewsByUser(ctx, h.UserID, model.ClaudeSessionStateEnded, 1, 20)
+	require.NoError(t, err)
+	assert.Zero(t, total, "state=ended 也不含只读跟随行（它建行即 ended）")
+	assert.Empty(t, views)
+}
+
+// TestListAgentSessionRowsByToken_IncludesViewOnlyRows 票 65：按 Token 列清单
+// 必须继续包含只读跟随行（离线恢复的补齐通道）。
+func TestListAgentSessionRowsByToken_IncludesViewOnlyRows(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	tokenID := newID()
+	base := h.Clock.Now()
+
+	normal := h.freshSession(tokenID, "k-normal", "")
+	normal.CreatedAt = base.Add(-time.Hour)
+	require.NoError(t, h.Store.CreateClaudeSession(ctx, normal))
+	view := h.newViewOnlyRow("row-view-only", tokenID, "k-view", "")
+	view.CreatedAt = base
+	_, _, err := h.Store.CreateViewOnlyRow(ctx, view)
+	require.NoError(t, err)
+
+	rows, err := h.Store.ListAgentSessionRowsByToken(ctx, tokenID)
+	require.NoError(t, err)
+	require.Len(t, rows, 2, "只读跟随行在清单里")
+	assert.Equal(t, normal.ID, rows[0].ID)
+	assert.Equal(t, view.ID, rows[1].ID)
+	assert.True(t, rows[1].ViewOnly)
+}
+
+// TestTouchViewOnlySessionLastEventAt 票 65 审查：只读跟随行新消息落库后刷新
+// last_event_at（清理按最后一次同步 30 天后）；非只读行与别的属主不动。
+func TestTouchViewOnlySessionLastEventAt(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	tokenID := newID()
+
+	view := h.newViewOnlyRow(newID(), tokenID, newID(), "")
+	_, _, err := h.Store.CreateViewOnlyRow(ctx, view)
+	require.NoError(t, err)
+	normal := h.freshSession(tokenID, newID(), "")
+	normal.LastEventAt = nil
+	require.NoError(t, h.Store.CreateClaudeSession(ctx, normal))
+
+	at := h.Clock.Now().Add(time.Minute)
+	require.NoError(t, h.Store.TouchViewOnlySessionLastEventAt(ctx, h.UserID, view.ID, at))
+	got, err := h.Store.GetOwnedSession(ctx, h.UserID, view.ID)
+	require.NoError(t, err)
+	require.NotNil(t, got.LastEventAt)
+	assert.True(t, got.LastEventAt.Equal(at), "只读行刷新 last_event_at")
+
+	require.NoError(t, h.Store.TouchViewOnlySessionLastEventAt(ctx, h.UserID, normal.ID, at))
+	gotNormal, err := h.Store.GetOwnedSession(ctx, h.UserID, normal.ID)
+	require.NoError(t, err)
+	assert.Nil(t, gotNormal.LastEventAt, "非只读行不动")
+
+	later := at.Add(time.Minute)
+	require.NoError(t, h.Store.TouchViewOnlySessionLastEventAt(ctx, newID(), view.ID, later))
+	got, err = h.Store.GetOwnedSession(ctx, h.UserID, view.ID)
+	require.NoError(t, err)
+	assert.True(t, got.LastEventAt.Equal(at), "非属主不刷新")
+}
+
+// TestUpdateAgentSessionStateFromViewOnly 票 65 审查：只读行第一次起进程时，
+// 去只读标记、同步标题、写新状态合并为一次更新；不存在回 ErrNotFound。
+func TestUpdateAgentSessionStateFromViewOnly(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	view := h.newViewOnlyRow(newID(), newID(), "old-key", "local-1")
+	view.Title = "旧标题"
+	_, _, err := h.Store.CreateViewOnlyRow(ctx, view)
+	require.NoError(t, err)
+
+	title := "本机当前标题"
+	require.NoError(t, h.Store.UpdateAgentSessionStateFromViewOnly(ctx, h.UserID, view.ID,
+		"new-key", model.ClaudeSessionStateRunning, nil, &title))
+	got, err := h.Store.GetOwnedSession(ctx, h.UserID, view.ID)
+	require.NoError(t, err)
+	assert.False(t, got.ViewOnly, "去只读标记")
+	assert.Equal(t, "本机当前标题", got.Title, "同步本机行标题")
+	assert.Equal(t, "new-key", got.SessionKey, "刷新 claude 会话键")
+	assert.Equal(t, model.ClaudeSessionStateRunning, got.State)
+	assert.Nil(t, got.EndedAt, "running 清 ended_at")
+	assert.Equal(t, "local-1", got.FollowsSessionID, "指向保留")
+
+	// title 为 nil 不改标题；ended 写结束时间。
+	at := h.Clock.Now()
+	require.NoError(t, h.Store.UpdateAgentSessionStateFromViewOnly(ctx, h.UserID, view.ID,
+		"", model.ClaudeSessionStateEnded, &at, nil))
+	got, err = h.Store.GetOwnedSession(ctx, h.UserID, view.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "本机当前标题", got.Title, "title 为 nil 不改")
+	require.NotNil(t, got.EndedAt)
+	assert.True(t, got.EndedAt.Equal(at))
+
+	err = h.Store.UpdateAgentSessionStateFromViewOnly(ctx, h.UserID, newID(),
+		"", model.ClaudeSessionStateRunning, nil, nil)
+	assert.ErrorIs(t, err, model.ErrNotFound)
+}

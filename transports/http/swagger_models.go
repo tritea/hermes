@@ -483,6 +483,10 @@ type SessionDetailDoc struct {
 	QueuedInstructions int64      `json:"queued_instructions"`
 	FirstSeenAt        time.Time  `json:"first_seen_at"`
 	EndedAt            *time.Time `json:"ended_at"`
+	// ViewOnly 标记只读跟随行（票 65）；FollowSessionID 仅本机行：其跟随行
+	// ID，没有为 null。
+	ViewOnly        bool    `json:"view_only"`
+	FollowSessionID *string `json:"follow_session_id"`
 }
 
 // SessionEventDoc 是事件时间线条目：只含元数据（api.md 第 8 节）。
@@ -693,6 +697,22 @@ type AgentModelSwitchRequestDoc struct {
 // 跳转 /sessions/{id}），键名沿用前端契约（票 05b）。
 type AgentSessionCreatedDoc struct {
 	ClaudeSessionID string `json:"claude_session_id" example:"3f1c2a9e-7d4b-4e2a-9f00-1a2b3c4d5e6f"`
+}
+
+// AgentFollowRequestDoc 是 POST /agent/sessions/follow 的请求体（票 65）：
+// local_session_id（本机对话行 ID）与 session_key + cwd（电脑条目）二选一。
+type AgentFollowRequestDoc struct {
+	AgentID        string `json:"agent_id" example:"a1b2c3d4e5f6"`
+	LocalSessionID string `json:"local_session_id,omitempty" example:"3f1c2a9e-7d4b-4e2a-9f00-1a2b3c4d5e6f"`
+	SessionKey     string `json:"session_key,omitempty" example:"0f8fad5b-d9cb-469f-a165-70867728950e"`
+	CWD            string `json:"cwd,omitempty" example:"C:/work/demo"`
+}
+
+// AgentFollowResultDoc 是 POST /agent/sessions/follow 的回应（票 65）：
+// follow_session_id 是跟随行 ID；online=false 表示行已建、帧未发（代理离线）。
+type AgentFollowResultDoc struct {
+	FollowSessionID string `json:"follow_session_id" example:"7c9e6679-7425-40de-944b-e07fc1f90ae7"`
+	Online          bool   `json:"online" example:"true"`
 }
 
 // AgentStopAllDoc 是 POST /agent/sessions/stop-all 的回应（票 23）：stopped

@@ -129,6 +129,16 @@ func (m *mapStates) UpdateAgentSessionState(_ context.Context, _ string, rowID, 
 	return nil
 }
 
+// UpdateAgentSessionStateFromViewOnly 票 65 审查：合并更新假实现。
+func (m *mapStates) UpdateAgentSessionStateFromViewOnly(ctx context.Context, userID, rowID, sessionKey, state string, endedAt *time.Time, _ *string) error {
+	return m.UpdateAgentSessionState(ctx, userID, rowID, sessionKey, state, endedAt)
+}
+
+// ClearViewOnly 票 65：去掉只读跟随标记（重连对账用例不涉及只读行）。
+func (m *mapStates) ClearViewOnly(_ context.Context, _, _ string, _ *string) error {
+	return nil
+}
+
 func (m *mapStates) EndActiveSessionsByToken(_ context.Context, tokenID string, _ time.Time) ([]model.ClaudeSession, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -295,4 +305,39 @@ func TestAgentError_MessageSendActiveLocallyPublishesEvent(t *testing.T) {
 	assert.Equal(t, "row-1", ev.Payload["claude_session_id"])
 	assert.Equal(t, agentserver.AgentRejectSessionActiveLocally, ev.Payload["code"])
 	assert.Empty(t, h.states.snapshot(), "message.send 被拒不落行、不改状态")
+}
+
+// TestAgentError_ViewOnlySessionRejectedPublishesWithoutStateChange 票 65 审查：
+// 跟随行建行就是 ended，代理回 session_active_locally（60 秒守卫拒绝接管）
+// 时也要发布 agent.session_rejected，且不改行状态（仍只读、已结束）。
+func TestAgentError_ViewOnlySessionRejectedPublishesWithoutStateChange(t *testing.T) {
+	h := newCommandHarness(t)
+	h.sessions.seed("row-view", "key-view", "C:/work/demo", agentToken.ID, model.APITokenPurposeAgent)
+	h.sessions.mu.Lock()
+	row := h.sessions.rows["row-view"]
+	row.State = model.ClaudeSessionStateEnded
+	row.ViewOnly = true
+	h.sessions.rows["row-view"] = row
+	h.sessions.mu.Unlock()
+	h.connect(t)
+
+	h.conn.push(agentserver.Frame{
+		Type:         agentserver.FrameError,
+		Seq:          1,
+		Error:        agentserver.AgentRejectSessionActiveLocally,
+		Received:     agentserver.FrameSessionResume,
+		SessionRowID: "row-view",
+	})
+	require.Eventually(t, func() bool { return h.feed.count() == 1 }, time.Second, 5*time.Millisecond)
+	ev := h.feed.last()
+	assert.Equal(t, string(model.UserEventAgentSessionRejected), ev.Type)
+	assert.Equal(t, "row-view", ev.RefID)
+	assert.Equal(t, agentserver.AgentRejectSessionActiveLocally, ev.Payload["code"])
+	assert.Empty(t, h.states.snapshot(), "只读行被拒不落状态更新")
+
+	h.sessions.mu.Lock()
+	after := h.sessions.rows["row-view"]
+	h.sessions.mu.Unlock()
+	assert.True(t, after.ViewOnly, "仍为只读")
+	assert.Equal(t, model.ClaudeSessionStateEnded, after.State, "仍为已结束")
 }

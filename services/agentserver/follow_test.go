@@ -142,3 +142,31 @@ func TestHandleConnection_FollowQueryFailureDoesNotClose(t *testing.T) {
 	closed, _ := h.conn.closedWith()
 	assert.False(t, closed, "follow 查询失败不得断开连接")
 }
+
+// TestHandleConnection_FollowFrameMarksViewOnlyRowUnspawned 连接时下发的
+// session.follow（票 65）：只读跟随行从未起过进程，帧上带 unspawned——代理
+// 据此不套用退出宽限与观察期，新写入直接上传（否则“看进展”后的头两分钟
+// 内要 20 多秒才出现）。普通行不带。
+func TestHandleConnection_FollowFrameMarksViewOnlyRowUnspawned(t *testing.T) {
+	h := newFollowHarness(t)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	view := h.seedRow("row-view", "key-view", `C:/work/view`, base)
+	view.ViewOnly = true
+	h.repo.mu.Lock()
+	h.repo.rows["row-view"] = view
+	h.repo.mu.Unlock()
+	h.seedRow("row-normal", "key-normal", `C:/work/normal`, base.Add(-time.Hour))
+
+	h.run(t)
+	h.conn.push(agentserver.Frame{Type: agentserver.FrameAuth, Token: "plain-ok", Proto: 1})
+
+	frames := h.conn.awaitFrames(t, 3)
+	unspawned := map[string]bool{}
+	for _, f := range frames {
+		if f.Type == agentserver.FrameSessionFollow {
+			unspawned[f.SessionRowID] = f.Unspawned
+		}
+	}
+	assert.True(t, unspawned["row-view"], "只读跟随行从未起过进程")
+	assert.False(t, unspawned["row-normal"], "普通行不带 unspawned")
+}

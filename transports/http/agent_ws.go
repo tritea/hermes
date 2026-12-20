@@ -38,9 +38,12 @@ func registerAgentRoutes(api gin.IRouter, deps Deps) {
 	g.POST("/agent/sessions/stop-all", h.stopAllSessions) // 安全操作：不限流
 
 	// 票 23 C0：建会话/续开是"发起动作"，挂每用户限流；GET 是读，不占预算。
+	// 票 65：看进展（只读跟随）让代理读记录文件并上传，与建会话/续开共享
+	// 每用户桶。
 	c := g.Group("", limit)
 	c.POST("/agent/sessions", h.createSession)
 	c.POST("/agent/sessions/resume", h.resumeSession)
+	c.POST("/agent/sessions/follow", h.followSession)
 }
 
 // stopAllSessions 处理 POST /agent/sessions/stop-all（票 23 C0“停止全部”）：

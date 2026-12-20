@@ -101,6 +101,12 @@ func (s *Service) handleSessionRejected(ctx context.Context, tok model.APIToken,
 			}
 			return // 行不存在/不属该属主：没有可展示的对象
 		}
+		// 票 65 审查：只读跟随行建行即 ended（接管被 60 秒守卫拒绝时也回
+		// session_active_locally），也要让页面看到原因，但不改行状态。
+		if row.ViewOnly {
+			s.publishAgentReject(ctx, tok.UserID, model.UserEventAgentSessionRejected, frame.SessionRowID, code)
+			return
+		}
 		if row.State != model.ClaudeSessionStateRunning {
 			return // 已不是 running：不重复收敛，也不重复提示
 		}

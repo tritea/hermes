@@ -339,6 +339,51 @@ describe('SessionChatPanel 消息流（票 04）', () => {
     expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(1)
   })
 
+  it('messagesSessionID：消息拉取、实时事件与会话行跟跟随行走，发送仍用本机行（票 65）', async () => {
+    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(1, { text: '电脑上的内容' })]))
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'local-1', messagesSessionID: 'follow-1', running: false, ended: false },
+    }) as VueWrapper
+    await flush()
+    expect(listSessionMessages).toHaveBeenCalledWith('follow-1', 0, 100)
+    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(1)
+
+    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(2)]))
+    dispatchEvent(agentMessageEvent('follow-1', 2, 1))
+    await flush()
+    expect(listSessionMessages).toHaveBeenLastCalledWith('follow-1', 1, 100)
+    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(2)
+
+    const callsBefore = listSessionMessages.mock.calls.length
+    dispatchEvent(agentMessageEvent('local-1', 9, 2))
+    await flush()
+    expect(listSessionMessages.mock.calls.length, '本机行 ID 的事件不再触发拉取').toBe(callsBefore)
+
+    // 发送与回显仍落本机行（审批卡同理不随消息区换行）。
+    await wrapper.find('[data-testid="chat-input"] textarea').setValue('补一句')
+    await wrapper.find('[data-testid="chat-send"]').trigger('click')
+    await flush()
+    expect(sendSessionMessage).toHaveBeenCalledWith('local-1', '补一句')
+  })
+
+  it('messagesSessionID 切换：清空旧消息并从新会话重拉（票 65 点“看进展”后）', async () => {
+    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(1, { text: '本机记录' })]))
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'local-1', messagesSessionID: 'local-1', running: false, ended: false },
+    }) as VueWrapper
+    await flush()
+    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(1)
+
+    listSessionMessages.mockResolvedValueOnce(pageOf([messageRow(1, { text: '跟随行内容' })]))
+    await wrapper.setProps({ messagesSessionID: 'follow-1' })
+    await flush()
+
+    expect(listSessionMessages).toHaveBeenLastCalledWith('follow-1', 0, 100)
+    const rows = wrapper.findAll('[data-testid="chat-message"]')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.text()).toContain('跟随行内容')
+  })
+
   it('空态：还没有消息，发送第一条开始对话', async () => {
     listSessionMessages.mockResolvedValue(pageOf([]))
     const wrapper = mountPanel()

@@ -98,6 +98,22 @@ func (f *fakeStates) EndActiveSessionsByToken(_ context.Context, tokenID string,
 	return out, nil
 }
 
+// UpdateAgentSessionStateFromViewOnly 票 65 审查：合并更新假实现（记录为一次
+// 状态更新；普通用例里只读行为由白盒用例覆盖）。
+func (f *fakeStates) UpdateAgentSessionStateFromViewOnly(_ context.Context, userID, rowID, sessionKey, state string, endedAt *time.Time, _ *string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, stateCall{userID: userID, rowID: rowID, sessionKey: sessionKey, state: state, endedAt: endedAt})
+	return nil
+}
+
+// ClearViewOnly 票 65：去掉只读跟随标记（本假实现只记录调用，不保存标题）。
+func (f *fakeStates) ClearViewOnly(_ context.Context, _, _ string, _ *string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return nil
+}
+
 func (f *fakeStates) snapshot() []stateCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -449,4 +465,27 @@ func TestInboundErrorFrameIsSilent(t *testing.T) {
 	h.conn.push(agentserver.Frame{Type: agentserver.FrameError, Error: "unknown_session"})
 	time.Sleep(50 * time.Millisecond)
 	assert.Len(t, h.conn.snapshot(), 1, "error 帧不应产生回应帧")
+}
+
+// TestSendMessage_RejectsViewOnlyRow 票 65 审查：只读跟随行不能被直接发话——
+// SendMessage 在读取行后回 409 conflict，不下发 message.send（接管只走
+// session.resume）。
+func TestSendMessage_RejectsViewOnlyRow(t *testing.T) {
+	h := newCommandHarness(t)
+	h.sessions.mu.Lock()
+	row := h.sessions.rows["row-1"]
+	row.ViewOnly = true
+	h.sessions.rows["row-1"] = row
+	h.sessions.mu.Unlock()
+	h.connect(t)
+
+	err := h.svc.SendMessage(context.Background(), agentToken.UserID, "row-1", "接着聊", agentserver.ModelChoice{})
+	require.Error(t, err)
+	assert.Equal(t, 409, statusOfErr(t, err))
+	assert.Equal(t, model.CodeConflict, codeOfErr(t, err))
+
+	time.Sleep(50 * time.Millisecond)
+	for _, f := range h.conn.snapshot() {
+		assert.NotEqual(t, agentserver.FrameMessageSend, f.Type, "只读行不得下发 message.send")
+	}
 }

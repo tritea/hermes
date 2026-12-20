@@ -721,3 +721,147 @@ func TestAgentResumable_TimeoutAndLateReportCleanup(t *testing.T) {
 	res = <-done2
 	require.Equal(t, http.StatusOK, res.status, "后续查询应成功：%s", string(res.body))
 }
+
+// TestAgentFollow_Flow 票 65 “看进展”的 HTTP 全链路：门槛（未通过邮箱安全
+// 验证 403）、本机行与电脑条目两种定位都能 200 并下发 session.follow（不起
+// 进程）、离线照建行回 online:false、详情字段与列表排除、二选一不成立 400。
+func TestAgentFollow_Flow(t *testing.T) {
+	k := stepUpKit(t)
+	const email = "agent-follow@example.com"
+	k.NewUser(email, "pw-12345678")
+
+	// 建 purpose=agent 的接入码是高危操作：先通过邮箱安全验证。
+	code := sendStepUpCode(t, k)
+	status, env := k.PostJSON("/api/v1/auth/step-up/verify", map[string]string{"code": code})
+	require.Equal(t, http.StatusOK, status, "%+v", env.Error)
+	status, env = k.PostJSON("/api/v1/tokens", map[string]any{"name": "远程代理", "purpose": "agent"})
+	require.Equal(t, http.StatusCreated, status, "%+v", env.Error)
+	var created struct {
+		Token string `json:"token"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &created))
+	plain := created.Token
+	require.NotEmpty(t, plain)
+	publicID := plain[len("hermes_"):][:12]
+	tokenID := agentTokenRowID(t, k, publicID)
+	userID := userIDByEmail(t, k, email)
+
+	// 本机 hook 接入码与一条本机对话行。
+	hooksPlain := k.CreateAPIToken("本机 hook")
+	hooksTokenID := agentTokenRowID(t, k, hooksPlain[len("hermes_"):][:12])
+	localKey := uuid.NewString()
+	now := time.Now().UTC()
+	require.NoError(t, k.DB.Create(&model.ClaudeSession{
+		ID: "local-follow-1", UserID: userID, APITokenID: hooksTokenID,
+		SessionKey: localKey, CWD: remoteFolder, ProjectName: "demo", Title: "本机标题",
+		State: model.ClaudeSessionStateRunning, FirstSeenAt: now, CreatedAt: now,
+	}).Error)
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	type followResult struct {
+		FollowSessionID string `json:"follow_session_id"`
+		Online          bool   `json:"online"`
+	}
+	postFollow := func(body map[string]any) (int, testkit.Envelope, followResult) {
+		t.Helper()
+		st, env := k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/follow", k.Token, body)
+		var res followResult
+		if st == http.StatusOK {
+			require.NoError(t, json.Unmarshal(env.Data, &res))
+		}
+		return st, env, res
+	}
+
+	// 本机行模式：200、走 session.follow 帧（不起进程）、回跟随行 ID。
+	st, env, local := postFollow(map[string]any{"agent_id": publicID, "local_session_id": "local-follow-1"})
+	require.Equal(t, http.StatusOK, st, "%+v", env.Error)
+	assert.True(t, local.Online)
+	require.NotEmpty(t, local.FollowSessionID)
+	assert.NotEqual(t, "local-follow-1", local.FollowSessionID)
+
+	f, err := readAgentFrame(t, ws)
+	require.NoError(t, err)
+	assert.Equal(t, "session.follow", f.Type)
+	assert.Equal(t, local.FollowSessionID, f.SessionRowID)
+	assert.Equal(t, localKey, f.ClaudeSessionID)
+	assert.Equal(t, remoteFolder, f.Cwd)
+	assert.True(t, f.ImportHistory)
+
+	// 详情字段：跟随行 view_only=true、follow_session_id=null；本机行带跟随行 ID。
+	followDetail := sessionDetail(t, k, k.Token, local.FollowSessionID)
+	assert.Equal(t, true, followDetail["view_only"])
+	assert.Nil(t, followDetail["follow_session_id"])
+	localDetail := sessionDetail(t, k, k.Token, "local-follow-1")
+	assert.Equal(t, false, localDetail["view_only"])
+	assert.Equal(t, local.FollowSessionID, localDetail["follow_session_id"])
+
+	// 列表（任何 state）不含只读跟随行。
+	items, meta := sessionsList(t, k, k.Token, "")
+	require.Len(t, items, 1)
+	assert.Equal(t, "local-follow-1", items[0]["id"])
+	assert.Equal(t, float64(1), meta["total"])
+	endedItems, _ := sessionsList(t, k, k.Token, "?state=ended")
+	assert.Empty(t, endedItems)
+
+	// 电脑条目模式：session_key + cwd。
+	entryKey := uuid.NewString()
+	st, env, entry := postFollow(map[string]any{
+		"agent_id": publicID, "session_key": entryKey, "cwd": `C:/work/other`,
+	})
+	require.Equal(t, http.StatusOK, st, "%+v", env.Error)
+	assert.True(t, entry.Online)
+	require.NotEmpty(t, entry.FollowSessionID)
+
+	f, err = readAgentFrame(t, ws)
+	require.NoError(t, err)
+	assert.Equal(t, "session.follow", f.Type)
+	assert.Equal(t, entry.FollowSessionID, f.SessionRowID)
+	assert.Equal(t, entryKey, f.ClaudeSessionID)
+	assert.Equal(t, `C:/work/other`, f.Cwd)
+	assert.True(t, f.ImportHistory)
+
+	entryDetail := sessionDetail(t, k, k.Token, entry.FollowSessionID)
+	assert.Equal(t, true, entryDetail["view_only"])
+	assert.Nil(t, entryDetail["follow_session_id"])
+	assert.Equal(t, "other", entryDetail["project_name"])
+
+	// 离线：照建行、不发帧、回 online:false。
+	_ = ws.Close(websocket.StatusNormalClosure, "agent quit")
+	require.Eventually(t, func() bool {
+		return !k.Agents.Online(tokenID)
+	}, 3*time.Second, 20*time.Millisecond, "代理连接应已下线")
+	offlineKey := uuid.NewString()
+	st, env, offline := postFollow(map[string]any{
+		"agent_id": publicID, "session_key": offlineKey, "cwd": remoteFolder,
+	})
+	require.Equal(t, http.StatusOK, st, "%+v", env.Error)
+	assert.False(t, offline.Online)
+	require.NotEmpty(t, offline.FollowSessionID)
+	offlineDetail := sessionDetail(t, k, k.Token, offline.FollowSessionID)
+	assert.Equal(t, true, offlineDetail["view_only"])
+
+	// 二选一不成立：400 validation_failed。
+	st, env, _ = postFollow(map[string]any{"agent_id": publicID})
+	require.Equal(t, http.StatusBadRequest, st)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, "validation_failed", env.Error.Code)
+	st, env, _ = postFollow(map[string]any{
+		"agent_id": publicID, "local_session_id": "local-follow-1",
+		"session_key": uuid.NewString(), "cwd": remoteFolder,
+	})
+	require.Equal(t, http.StatusBadRequest, st)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, "validation_failed", env.Error.Code)
+
+	// 邮箱安全验证未通过（主动上锁）：403 step_up_required。
+	status, _ = k.DoJSON(http.MethodPost, "/api/v1/auth/step-up/lock", k.Token, nil)
+	require.Equal(t, http.StatusNoContent, status)
+	st, env, _ = postFollow(map[string]any{"agent_id": publicID, "local_session_id": "local-follow-1"})
+	require.Equal(t, http.StatusForbidden, st)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, model.CodeStepUpRequired, env.Error.Code)
+}

@@ -245,7 +245,10 @@ func (s *Store) GetClaudeSessionViewByID(ctx context.Context, userID, sessionID 
 // （api.md 第 8 节 GET /sessions）。state 非空时按会话状态过滤
 // （system-design 2.3 的封闭词汇）。
 func (s *Store) ListClaudeSessionViewsByUser(ctx context.Context, userID, state string, page, limit int) ([]model.ClaudeSessionView, int64, error) {
-	query := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).Where("user_id = ?", userID)
+	// 票 65：只读跟随行不进任何 state 过滤下的列表（聊天页签树与“已接管”
+	// 投影都不该看到它）。
+	query := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("user_id = ? AND view_only = ?", userID, false)
 	if state != "" {
 		query = query.Where("state = ?", state)
 	}
@@ -452,6 +455,142 @@ func (s *Store) UpdateAgentSessionModel(ctx context.Context, userID, rowID, mode
 	}
 	if result.RowsAffected == 0 {
 		return fmt.Errorf("agent session %s 不存在: %w", rowID, model.ErrNotFound)
+	}
+	return nil
+}
+
+// GetViewOnlyRowOfLocal 取属主某代理 Token 名下指向某本机行的只读跟随行
+// （票 65）：按 (属主, 代理 Token, follows_session_id, view_only=true) 查；
+// 查不到返回 model.ErrNotFound。
+func (s *Store) GetViewOnlyRowOfLocal(ctx context.Context, userID, tokenID, localRowID string) (*model.ClaudeSession, error) {
+	var row model.ClaudeSession
+	err := dbtx.From(ctx, s.db).
+		Where("user_id = ? AND api_token_id = ? AND follows_session_id = ? AND view_only = ?",
+			userID, tokenID, localRowID, true).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("view-only row of local session %s does not exist: %w", localRowID, model.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get view-only row of local session: %w", err)
+	}
+	return &row, nil
+}
+
+// GetViewOnlyRowByKey 取属主某代理 Token 名下某会话键的只读跟随行（票 65，
+// 电脑条目的入口）：按 (属主, 代理 Token, session_key, view_only=true) 查；
+// 查不到返回 model.ErrNotFound。
+func (s *Store) GetViewOnlyRowByKey(ctx context.Context, userID, tokenID, sessionKey string) (*model.ClaudeSession, error) {
+	var row model.ClaudeSession
+	err := dbtx.From(ctx, s.db).
+		Where("user_id = ? AND api_token_id = ? AND session_key = ? AND view_only = ?",
+			userID, tokenID, sessionKey, true).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("view-only row of session key %s does not exist: %w", sessionKey, model.ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get view-only row by key: %w", err)
+	}
+	return &row, nil
+}
+
+// CreateViewOnlyRow 插入一条只读跟随行（票 65）：并发撞唯一键
+// (api_token_id, session_key, agent_id) 时回读同键既有行（可能是只读跟随行，
+// 也可能是票 65 前接管留下的普通远程行），不改它，返回 created=false。
+func (s *Store) CreateViewOnlyRow(ctx context.Context, row *model.ClaudeSession) (*model.ClaudeSession, bool, error) {
+	if err := dbtx.From(ctx, s.db).Create(row).Error; err != nil {
+		if !errors.Is(err, gorm.ErrDuplicatedKey) {
+			return nil, false, fmt.Errorf("failed to create view-only row: %w", err)
+		}
+		existing, err := s.GetOwnedSessionByAgentKey(ctx, row.UserID, row.APITokenID, row.SessionKey)
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to load existing row after view-only duplicate: %w", err)
+		}
+		return existing, false, nil
+	}
+	return row, true, nil
+}
+
+// FollowRowIDOfLocal 返回属主某本机行当前的跟随行 ID（票 65，详情字段）：
+// 按 follows_session_id 查最近创建的一行，没有返回空串（不是错误）。
+func (s *Store) FollowRowIDOfLocal(ctx context.Context, userID, localRowID string) (string, error) {
+	var row model.ClaudeSession
+	err := dbtx.From(ctx, s.db).
+		Select("id").
+		Where("user_id = ? AND follows_session_id = ?", userID, localRowID).
+		Order("created_at DESC, id DESC").
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to get follow row id of local session: %w", err)
+	}
+	return row.ID, nil
+}
+
+// UpdateAgentSessionStateFromViewOnly 是只读跟随行第一次起进程时的合并更新
+// （票 65 审查）：去掉 view_only、同步本机行标题、写新状态合并为一次 UPDATE，
+// 避免两步之间失败留下“view_only 为假且已结束”的空白远程对话。sessionKey
+// 为空不改键；title 非空指针时同写。不存在或非属主回 model.ErrNotFound。
+func (s *Store) UpdateAgentSessionStateFromViewOnly(ctx context.Context, userID, rowID, sessionKey, state string, endedAt *time.Time, title *string) error {
+	fields := map[string]any{
+		"state":     state,
+		"view_only": false,
+	}
+	if sessionKey != "" {
+		fields["session_key"] = sessionKey
+	}
+	if endedAt != nil {
+		fields["ended_at"] = *endedAt
+	} else {
+		fields["ended_at"] = nil
+	}
+	if title != nil {
+		fields["title"] = *title
+	}
+	result := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("user_id = ? AND id = ?", userID, rowID).
+		Updates(fields)
+	if err := result.Error; err != nil {
+		return fmt.Errorf("failed to update view-only agent session state: %w", err)
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("agent session %s 不存在: %w", rowID, model.ErrNotFound)
+	}
+	return nil
+}
+
+// TouchViewOnlySessionLastEventAt 刷新一条只读跟随行的 last_event_at（票 65
+// 审查，messages.append 成功落库后调用）：只动 view_only=true 的行，非只读
+// 行不受影响也不报错；清理据此按“最后一次同步 30 天后”删除无关联跟随行。
+func (s *Store) TouchViewOnlySessionLastEventAt(ctx context.Context, userID, rowID string, at time.Time) error {
+	err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("user_id = ? AND id = ? AND view_only = ?", userID, rowID, true).
+		Update("last_event_at", at).Error
+	if err != nil {
+		return fmt.Errorf("failed to touch view-only session last_event_at: %w", err)
+	}
+	return nil
+}
+
+// ClearViewOnly 去掉一行的只读跟随标记（票 65，代理首次上报非 ended 状态时）：
+// view_only=false，title 非空指针时同写本机行当前标题；不存在或非属主回
+// model.ErrNotFound。follows_session_id 保留（关联与清理要用）。
+func (s *Store) ClearViewOnly(ctx context.Context, userID, rowID string, title *string) error {
+	fields := map[string]any{"view_only": false}
+	if title != nil {
+		fields["title"] = *title
+	}
+	result := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("user_id = ? AND id = ?", userID, rowID).
+		Updates(fields)
+	if err := result.Error; err != nil {
+		return fmt.Errorf("failed to clear view-only flag: %w", err)
+	}
+	if result.RowsAffected == 0 {
+		return fmt.Errorf("session %s does not exist: %w", rowID, model.ErrNotFound)
 	}
 	return nil
 }
