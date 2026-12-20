@@ -258,8 +258,8 @@ func TestStopWatchOnInstructionContinues(t *testing.T) {
 
 	var sess model.ClaudeSession
 	require.NoError(t, h.DB.Where("session_key = ?", "watch-sess").First(&sess).Error)
-	inst, err := h.Instructions.Create(context.Background(), h.Token.UserID, sess.ID,
-		"把测试补完再停", model.InstructionViaWeb)
+	inst, err := h.Instructions.CreateWithDelivery(context.Background(), h.Token.UserID, sess.ID,
+		"把测试补完再停", model.InstructionViaWeb, true, false)
 	require.NoError(t, err)
 
 	res := waitStop(t, h, done, false)

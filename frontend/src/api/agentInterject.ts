@@ -1,6 +1,6 @@
-// 插话（票 67，ADR-0018）：给跟随中的对话留一句话，创建一条“下一轮结束”
-// 送达的指令。与收件箱老接口（POST /sessions/{id}/instructions）不同：门禁
-// 与发消息同一道——配对设备签名经电脑上的远程助手本机验签（服务器先发一帧
+// 插话（票 67，ADR-0018；票 70 起为唯一入口）：给对话留一句话，创建一条
+// “下一轮结束”送达的指令。网页与脚本给电脑上的对话留话的唯一入口：门禁与
+// 发消息同一道——配对设备签名经电脑上的远程助手本机验签（服务器先发一帧
 // instruction.interject，代理过入口门后才回执，服务器此时才入队）。
 // session_id 是页面上的行 ID（本机行或只读跟随行都行，服务器按会话键解析
 // 本机行）；agent_id 与“看进展”同一个选法（pickFollowAgent）。
@@ -41,7 +41,7 @@ export const interjectRequestSchema = z.object({
     .optional(),
 })
 
-// 201 回应与收件箱建指令的接口同形（InstructionView）：status=queued、
+// 201 回应与指令列表条目同形（InstructionView）：status=queued、
 // on_stop=true、delivered_via=""。
 export const interjectResultSchema = instructionSchema
 

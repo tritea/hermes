@@ -2,7 +2,7 @@
 // 票 03：存在值守中的 Token 时显示名称与“全部关闭”，没有则隐藏；全部关闭逐个 PATCH。
 // 票 04：待处理按会话分组、组头会话标签、J/K 跟显示顺序、提醒行会话标签。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, ref } from 'vue'
 import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import InboxView from '@/views/InboxView.vue'
@@ -19,16 +19,30 @@ vi.mock('@/api/endpoints', () => ({
   patchToken: vi.fn(),
   markNoticeRead: vi.fn(),
   submitDecision: vi.fn(),
-  createInstruction: vi.fn(),
   endNoticeHold: vi.fn(),
 }))
+
+// 值守挂起卡片的留话组合式函数（票 70）：发送走插话，不再直调老的下指令
+// 接口；用例只断言卡片把正文交给了它。
+const holdSend = vi.hoisted(() => vi.fn(async (_text: string) => true))
+vi.mock('@/notices/useHoldInterject', async () => {
+  const { ref } = await import('vue')
+  return {
+    useHoldInterject: () => ({
+      noteKey: ref(''),
+      disabled: ref(false),
+      sending: ref(false),
+      available: ref(true),
+      send: holdSend,
+    }),
+  }
+})
 
 const listRequests = vi.mocked(endpoints.listRequests)
 const listNotices = vi.mocked(endpoints.listNotices)
 const listTokens = vi.mocked(endpoints.listTokens)
 const patchToken = vi.mocked(endpoints.patchToken)
 const markNoticeRead = vi.mocked(endpoints.markNoticeRead)
-const createInstruction = vi.mocked(endpoints.createInstruction)
 const endNoticeHold = vi.mocked(endpoints.endNoticeHold)
 
 const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
@@ -196,7 +210,8 @@ beforeEach(() => {
   listTokens.mockReset()
   patchToken.mockReset()
   markNoticeRead.mockReset()
-  createInstruction.mockReset()
+  holdSend.mockReset()
+  holdSend.mockResolvedValue(true)
   endNoticeHold.mockReset()
   pushMock.mockReset()
   listRequests.mockResolvedValue([])
@@ -247,7 +262,7 @@ describe('InboxView 提醒点击进详情（票 01）', () => {
 })
 
 describe('InboxView 值守挂起中的 Stop 待处理', () => {
-  it('挂起未结束时在待处理里给出继续输入框，发送调用下指令接口', async () => {
+  it('挂起未结束时在待处理里给出继续输入框，发送交给留话组合式函数', async () => {
     listNotices.mockResolvedValue([
       noticeRow('n1', null, 'turn_finished'),
     ])
@@ -262,7 +277,7 @@ describe('InboxView 值守挂起中的 Stop 待处理', () => {
     await card.find('[data-testid="stop-pending-send"]').trigger('click')
     await flush()
 
-    expect(createInstruction).toHaveBeenCalledWith('s-1', '把剩下的测试跑完', true, false)
+    expect(holdSend).toHaveBeenCalledWith('把剩下的测试跑完')
   })
 
   it('结束等待按钮调用结束接口', async () => {

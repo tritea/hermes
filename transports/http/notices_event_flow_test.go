@@ -162,9 +162,7 @@ func TestNoticeEvent_UpdatedOnFollowupInstruction(t *testing.T) {
 	k := testkit.New(t)
 	_, _, sessionID, notice, done := heldStop(t, k, "notice-ev-followup@example.com", "sess-ev-followup")
 
-	status, env := k.PostJSON("/api/v1/sessions/"+sessionID+"/instructions",
-		map[string]string{"body": "把测试补完再停"})
-	require.Equal(t, http.StatusCreated, status, "%+v", env.Error)
+	k.SeedInstruction(sessionID, "把测试补完再停", true, false)
 	select {
 	case res := <-done:
 		assert.Equal(t, http.StatusOK, res.Status)

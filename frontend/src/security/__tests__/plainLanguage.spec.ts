@@ -25,6 +25,8 @@ import enUSView from '@/i18n/locales/en-US.view'
 import zhCNView from '@/i18n/locales/zh-CN.view'
 import enUSInterject from '@/i18n/locales/en-US.interject'
 import zhCNInterject from '@/i18n/locales/zh-CN.interject'
+import enUSHoldInterject from '@/i18n/locales/en-US.holdInterject'
+import zhCNHoldInterject from '@/i18n/locales/zh-CN.holdInterject'
 
 // CJK 术语按子串匹配；拉丁词按整词边界匹配（避免误伤 consequence、
 // seconds 之类无关词）。pattern 命中即违规，why 说明白话替代词。
@@ -124,6 +126,8 @@ describe('主流程文案术语清零（票 18，spec 决策 27）', () => {
     ['en-US.view', enUSView],
     ['zh-CN.interject', zhCNInterject],
     ['en-US.interject', enUSInterject],
+    ['zh-CN.holdInterject', zhCNHoldInterject],
+    ['en-US.holdInterject', enUSHoldInterject],
   ]
 
   it('分票文案模块（票 56/60/61/62/64 的新文件）同样不含术语词', () => {

@@ -78,9 +78,10 @@ func TestSessionsFlow_ListDetailEvents(t *testing.T) {
 	assert.Nil(t, interject["hold_until"])
 	assert.Nil(t, interject["hold_notice_id"])
 
-	st, env := k.PostJSON("/api/v1/sessions/"+sessID+"/instructions",
-		map[string]string{"body": "把测试补完"})
-	require.Equal(t, http.StatusCreated, st, "%+v", env.Error)
+	// 票 70：下指令只经插话接口，这里直接经服务层入队（本用例测的是详情与事件）。
+	k.SeedInstruction(sessID, "把测试补完", true, false)
+	var st int
+	var env testkit.Envelope
 
 	detail = sessionDetail(t, k, token, sessID)
 	assert.Equal(t, float64(1), detail["queued_instructions"], "排队中的指令数")

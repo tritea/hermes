@@ -6,7 +6,6 @@
 import { computed, ref, watch } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
 import { ApiError } from '@/api/client'
-import { interject } from '@/api/agentInterject'
 import { cancelInstruction, endNoticeHold, listInstructions } from '@/api/endpoints'
 import { instructionSchema } from '@/api/schema'
 import type { AgentProxy, Instruction, SessionDetail, StreamEvent } from '@/api/schema'
@@ -14,9 +13,7 @@ import { StreamEventType } from '@/api/schema'
 import { interjectionItemsOf, interjectNoteKey } from '@/components/chatInterjectModel'
 import type { InterjectionItem } from '@/components/chatInterjectModel'
 import type { FollowTarget } from '@/components/chatViewModel'
-import { interjectPayload } from '@/security/commandPayload'
-import { commandAuth, proxySigningStateOf } from '@/security/sessionSigning'
-import { SIGN_ACTION_INTERJECT } from '@/security/signing'
+import { InterjectBlockedError, sendInterjection } from '@/components/interjectSend'
 import type { Translate } from '@/components/chatWorkspaceModel'
 
 export interface ChatInterjectDeps {
@@ -133,12 +130,13 @@ export function useChatInterject(deps: ChatInterjectDeps): ChatInterject {
       : [...items.value, next]
   }
 
-  // send 留一句话：签名判定与发消息同一套（blocked → toast 不发请求）；
-  // 签名载荷与请求的 session_id 都用**本机行** ID（票 67 审查修复 4：服务器
-  // 对本机行直接采用；若请求发页面行 ID，两次解析之间出现更新的本机行会
-  // 导致验签失败）。正文先去首尾空白——载荷与请求体的 text 是服务器收到的
-  // 原文（规划 §1.3）。成功把返回的指令并入气泡并推进 sentSeq（输入框据此
-  // 清空）；失败 toast 服务端白话、sentSeq 不动（草稿保留）。
+  // send 留一句话：签名判定、签名与发请求都在共用函数 sendInterjection
+  // （票 70；签名载荷与请求体的行 ID 都出自传进去的本机行 ID——票 67 审查
+  // 修复 4：服务器对本机行直接采用，请求发页面行 ID 会在两次解析之间出现
+  // 更新的本机行时验签失败）。blocked → toast 配对提示，不发请求。正文先去
+  // 首尾空白——载荷与请求体的 text 是服务器收到的原文（规划 §1.3）。成功
+  // 把返回的指令并入气泡并推进 sentSeq（输入框据此清空）；失败 toast 服务端
+  // 白话、sentSeq 不动（草稿保留）。
   async function send(rawText: string): Promise<void> {
     if (sending.value) return
     const text = rawText.trim()
@@ -148,23 +146,20 @@ export function useChatInterject(deps: ChatInterjectDeps): ChatInterject {
     if (text === '' || local === '' || detail === null || agentId === '') return
     sending.value = true
     try {
-      const proxy = deps.proxies().find((item) => item.agent_id === agentId)
-      const signing = await proxySigningStateOf(proxy)
-      if (signing.blocked) {
-        deps.toast(deps.t(signing.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing'))
-        return
-      }
-      const auth = await commandAuth(signing, SIGN_ACTION_INTERJECT, interjectPayload({ session_row_id: local, text }))
-      const created = await interject({
-        session_id: local,
-        agent_id: agentId,
+      const created = await sendInterjection({
+        localSessionID: local,
+        agentID: agentId,
+        proxies: deps.proxies(),
         text,
-        ...(auth !== undefined ? { auth } : {}),
       })
       mergeItem(created)
       sentSeq.value += 1
     } catch (err) {
-      deps.toast(err instanceof ApiError ? err.message : deps.t('chatInterject.failed'))
+      if (err instanceof InterjectBlockedError) {
+        deps.toast(deps.t(err.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing'))
+      } else {
+        deps.toast(err instanceof ApiError ? err.message : deps.t('chatInterject.failed'))
+      }
     } finally {
       sending.value = false
     }

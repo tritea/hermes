@@ -50,7 +50,7 @@ func (h *harness) enqueuePromptOnly(t *testing.T, sessionID, body string) *model
 // enqueue 经指令服务下一条指令（默认"下一轮结束"送达）。
 func (h *harness) enqueue(t *testing.T, sessionID, body string) *model.Instruction {
 	t.Helper()
-	row, err := h.Instructions.Create(context.Background(), h.UserID, sessionID, body, model.InstructionViaWeb)
+	row, err := h.Instructions.CreateWithDelivery(context.Background(), h.UserID, sessionID, body, model.InstructionViaWeb, true, false)
 	require.NoError(t, err)
 	return row
 }

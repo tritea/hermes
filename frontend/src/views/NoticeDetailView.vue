@@ -4,13 +4,14 @@
 // turn_finished 给出与收件箱卡片相同的“发送并继续 / 结束等待”。打开时
 // 未读才标已读。挂起状态随 notice.updated 事件刷新（票 08，spec 4.7）：
 // 本条 id 的更新补丁到 store 后原地合并，不再 5 秒轮询补拉。会话行直接
-// 用条目自带的 session 块（票 03）渲染，不再调会话接口。
+// 用条目自带的 session 块（票 03）渲染，不再调会话接口。票 70 起“发送
+// 并继续”改走插话（useHoldInterject：签名经远程助手验证）。
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { createInstruction, endNoticeHold, getNotice, markNoticeRead } from '@/api/endpoints'
+import { endNoticeHold, getNotice, markNoticeRead } from '@/api/endpoints'
 import type { NoticeItem } from '@/api/schema'
 import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
@@ -19,6 +20,7 @@ import { useNoticesStore } from '@/stores/notices'
 import { isHoldActive } from '@/notices/hold'
 import { renderMarkdown } from '@/notices/markdown'
 import { noticeViewOf } from '@/notices/view'
+import { useHoldInterject } from '@/notices/useHoldInterject'
 
 const { t } = useI18n({ useScope: 'global' })
 const route = useRoute()
@@ -33,6 +35,19 @@ const reply = ref('')
 const acting = ref(false)
 // markedRead 防重复：打开未读提醒只标一次已读。
 const markedRead = ref(false)
+
+// 留话组合式函数（票 70）：按本条提醒的会话行 ID 查详情与远程助手，发送
+// 走插话接口；说明键给默认提示之外的离线/没装 hook/选不到助手原因。
+const {
+  noteKey: holdNoteKey,
+  disabled: holdDisabled,
+  sending: holdSending,
+  send: holdSend,
+} = useHoldInterject({
+  sessionID: () => notice.value?.session_id ?? '',
+  t,
+  toast: showToast,
+})
 
 // holdActive 与收件箱待处理卡片同一判定（notices/hold.ts）。
 const holdActive = computed(() => {
@@ -128,31 +143,27 @@ function markReadOnce(row: NoticeItem): void {
   void runQuietly(markNoticeRead(row.id))
 }
 
-// sendReply 发送并继续：给该会话下一条“下一轮结束”指令，挂起中的 Stop
-// 经总线立即送达（ADR-0008/0011）。等待结束由 notice.updated 事件推回
-// 本页（票 08），无需手动补拉。
+// sendReply 发送并继续：经共用留话函数给该会话留一句话（插话接口，创建
+// “下一轮结束”指令），挂起中的 Stop 经总线立即送达（ADR-0008/0011）。
+// 等待结束由 notice.updated 事件推回本页（票 08），无需手动补拉。
+// 失败由 useHoldInterject toast，返回值 false 时保留草稿。发送在途时
+// “结束等待”禁用（反之亦然），避免挂起先结束、留下的话却要等下一轮。
 async function sendReply(): Promise<void> {
   const row = notice.value
   const text = reply.value.trim()
-  if (row === null || text === '' || acting.value) return
-  acting.value = true
-  try {
-    await createInstruction(row.session_id, text, true, false)
-    reply.value = ''
-    showSuccessToast(t('inbox.stopPendingSent'))
-    await load()
-  } catch (err) {
-    showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
-  } finally {
-    acting.value = false
-  }
+  if (row === null || text === '' || holdSending.value || acting.value) return
+  const ok = await holdSend(text)
+  if (!ok) return
+  reply.value = ''
+  showSuccessToast(t('inbox.stopPendingSent'))
+  await load()
 }
 
 // endWait 结束这次值守等待：挂起中的 Stop 立即回空回应（ADR-0011）。
 // 标记成功后的 notice.updated 事件会合并进本页（票 08）。
 async function endWait(): Promise<void> {
   const row = notice.value
-  if (row === null || acting.value) return
+  if (row === null || acting.value || holdSending.value) return
   acting.value = true
   try {
     await endNoticeHold(row.id)
@@ -239,8 +250,8 @@ function openSession(): void {
               block
               type="primary"
               size="small"
-              :loading="acting"
-              :disabled="reply.trim() === ''"
+              :loading="holdSending"
+              :disabled="reply.trim() === '' || holdDisabled || acting"
               data-testid="notice-hold-send"
               @click="sendReply"
             >
@@ -251,13 +262,16 @@ function openSession(): void {
               block
               plain
               size="small"
-              :disabled="acting"
+              :disabled="acting || holdSending"
               data-testid="notice-hold-end"
               @click="endWait"
             >
               {{ t('inbox.stopPendingEnd') }}
             </van-button>
           </div>
+          <p class="notice-detail__note" data-testid="notice-hold-note">
+            {{ holdNoteKey === '' ? t('inbox.stopPendingHint') : t(holdNoteKey) }}
+          </p>
         </div>
       </div>
     </template>
@@ -467,6 +481,12 @@ function openSession(): void {
     > * {
       flex: 1;
     }
+  }
+
+  &__note {
+    margin: 0;
+    font-size: var(--fs-11);
+    color: var(--ink-4);
   }
 }
 </style>

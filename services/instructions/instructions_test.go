@@ -51,8 +51,8 @@ func TestCreateValidation(t *testing.T) {
 	h := start(t)
 	ctx := context.Background()
 
-	_, err := h.Svc.Create(ctx, h.UserID, h.SessionID,
-		strings.Repeat("字", model.InstructionBodyMaxChars+1), model.InstructionViaWeb)
+	_, err := h.Svc.CreateWithDelivery(ctx, h.UserID, h.SessionID,
+		strings.Repeat("字", model.InstructionBodyMaxChars+1), model.InstructionViaWeb, true, false)
 	require.Error(t, err)
 	var e *services.Error
 	require.ErrorAs(t, err, &e)
@@ -62,7 +62,7 @@ func TestCreateValidation(t *testing.T) {
 	assert.Equal(t, "body", e.Details[0].Field)
 	assert.Equal(t, "max", e.Details[0].Rule)
 
-	_, err = h.Svc.Create(ctx, h.UserID, h.SessionID, "  ", model.InstructionViaWeb)
+	_, err = h.Svc.CreateWithDelivery(ctx, h.UserID, h.SessionID, "  ", model.InstructionViaWeb, true, false)
 	require.Error(t, err)
 	require.ErrorAs(t, err, &e)
 	require.Len(t, e.Details, 1)
@@ -76,10 +76,10 @@ func TestCreateSessionOwnership(t *testing.T) {
 	h := start(t)
 	ctx := context.Background()
 
-	_, err := h.Svc.Create(ctx, h.UserID, "missing-session", "x", model.InstructionViaWeb)
+	_, err := h.Svc.CreateWithDelivery(ctx, h.UserID, "missing-session", "x", model.InstructionViaWeb, true, false)
 	requireError404(t, err)
 
-	_, err = h.Svc.Create(ctx, h.OtherID, h.SessionID, "x", model.InstructionViaWeb)
+	_, err = h.Svc.CreateWithDelivery(ctx, h.OtherID, h.SessionID, "x", model.InstructionViaWeb, true, false)
 	requireError404(t, err, "非属主的会话按不存在处理")
 }
 

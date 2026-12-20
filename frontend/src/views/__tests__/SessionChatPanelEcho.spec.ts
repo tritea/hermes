@@ -28,7 +28,6 @@ vi.mock('@/api/endpoints', () => ({
   getClaudeSession: vi.fn(),
   getSettings: vi.fn(),
   listInstructions: vi.fn(),
-  createInstruction: vi.fn(),
   cancelInstruction: vi.fn(),
   listSessionEvents: vi.fn(),
   listRequests: vi.fn(),

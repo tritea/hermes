@@ -22,8 +22,8 @@ vi.mock('@/api/endpoints', () => ({
   getClaudeSession: vi.fn(),
   getSettings: vi.fn(),
   listInstructions: vi.fn(),
-  createInstruction: vi.fn(),
   cancelInstruction: vi.fn(),
+  listAgentProxies: vi.fn(),
   listSessionEvents: vi.fn(),
   listRequests: vi.fn(),
   submitDecision: vi.fn(),
@@ -35,10 +35,20 @@ vi.mock('@/api/endpoints', () => ({
 const getClaudeSession = vi.mocked(endpoints.getClaudeSession)
 const getSettings = vi.mocked(endpoints.getSettings)
 const listInstructions = vi.mocked(endpoints.listInstructions)
+const listAgentProxies = vi.mocked(endpoints.listAgentProxies)
 const listSessionEvents = vi.mocked(endpoints.listSessionEvents)
 const listRequests = vi.mocked(endpoints.listRequests)
 const listNotices = vi.mocked(endpoints.listNotices)
 const markNoticeRead = vi.mocked(endpoints.markNoticeRead)
+
+// 留话走共用发话函数（票 70）：桩住 sendInterjection，断言行 ID/助手/正文，
+// 也用来钉住禁用态不发出请求。
+const sendInterjectionMock = vi.hoisted(() => vi.fn())
+vi.mock('@/api/agentInterject', () => ({ interject: vi.fn() }))
+vi.mock('@/components/interjectSend', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/interjectSend')>()
+  return { ...actual, sendInterjection: sendInterjectionMock }
+})
 
 const { pushMock, replaceMock, routeQuery } = vi.hoisted(() => ({
   pushMock: vi.fn(),
@@ -72,6 +82,13 @@ function detailRow(overrides: Partial<SessionDetail> = {}): SessionDetail {
     created_at: '2026-01-01T00:00:00Z',
     first_seen_at: '2026-01-01T00:00:00Z',
     ended_at: null,
+    interject: {
+      enabled: true,
+      local_session_id: 'sess-1',
+      state: 'running',
+      hold_until: null,
+      hold_notice_id: null,
+    },
     ...overrides,
   }
 }
@@ -222,6 +239,9 @@ beforeEach(() => {
   listSessionEvents.mockReset()
   listRequests.mockReset()
   listNotices.mockReset()
+  listAgentProxies.mockReset()
+  sendInterjectionMock.mockReset()
+  sendInterjectionMock.mockResolvedValue({})
   markNoticeRead.mockReset()
   pushMock.mockReset()
   replaceMock.mockReset()
@@ -229,6 +249,9 @@ beforeEach(() => {
   getClaudeSession.mockResolvedValue(detailRow())
   getSettings.mockResolvedValue(settingsRow())
   listInstructions.mockResolvedValue([])
+  listAgentProxies.mockResolvedValue([
+    { agent_id: 'ag-1', name: '工作机', online: true, folders: ['/x'], running_sessions: 0 },
+  ])
   // 票 05 后挂载会加载全局 stores、实时事件会触发时间线重拉：默认给空
   // 列表，让不关心它们的用例不被 undefined 炸掉。
   listSessionEvents.mockResolvedValue([])
@@ -344,6 +367,137 @@ describe('SessionDetailView', () => {
     expect((textarea.element as HTMLTextAreaElement).value).toBe('把测试跑一遍')
     await textarea.setValue('把测试跑一遍并修复失败')
     expect((textarea.element as HTMLTextAreaElement).value).toBe('把测试跑一遍并修复失败')
+  })
+
+  it('指令队列：可留话时出表单，没有送达时机复选框（票 70）', async () => {
+    const wrapper = mountDetail()
+    await flush(6)
+
+    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+    await flush()
+
+    expect(wrapper.find('[data-testid="instruction-body"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="deliver-prompt"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="deliver-stop"]').exists()).toBe(false)
+  })
+
+  it('指令队列：代理行不可留话时不出表单，出一行去对话页的说明（票 70）', async () => {
+    getClaudeSession.mockResolvedValue(detailRow({ source: 'agent', interject: null }))
+    const wrapper = mountDetail()
+    await flush(6)
+
+    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+    await flush()
+
+    expect(wrapper.find('[data-testid="instruction-body"]').exists()).toBe(false)
+    const note = wrapper.find('[data-testid="instruction-remote-row"]')
+    expect(note.exists()).toBe(true)
+    expect(note.text()).toBe('这条对话由网页这边在跑，去对话页直接发消息即可')
+  })
+
+  it('指令队列发送：走共用留话（本机行 ID + 选中的助手），列表按本机行重拉，不重复请求详情', async () => {
+    getClaudeSession.mockResolvedValue(
+      detailRow({
+        interject: {
+          enabled: true,
+          local_session_id: 'row-local-9',
+          state: 'running',
+          hold_until: null,
+          hold_notice_id: null,
+        },
+      }),
+    )
+    const wrapper = mountDetail()
+    await flush(6)
+    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+    await flush()
+    expect(listInstructions).toHaveBeenCalledWith('row-local-9')
+
+    sendInterjectionMock.mockClear()
+    listInstructions.mockClear()
+    await wrapper.find('[data-testid="instruction-body"] textarea').setValue('  把测试跑完  ')
+    await wrapper.find('form').trigger('submit')
+    await flush(6)
+
+    expect(sendInterjectionMock).toHaveBeenCalledWith({
+      localSessionID: 'row-local-9',
+      agentID: 'ag-1',
+      proxies: [expect.objectContaining({ agent_id: 'ag-1' })],
+      text: '把测试跑完',
+    })
+    expect(listInstructions).toHaveBeenCalledWith('row-local-9')
+    expect(listInstructions).not.toHaveBeenCalledWith('sess-1')
+    expect(getClaudeSession).toHaveBeenCalledTimes(1)
+    expect((wrapper.find('[data-testid="instruction-body"] textarea').element as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('指令队列：离线时按钮禁用、说明为离线文案；提交给出同一条提示、不发请求', async () => {
+    listAgentProxies.mockResolvedValue([
+      { agent_id: 'ag-1', name: '工作机', online: false, folders: ['/x'], running_sessions: 0 },
+    ])
+    const wrapper = mountDetail()
+    await flush(6)
+    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+    await flush()
+
+    const note = wrapper.find('[data-testid="instruction-note"]')
+    expect(note.exists()).toBe(true)
+    expect(note.text()).toBe('电脑上的远程助手不在线，恢复后才能留话')
+    await wrapper.find('[data-testid="instruction-body"] textarea').setValue('一句话')
+    expect(wrapper.find('[data-testid="instruction-send"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.find('form').trigger('submit')
+    await flush(6)
+    expect(sendInterjectionMock).not.toHaveBeenCalled()
+    expect(document.querySelector('.van-toast')?.textContent).toContain('电脑上的远程助手不在线，恢复后才能留话')
+  })
+
+  it('本机行没装 hook / 跟随行没有 hook 行：不出表单，说明为 noHook 而不是“网页这边在跑”', async () => {
+    const disabledGate = {
+      enabled: false,
+      local_session_id: null,
+      state: null,
+      hold_until: null,
+      hold_notice_id: null,
+    }
+    for (const detail of [
+      detailRow({ source: 'hook', interject: disabledGate }),
+      detailRow({ source: 'agent', view_only: true, interject: disabledGate }),
+    ]) {
+      getClaudeSession.mockResolvedValue(detail)
+      const wrapper = mountDetail()
+      await flush(6)
+      await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+      await flush()
+
+      expect(wrapper.find('[data-testid="instruction-body"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="instruction-remote-row"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="instruction-note"]').text()).toBe(
+        '这台电脑还没装 Hermes 的 hook，留的话送不到电脑上的对话；装好以后这里会有输入框',
+      )
+      wrapper.unmount()
+    }
+  })
+
+  it('助手列表没拿到：说明为加载失败，提交时重拉一次后能发出去', async () => {
+    listAgentProxies
+      .mockRejectedValueOnce(new Error('down'))
+      .mockResolvedValue([{ agent_id: 'ag-1', name: '工作机', online: true, folders: ['/x'], running_sessions: 0 }])
+    const wrapper = mountDetail()
+    await flush(6)
+    await wrapper.findAll('.van-tab').at(1)!.trigger('click')
+    await flush()
+
+    expect(wrapper.find('[data-testid="instruction-note"]').text()).toBe('还没拿到这条对话的最新情况，请稍后再试')
+    await wrapper.find('[data-testid="instruction-body"] textarea').setValue('一句话')
+    await wrapper.find('form').trigger('submit')
+    await flush(6)
+
+    expect(listAgentProxies).toHaveBeenCalledTimes(2)
+    expect(getClaudeSession).toHaveBeenCalledTimes(1)
+    expect(sendInterjectionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ localSessionID: 'sess-1', agentID: 'ag-1', text: '一句话' }),
+    )
   })
 
   it('页头返回回聊天页 /chat（票 45：/sessions 只剩重定向）', async () => {

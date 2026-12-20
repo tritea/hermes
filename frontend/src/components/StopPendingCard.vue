@@ -1,38 +1,44 @@
 <script setup lang="ts">
 // 值守等待卡片（ADR-0009/0011，票 04 从 InboxView 原样搬出）：一轮结束、
-// 挂起等你继续，可发下一条指令让 Claude 续做，或结束这次等待。接口调用、
-// 提示文案与 data-testid 均不变；草稿与进行中标记按卡片实例自持（每张卡
-// 一个组件实例，互不影响）。
+// 挂起等你继续，可发下一条指令让 Claude 续做，或结束这次等待。票 70 起
+// 留话改走插话（useHoldInterject：签名经远程助手验证，选不到助手/离线时
+// 禁用并说明）；草稿与结束中标记按卡片实例自持（每张卡一个组件实例，互
+// 不影响）。
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { showToast, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { createInstruction, endNoticeHold } from '@/api/endpoints'
+import { endNoticeHold } from '@/api/endpoints'
 import type { NoticesEntry } from '@/stores/notices'
+import { useHoldInterject } from '@/notices/useHoldInterject'
 
 const props = defineProps<{ item: NoticesEntry }>()
 const { t } = useI18n({ useScope: 'global' })
 
 const reply = ref('')
-const sending = ref(false)
 const ending = ref(false)
+const {
+  noteKey: holdNoteKey,
+  disabled: holdDisabled,
+  sending: holdSending,
+  send: holdSend,
+} = useHoldInterject({
+  sessionID: () => props.item.sessionId,
+  t,
+  toast: showToast,
+})
 
-// sendReply 发送并继续：给该会话下一条“下一轮结束”指令，挂起中的 Stop
-// 经总线立即送达。等待结束后服务端发 notice.updated（票 08，spec 4.7），
-// store 原地更新、卡片自动移出待处理——不再延时补拉列表。
+// sendReply 发送并继续：经共用留话函数给该会话留一句话（插话接口，创建
+// “下一轮结束”指令），挂起中的 Stop 经总线立即送达。等待结束后服务端发
+// notice.updated（票 08，spec 4.7），store 原地更新、卡片自动移出待处理。
+// 失败由 useHoldInterject toast，返回值 false 时保留草稿。
 async function sendReply(): Promise<void> {
   const text = reply.value.trim()
-  if (text === '' || sending.value) return
-  sending.value = true
-  try {
-    await createInstruction(props.item.sessionId, text, true, false)
-    reply.value = ''
-    showSuccessToast(t('inbox.stopPendingSent'))
-  } catch (err) {
-    showToast(err instanceof ApiError ? err.message : t('common.loadFailed'))
-  } finally {
-    sending.value = false
-  }
+  if (text === '' || holdSending.value) return
+  const ok = await holdSend(text)
+  if (!ok) return
+  reply.value = ''
+  showSuccessToast(t('inbox.stopPendingSent'))
 }
 
 // endWait 结束这次等待：服务端唤醒挂起、回空回应，Claude 停止本轮。
@@ -72,8 +78,8 @@ async function endWait(): Promise<void> {
         block
         type="primary"
         size="small"
-        :loading="sending"
-        :disabled="reply.trim() === ''"
+        :loading="holdSending"
+        :disabled="reply.trim() === '' || holdDisabled"
         data-testid="stop-pending-send"
         @click="sendReply"
       >
@@ -91,7 +97,9 @@ async function endWait(): Promise<void> {
         {{ t('inbox.stopPendingEnd') }}
       </van-button>
     </div>
-    <p class="stop-pending__hint">{{ t('inbox.stopPendingHint') }}</p>
+    <p class="stop-pending__hint" data-testid="stop-pending-note">
+      {{ holdNoteKey === '' ? t('inbox.stopPendingHint') : t(holdNoteKey) }}
+    </p>
   </div>
 </template>
 

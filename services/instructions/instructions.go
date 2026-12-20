@@ -100,16 +100,10 @@ func New(cfg Config) *Service {
 // （api.md 第 2 节的 409 conflict）。传输层按这个哨兵错误映射状态码。
 var ErrNotCancellable = errors.New("instruction not cancellable")
 
-// Create 下一条指令（system-design 3.5）：校验正文与会话归属 → 入队 →
-// 事件流发一条 instruction.updated。追问窗口内的立即送达随票 11 接入，
-// 本票的 create 只入队。via 记创建来源（web | api）。
-func (s *Service) Create(ctx context.Context, userID, sessionID, body string, via string) (*model.Instruction, error) {
-	// 兼容旧调用：默认在下一轮结束时送达（ADR-0008）。
-	return s.CreateWithDelivery(ctx, userID, sessionID, body, via, true, false)
-}
-
 // CreateWithDelivery 按调用方选定的送达时机入队（ADR-0008）：onStop 在
 // 一轮结束时续做，onPrompt 在下次本地提交提示词时附带，至少选一个。
+// 它是新建指令的唯一服务层入口；票 70 起生产代码里只有插话（经远程助手
+// 验签）调用它，不要再给它挂只要登录就能调用的 HTTP 路由。
 func (s *Service) CreateWithDelivery(ctx context.Context, userID, sessionID, body string, via string, onStop, onPrompt bool) (*model.Instruction, error) {
 	if issues := model.ValidateInstructionBody(body); len(issues) > 0 {
 		return nil, services.ValidationError(issues)

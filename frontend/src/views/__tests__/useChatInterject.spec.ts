@@ -24,6 +24,17 @@ vi.mock('@/api/client', () => ({
 }))
 
 vi.mock('@/api/agentInterject', () => ({ interject: vi.fn() }))
+const interjectSendActual = vi.hoisted(() => ({
+  fn: null as null | ((input: import('@/components/interjectSend').SendInterjectionInput) => Promise<unknown>),
+}))
+const sendInterjectionMock = vi.hoisted(() =>
+  vi.fn((input: import('@/components/interjectSend').SendInterjectionInput) => interjectSendActual.fn?.(input)),
+)
+vi.mock('@/components/interjectSend', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/interjectSend')>()
+  interjectSendActual.fn = actual.sendInterjection
+  return { ...actual, sendInterjection: sendInterjectionMock }
+})
 vi.mock('@/api/endpoints', () => ({
   listInstructions: vi.fn(),
   cancelInstruction: vi.fn(),
@@ -126,6 +137,7 @@ beforeEach(() => {
   for (const fn of [interjectMock, listInstructionsMock, cancelInstructionMock, endNoticeHoldMock, commandAuthMock]) {
     fn.mockReset()
   }
+  sendInterjectionMock.mockClear()
   signingStateMock.mockReset()
   signingStateMock.mockResolvedValue({ proxyFP: 'fp', requireSigned: 'all', paired: true, blocked: false, needsHTTPS: false })
   listInstructionsMock.mockResolvedValue([])
@@ -173,6 +185,18 @@ describe('useChatInterject（票 67）', () => {
     // 留话成功：成功序号 +1，父层据此通知输入框清空。
     expect(api.sentSeq.value).toBe(1)
     expect(deps.toast).not.toHaveBeenCalled()
+  })
+
+  it('send 委托给 sendInterjection，传入的行 ID 是 interject.local_session_id', async () => {
+    const detail = ref<SessionDetail | null>(interjectDetail())
+    const { api } = await mountInterject(detail)
+    await api.send('一句话')
+    expect(sendInterjectionMock).toHaveBeenCalledWith({
+      localSessionID: 'row-local-1',
+      agentID: 'ag-1',
+      proxies: expect.any(Array),
+      text: '一句话',
+    })
   })
 
   it('未配对且要求签名（blocked）：toast 配对提示，不发请求', async () => {

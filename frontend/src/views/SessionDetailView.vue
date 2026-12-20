@@ -3,13 +3,15 @@
 // 的待处理与提醒，票 05）、指令队列（列表、提交、撤销排队中的指令）与事
 // 件时间线（只含元数据：事件名、处理结果、HTTP 状态、延迟与请求 ID，
 // 不含载荷内容）。票 15 起对话只存在于工作台：页签不再有“对话”，头部
-// “打开对话”统一跳 /chat/{id}（所有来源的会话都有对话工作台）。
+// “打开对话”统一跳 /chat/{id}（所有来源的会话都有对话工作台）。票 70 起
+// 指令队列的提交表单改走插话（useHoldInterject），只在本机行可留话时
+// 出现，送达时机固定下一轮结束（不再有下次提交提示词的勾选）。
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { showToast, showConfirmDialog, showSuccessToast } from 'vant'
 import { ApiError } from '@/api/client'
-import { cancelInstruction, createInstruction, getClaudeSession, getSettings, listInstructions, listSessionEvents } from '@/api/endpoints'
+import { cancelInstruction, getClaudeSession, getSettings, listInstructions, listSessionEvents } from '@/api/endpoints'
 import type { Instruction, SessionDetail, SessionEvent } from '@/api/schema'
 import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
@@ -18,6 +20,7 @@ import SessionInboxPanel from '@/components/SessionInboxPanel.vue'
 import { useNoticesStore } from '@/stores/notices'
 import { useRealtimeStore } from '@/stores/realtime'
 import { useRequestsStore } from '@/stores/requests'
+import { useHoldInterject } from '@/notices/useHoldInterject'
 
 const BODY_MAX = 9000
 
@@ -34,17 +37,44 @@ const loadFailed = ref(false)
 // sessionMissing 404：未知或不属于当前用户（api.md 第 2 节）。
 const sessionMissing = ref(false)
 
+// 留话组合式函数（票 70；审查修复 3）：页面 refresh() 已经拿到带 interject
+// 块的 session，传进去，这里不再重复请求详情；available 为真才出表单。
+const {
+  available: holdAvailable,
+  localSessionID: holdLocalSessionID,
+  noteKey: holdNoteKey,
+  disabled: holdDisabled,
+  sending: holdSending,
+  send: holdSend,
+} = useHoldInterject({
+  sessionID: () => sessionID.value,
+  detail: () => session.value,
+  t,
+  toast: showToast,
+})
+
+// instructionListID 拉取/重拉指令队列用的行 ID：有本机行就用本机行，只读
+// 跟随行页面发送前后、撤销后都用同一行取数（票 70 审查修复 5）。
+const instructionListID = computed(() => holdLocalSessionID.value || sessionID.value)
+
+// instructionIsProxyRow 真正的代理行（由网页在跑，不可留话）：不是只读
+// 跟随行，也不是 hook 本机行。没装 hook / 加载中 / 加载失败由说明键区分。
+const instructionIsProxyRow = computed<boolean>(() => {
+  const row = session.value
+  if (row === null) return false
+  return row.source === 'agent' && row.view_only !== true
+})
+
 const realtime = useRealtimeStore()
 // 收件箱页签（票 05）的数据源：全局 store，由长轮询喂，本页按会话 ID 过滤。
 const requests = useRequestsStore()
 const notices = useNoticesStore()
 
 const body = ref('')
-// 送达时机（ADR-0008）：默认下一轮结束；可同时选择下次提交提示词。
-const deliverOnStop = ref(true)
-const deliverOnPrompt = ref(false)
-const sending = ref(false)
 const bodyTooLong = computed(() => body.value.length > BODY_MAX)
+// refreshing 留话成功后的队列刷新在途：与 holdSending 一起让提交键保持
+// loading；发送本身的失败由 useHoldInterject toast。
+const refreshing = ref(false)
 // 指令模板（票 P2-04）：读取失败按空列表处理，不影响手写指令。
 const instructionTemplates = ref<string[]>([])
 
@@ -137,12 +167,11 @@ async function refresh(): Promise<void> {
   loadFailed.value = false
   if (sessionID.value === '') return
   try {
-    const [detail, queue] = await Promise.all([
-      getClaudeSession(sessionID.value),
-      listInstructions(sessionID.value),
-    ])
+    const detail = await getClaudeSession(sessionID.value)
     session.value = detail
-    instructions.value = queue
+    // 指令队列按本机行取数（与发送后、撤销后同一行）；详情里的 interject
+    // 块先写入 session，holdLocalSessionID 随即更新。
+    instructions.value = await listInstructions(instructionListID.value)
     // ?tab=chat 深链落点是对话工作台（remote-agent 票 08 的 /chat/:id，
     // 独立视图 + 左侧列表可切换）。票 15 起对所有来源的会话生效（工作台
     // 已去 source 门）。replace 掉带参中间态，返回键不会落回 detail?tab=
@@ -214,28 +243,27 @@ async function loadEvents(): Promise<void> {
   }
 }
 
+// send 提交指令：正文校验后交给 useHoldInterject（插话接口，固定“下一轮
+// 结束”送达）；成功清空草稿、提示已发送，再按同一行 ID 刷新指令队列（不再
+// 重复请求详情，票 70 审查修复 3）。禁用/加载失败时的提示由 holdSend 给。
 async function send(): Promise<void> {
-  if (sending.value) return
+  if (holdSending.value || refreshing.value) return
   const text = body.value.trim()
   if (text === '' || text.length > BODY_MAX) {
     showToast(t('sessions.instructionRule'))
     return
   }
-  if (!deliverOnStop.value && !deliverOnPrompt.value) {
-    showToast(t('sessions.deliverRequired'))
-    return
-  }
-  sending.value = true
+  const ok = await holdSend(text)
+  if (!ok) return
+  body.value = ''
+  showSuccessToast(t('sessions.sendInstruction'))
+  refreshing.value = true
   try {
-    await createInstruction(sessionID.value, text, deliverOnStop.value, deliverOnPrompt.value)
-    body.value = ''
-    showSuccessToast(t('sessions.sendInstruction'))
-    instructions.value = await listInstructions(sessionID.value)
-    session.value = await getClaudeSession(sessionID.value)
+    instructions.value = await listInstructions(instructionListID.value)
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('sessions.sendFailed'))
   } finally {
-    sending.value = false
+    refreshing.value = false
   }
 }
 
@@ -252,7 +280,7 @@ async function cancel(item: Instruction): Promise<void> {
   }
   try {
     await cancelInstruction(item.id)
-    instructions.value = instructions.value.map((it) => (it.id === item.id ? { ...it, status: 'cancelled' } : it))
+    instructions.value = await listInstructions(instructionListID.value)
     session.value = await getClaudeSession(sessionID.value)
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('sessions.cancelFailed'))
@@ -322,48 +350,58 @@ function goBack(): void {
 
             <!-- 指令队列 -->
             <van-tab :title="t('sessions.instructions')">
-              <van-form @submit="send">
-                <!-- 指令模板（票 P2-04）：点一条填入输入框，可再改。 -->
-                <div v-if="instructionTemplates.length > 0" class="session-detail__templates" data-testid="instruction-templates">
-                  <button
-                    v-for="(template, index) in instructionTemplates"
-                    :key="index"
-                    type="button"
-                    class="session-detail__template"
-                    data-testid="instruction-template"
-                    @click="fillInstruction(template)"
-                  >
-                    {{ template }}
-                  </button>
-                </div>
-                <van-cell-group inset>
-                  <van-field
-                    v-model="body"
-                    type="textarea"
-                    rows="2"
-                    autosize
-                    maxlength="9000"
-                    show-word-limit
-                    :placeholder="t('sessions.instructionPlaceholder')"
-                    data-testid="instruction-body"
-                  />
-                </van-cell-group>
-                <div class="session-detail__deliver" data-testid="instruction-deliver">
-                  <span class="session-detail__deliver-label">{{ t('sessions.deliverOn') }}</span>
-                  <van-checkbox v-model="deliverOnStop" shape="square" data-testid="deliver-stop">
-                    {{ t('sessions.deliverStop') }}
-                  </van-checkbox>
-                  <van-checkbox v-model="deliverOnPrompt" shape="square" data-testid="deliver-prompt">
-                    {{ t('sessions.deliverPrompt') }}
-                  </van-checkbox>
-                </div>
-                <p v-if="bodyTooLong" class="session-detail__error">{{ t('sessions.instructionRule') }}</p>
-                <div class="session-detail__send">
-                  <van-button round type="primary" size="small" native-type="submit" :loading="sending" data-testid="instruction-send">
-                    {{ t('sessions.sendInstruction') }}
-                  </van-button>
-                </div>
-              </van-form>
+              <!-- 表单只在本机行可留话时出现（票 70）；真正的代理行由网页在跑，
+                   不出表单、给一行去对话页发消息的说明；没装 hook / 加载中 /
+                   加载失败给对应的说明行。送达时机固定“下一轮结束”。 -->
+              <template v-if="!instructionIsProxyRow">
+                <van-form v-if="holdAvailable" @submit="send">
+                  <!-- 指令模板（票 P2-04）：点一条填入输入框，可再改。 -->
+                  <div v-if="instructionTemplates.length > 0" class="session-detail__templates" data-testid="instruction-templates">
+                    <button
+                      v-for="(template, index) in instructionTemplates"
+                      :key="index"
+                      type="button"
+                      class="session-detail__template"
+                      data-testid="instruction-template"
+                      @click="fillInstruction(template)"
+                    >
+                      {{ template }}
+                    </button>
+                  </div>
+                  <van-cell-group inset>
+                    <van-field
+                      v-model="body"
+                      type="textarea"
+                      rows="2"
+                      autosize
+                      maxlength="9000"
+                      show-word-limit
+                      :placeholder="t('sessions.instructionPlaceholder')"
+                      data-testid="instruction-body"
+                    />
+                  </van-cell-group>
+                  <p v-if="bodyTooLong" class="session-detail__error">{{ t('sessions.instructionRule') }}</p>
+                  <div class="session-detail__send">
+                    <van-button
+                      round
+                      type="primary"
+                      size="small"
+                      native-type="submit"
+                      :loading="holdSending || refreshing"
+                      :disabled="holdDisabled"
+                      data-testid="instruction-send"
+                    >
+                      {{ t('sessions.sendInstruction') }}
+                    </van-button>
+                  </div>
+                </van-form>
+                <p class="session-detail__hold-note" data-testid="instruction-note">
+                  {{ holdNoteKey === '' ? t('inbox.stopPendingHint') : t(holdNoteKey) }}
+                </p>
+              </template>
+              <p v-else class="session-detail__remote-row" data-testid="instruction-remote-row">
+                {{ t('holdInterject.remoteRow') }}
+              </p>
 
               <van-empty v-if="instructions.length === 0" :description="t('sessions.instructionsEmpty')" data-testid="instructions-empty" />
               <van-cell-group v-else inset data-testid="instructions-list">
@@ -506,28 +544,23 @@ function goBack(): void {
     margin: var(--sp-1) 0 0;
   }
 
-  // 指令模板标签（票 P2-04）：点一条填入输入框。
-  &__deliver {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    padding: var(--sp-2) var(--sp-1);
+  &__remote-row {
+    margin: 0 var(--sp-1) var(--sp-3);
     font-size: var(--fs-13);
-    color: var(--ink-2);
-
-    :deep(.van-checkbox__label) {
-      font-size: var(--fs-13);
-    }
+    color: var(--ink-3);
   }
 
-  &__deliver-label {
-    color: var(--ink-3);
+  &__hold-note {
+    margin: 0 var(--sp-1) var(--sp-3);
+    font-size: var(--fs-11);
+    color: var(--ink-4);
   }
 
   &__deliver-plan {
     color: var(--ink-3);
   }
 
+  // 指令模板标签（票 P2-04）：点一条填入输入框。
   &__templates {
     display: flex;
     flex-wrap: wrap;

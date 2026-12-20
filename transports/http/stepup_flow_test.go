@@ -258,8 +258,8 @@ func TestStepUpFlow_PairingGuarded(t *testing.T) {
 	require.Equal(t, http.StatusOK, res.status, "body: %s", string(res.body))
 }
 
-// TestStepUpFlow_ChangePasswordAndInstructionsGuarded 确认修改密码与给本机
-// 下指令同样受守卫保护，而会话只读列表不受影响。
+// TestStepUpFlow_ChangePasswordAndInstructionsGuarded 确认修改密码与插话
+// 同样受守卫保护，而会话只读列表不受影响。
 func TestStepUpFlow_ChangePasswordAndInstructionsGuarded(t *testing.T) {
 	k := stepUpKit(t)
 	k.NewUser("stepup-more@example.com", "password-123")
@@ -271,7 +271,10 @@ func TestStepUpFlow_ChangePasswordAndInstructionsGuarded(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, status)
 	assert.Equal(t, model.CodeStepUpRequired, env.Error.Code)
 
-	status, env = k.PostJSON("/api/v1/sessions/any-session/instructions", map[string]string{"body": "继续"})
+	// 票 70：给电脑上的对话留话走插话接口，守卫先于属主 404 拦截。
+	status, env = k.PostJSON("/api/v1/agent/sessions/interject", map[string]string{
+		"session_id": "any-session", "agent_id": "x", "text": "继续",
+	})
 	require.Equal(t, http.StatusForbidden, status)
 	assert.Equal(t, model.CodeStepUpRequired, env.Error.Code, "守卫先于属主 404 拦截，不泄露会话是否存在")
 }

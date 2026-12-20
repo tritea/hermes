@@ -413,20 +413,6 @@ export function listInstructions(sessionID: string): Promise<Instruction[]> {
   }).then((r) => r.data)
 }
 
-export function createInstruction(
-  sessionID: string,
-  body: string,
-  onStop = true,
-  onPrompt = false,
-): Promise<Instruction> {
-  return request({
-    method: 'POST',
-    path: `/sessions/${sessionID}/instructions`,
-    body: { body, on_stop: onStop, on_prompt: onPrompt },
-    schema: instructionSchema,
-  }).then((r) => r.data)
-}
-
 export function cancelInstruction(instructionID: string): Promise<void> {
   return request({ method: 'DELETE', path: `/instructions/${instructionID}`, schema: voidSchema }).then(() => undefined)
 }

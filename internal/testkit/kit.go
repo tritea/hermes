@@ -20,11 +20,13 @@ import (
 
 	"git.podcode.net/podcode/hermes/cmd"
 	"git.podcode.net/podcode/hermes/internal/app"
+	"git.podcode.net/podcode/hermes/model"
 	"git.podcode.net/podcode/hermes/pkg/clock"
 	"git.podcode.net/podcode/hermes/pkg/config"
 	"git.podcode.net/podcode/hermes/pkg/geoip"
 	"git.podcode.net/podcode/hermes/pkg/migrate"
 	servicesagentserver "git.podcode.net/podcode/hermes/services/agentserver"
+	servicesinstructions "git.podcode.net/podcode/hermes/services/instructions"
 	servicesuserfeed "git.podcode.net/podcode/hermes/services/userfeed"
 )
 
@@ -42,7 +44,10 @@ type Kit struct {
 	// Agents 是代理通道服务（票 01）：黑盒用例经生产注册表查询在线状态、
 	// 向在线代理下发帧（Send 通道与下线回调的驱动缝）。
 	Agents *servicesagentserver.Service
-	cfg    *config.Config // 装配用的配置：CLI 测试缝要拿 DSN 与密钥
+	// Instructions 是指令队列服务（票 70）：老接口下线后，既有用例经
+	// SeedInstruction 走同一条业务路径直接入队。
+	Instructions *servicesinstructions.Service
+	cfg          *config.Config // 装配用的配置：CLI 测试缝要拿 DSN 与密钥
 }
 
 // Options 允许用例覆盖默认装配；nil 字段取 testkit 的默认值。
@@ -126,7 +131,22 @@ func New(t *testing.T, opts ...Options) *Kit {
 	k.Base = srv.URL
 	k.UserFeed = application.Services().UserFeed
 	k.Agents = application.Services().Agents
+	k.Instructions = application.Services().Instructions
 	return k
+}
+
+// SeedInstruction 经服务层直接给会话入队一条指令（票 70：老的下指令接口
+// 不再注册，测排队/送达/守卫的既有用例走同一条业务路径）。属主取自会话行；
+// 返回指令 ID。
+func (k *Kit) SeedInstruction(sessionID, body string, onStop, onPrompt bool) string {
+	k.T.Helper()
+	var session model.ClaudeSession
+	require.NoError(k.T, k.DB.Where("id = ?", sessionID).First(&session).Error,
+		"SeedInstruction 需要已登记且属于某用户的会话行")
+	row, err := k.Instructions.CreateWithDelivery(context.Background(),
+		session.UserID, sessionID, body, model.InstructionViaWeb, onStop, onPrompt)
+	require.NoError(k.T, err, "入队指令必须成功")
+	return row.ID
 }
 
 // Config 返回装配用的配置副本句柄：CLI 测试缝（AddAdminUser）需要同一份

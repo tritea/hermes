@@ -22,14 +22,28 @@ vi.mock('@/api/endpoints', () => ({
   getNotice: vi.fn(),
   getClaudeSession: vi.fn(),
   markNoticeRead: vi.fn(),
-  createInstruction: vi.fn(),
   endNoticeHold: vi.fn(),
 }))
+
+// 留话走插话（票 70）：页面把正文交给共用的组合式函数，成功提示与重拉由
+// 页面自己做；这里桩住组合式函数，断言传参。
+const holdSend = vi.hoisted(() => vi.fn(async (_text: string) => true))
+vi.mock('@/notices/useHoldInterject', async () => {
+  const { ref } = await import('vue')
+  return {
+    useHoldInterject: () => ({
+      noteKey: ref(''),
+      disabled: ref(false),
+      sending: ref(false),
+      available: ref(true),
+      send: holdSend,
+    }),
+  }
+})
 
 const getNotice = vi.mocked(endpoints.getNotice)
 const getClaudeSession = vi.mocked(endpoints.getClaudeSession)
 const markNoticeRead = vi.mocked(endpoints.markNoticeRead)
-const createInstruction = vi.mocked(endpoints.createInstruction)
 const endNoticeHold = vi.mocked(endpoints.endNoticeHold)
 
 const { pushMock } = vi.hoisted(() => ({ pushMock: vi.fn() }))
@@ -109,7 +123,8 @@ beforeEach(() => {
   getNotice.mockReset()
   getClaudeSession.mockReset()
   markNoticeRead.mockReset()
-  createInstruction.mockReset()
+  holdSend.mockReset()
+  holdSend.mockResolvedValue(true)
   endNoticeHold.mockReset()
   pushMock.mockReset()
   getNotice.mockResolvedValue(noticeRow())
@@ -157,7 +172,7 @@ describe('NoticeDetailView', () => {
     expect(wrapper.find('[data-testid="notice-hold-ended"]').exists()).toBe(false)
   })
 
-  it('发送并继续：调用下指令接口并提示成功', async () => {
+  it('发送并继续：交给留话组合式函数（走插话）并提示成功', async () => {
     const wrapper = mountNotice()
     await flush()
 
@@ -165,8 +180,8 @@ describe('NoticeDetailView', () => {
     await wrapper.find('[data-testid="notice-hold-send"]').trigger('click')
     await flush()
 
-    expect(createInstruction).toHaveBeenCalledTimes(1)
-    expect(createInstruction).toHaveBeenCalledWith('s-1', '把剩下的测试跑完', true, false)
+    expect(holdSend).toHaveBeenCalledTimes(1)
+    expect(holdSend).toHaveBeenCalledWith('把剩下的测试跑完')
     const toast = document.querySelector('.van-toast')
     expect(toast?.textContent).toContain('已发送，Claude 会继续')
   })

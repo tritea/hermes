@@ -149,10 +149,8 @@ func TestStopFlow_FollowupWindowInstruction(t *testing.T) {
 		return ok && sess.FollowupUntil != nil
 	}, 2*time.Second, 5*time.Millisecond, "追问窗口必须开启")
 
-	// “另一个标签页”提交指令：REST 正常业务路径（api.md 第 8 节）。
-	status, env := k.PostJSON("/api/v1/sessions/"+sessionID+"/instructions",
-		map[string]string{"body": "把测试补完再停"})
-	require.Equal(t, http.StatusCreated, status, "%+v", env.Error)
+	// “另一个标签页”下指令：经服务层直接入队（与插话/指令同一条业务路径）。
+	k.SeedInstruction(sessionID, "把测试补完再停", true, false)
 
 	res := <-done
 	assert.Equal(t, http.StatusOK, res.Status)
