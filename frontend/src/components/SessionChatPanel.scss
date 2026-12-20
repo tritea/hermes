@@ -162,6 +162,17 @@
     color: var(--ink-3);
   }
 
+  // 跟随状态行（票 64）：对话区顶部一行小字——“电脑上的窗口：刚刚/N 分钟
+  // 前/N 小时前有更新”。与提示条同字号同灰阶；scoped 样式可达子组件根节点
+  // （ChatFollowStatus 的根元素），左右与限宽列同一留白。
+  &__follow {
+    flex: none;
+    padding: 0 var(--sp-4);
+    margin-bottom: var(--sp-1);
+    font-size: var(--fs-12);
+    color: var(--ink-3);
+  }
+
   // 正在生成指示（票 10）：运行中即出现，呼吸圆点表达活动；减弱动效
   // 偏好下退化为静态点。
   &__generating {

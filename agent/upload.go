@@ -12,10 +12,13 @@ import (
 )
 
 // uploadMessage 是一条待上传的消息（agentserver.IncomingMessage 的构造料）。
+// UUID 是幂等键（票 64，C2）：`<行uuid>#N`（N 是这一行/事件折算出的消息序
+// 号，从 0 起）；实时路径取 stdout 事件的 uuid，result/system 行不带。
 type uploadMessage struct {
 	Role        string
 	ContentType string
 	Text        string
+	UUID        string
 }
 
 // 工具步骤行的文本契约（前端 chatToolSteps.ts 按这些前缀识别，只增不改）：
@@ -41,20 +44,24 @@ const resultSummaryLimit = 80
 //   - msgs：要上传的消息（可空——init/stream_event 等不上传）
 //   - sessionID：事件携带的会话键（system/init 与所有事件公共字段；分叉
 //     续开后的新 ID 从这里发现）
+//
+// 票 64（C2）：assistant/user/line_skipped 的折算消息逐条带 `<uuid>#N` 幂
+// 等键（N 是这一事件折算出的消息序号，从 0 起）；result/system 行不带。
 func normalizeEvent(ev claudeEvent) (msgs []uploadMessage, sessionID string) {
 	switch ev.Type {
 	case "assistant":
-		return assistantMessages(ev), ev.SessionID
+		return withLineUUIDs(assistantMessages(ev), ev.UUID), ev.SessionID
 	case "user":
-		return userMessages(ev), ev.SessionID
+		return withLineUUIDs(userMessages(ev), ev.UUID), ev.SessionID
 	case "result":
 		return resultMessages(ev), ev.SessionID
 	case eventLineSkipped:
 		// 票 54：超限行折一条截断消息（开头 200 字 + …；带图头部折固定文
 		// 案），让网页看到“这一行没丢，只是太大”。会话键照常上报（监视
-		// 器的身份登记靠 line_skipped 的 uuid）。
+		// 器的身份登记靠 line_skipped 的 uuid）。票 64：截断消息带
+		// `<uuid>#0`（记录路径同一行也恰好折一条，两路同键）。
 		if msg, ok := truncatedLineMessage(ev.Raw); ok {
-			return []uploadMessage{msg}, ev.SessionID
+			return withLineUUIDs([]uploadMessage{msg}, ev.UUID), ev.SessionID
 		}
 		return nil, ev.SessionID
 	default:
@@ -62,6 +69,20 @@ func normalizeEvent(ev claudeEvent) (msgs []uploadMessage, sessionID string) {
 		// 不进消息流：会话键经事件公共字段上报，其余是内部过程。
 		return nil, ev.SessionID
 	}
+}
+
+// withLineUUIDs 给一行/一个事件折算出的消息逐条编号幂等键（票 64，§0 第 5
+// 条）：`<行uuid>#N`，N 是这一行折算出的消息序号（0 起、文档序），不是内
+// 容块下标——同一个块能折出多条（tool_result 里的多张图），按下标会撞号，
+// 第二条会被服务端去重吞掉。行 uuid 缺失（老版本 CLI）不带，维持旧语义。
+func withLineUUIDs(msgs []uploadMessage, lineUUID string) []uploadMessage {
+	if lineUUID == "" || len(msgs) == 0 {
+		return msgs
+	}
+	for i := range msgs {
+		msgs[i].UUID = fmt.Sprintf("%s#%d", lineUUID, i)
+	}
+	return msgs
 }
 
 // assistantMessages 折算 assistant 事件：文本块聚合上传；tool_use 只留
@@ -72,7 +93,9 @@ func assistantMessages(ev claudeEvent) []uploadMessage {
 	for _, b := range ev.Blocks {
 		switch b.Kind {
 		case "text":
-			if b.Text != "" {
+			// 票 64：空白判定与 transcript 折算路径对齐（TrimSpace）——空白
+			// text 块两边都不上传，两路的 uuid 序号才不会错位。
+			if strings.TrimSpace(b.Text) != "" {
 				texts = append(texts, b.Text)
 			}
 		case "tool_use":
@@ -126,7 +149,8 @@ func userMessages(ev claudeEvent) []uploadMessage {
 		}
 		switch b.Kind {
 		case "text":
-			if b.Text != "" {
+			// 票 64：空白判定与 transcript 折算路径对齐（TrimSpace）。
+			if strings.TrimSpace(b.Text) != "" {
 				msgs = append(msgs, uploadMessage{Role: "user", ContentType: "text", Text: b.Text})
 			}
 		case "tool_result":

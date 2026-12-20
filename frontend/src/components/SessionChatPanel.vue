@@ -20,6 +20,7 @@ import { interruptSession, listSessionMessages, sendSessionMessage } from '@/api
 import type { AgentMessage, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import ChatComposer from '@/components/ChatComposer.vue'
+import ChatFollowStatus from '@/components/ChatFollowStatus.vue'
 import ChatImageLightbox from '@/components/ChatImageLightbox.vue'
 import ChatPermissionCard from '@/components/ChatPermissionCard.vue'
 import ChatTimelineRow from '@/components/ChatTimelineRow.vue'
@@ -27,6 +28,7 @@ import ChatToolStepsBlock from '@/components/ChatToolStepsBlock.vue'
 import MarkdownBody from '@/components/MarkdownBody.vue'
 import { failPendingEcho, makeEcho, reconcileEchoes } from '@/components/chatEchoModel'
 import type { ChatEcho } from '@/components/chatEchoModel'
+import { followStatusOf } from '@/components/chatFollowStatus'
 import { rejectionOf, rejectionReasonKey } from '@/components/agentRejections'
 import { buildTimelineItems } from '@/components/chatTimeline'
 import { groupToolSteps } from '@/components/chatToolGroups'
@@ -115,6 +117,16 @@ const stickToBottom = ref(true)
 
 // sortedMessages 渲染顺序：seq 升序。复制后排序，不重排原数组。
 const sortedMessages = computed(() => [...messages.value].sort((a, b) => a.seq - b.seq))
+
+// —— 跟随状态行（票 64，方案 E）——
+// 对话里有本机窗口写入的消息时，对话区顶部一行“电脑上的窗口：N 前有更新”
+// （GLOSSARY 的跟随）。相对时间每 FOLLOW_REFRESH_MS 走一格：nowTick 只是
+// 刷新节拍，档位计算在 chatFollowStatus 纯函数（只读现有消息，契约 C5）。
+const FOLLOW_REFRESH_MS = 30_000
+const nowTick = ref(Date.now())
+let followTimer: ReturnType<typeof setInterval> | null = null
+
+const followStatus = computed(() => followStatusOf(sortedMessages.value, nowTick.value))
 
 // —— 发送回显（remote-agent 票 10，spec 决策 14）——
 const echoes = ref<ChatEcho[]>([])
@@ -339,10 +351,17 @@ onMounted(() => {
   void loadPermCards()
   void loadPermTraces()
   void loadDenyPolicy()
+  followTimer = setInterval(() => {
+    nowTick.value = Date.now()
+  }, FOLLOW_REFRESH_MS)
 })
 
 onBeforeUnmount(() => {
   emit('pendingChange', 0)
+  if (followTimer !== null) {
+    clearInterval(followTimer)
+    followTimer = null
+  }
 })
 
 // 流式增量（票 08）：delta 专列按计数差取尾部新条目，并进本会话的气泡。
@@ -531,57 +550,63 @@ watch(
 
       <EmptyState v-else-if="isEmpty" compact :text="t('sessions.chatEmpty')" data-testid="chat-empty" />
 
-      <div v-else ref="streamRef" class="session-chat__stream" data-testid="chat-stream" @scroll.passive="onStreamScroll">
-        <!-- 限宽列（票 55）：消息流的最大宽度与放宽的行高都在这一层。 -->
-        <div class="session-chat__col">
-          <template v-for="entry in groupedTimeline" :key="entry.key">
-            <!-- 过程组（票 62）：默认收起的紧凑条，点开看每句叙述与每一步。 -->
-            <ChatToolStepsBlock
-              v-if="entry.kind === 'group'"
-              :group="entry"
-              :expanded="expandedGroups.has(entry.key)"
-              :expanded-results="expandedResults"
-              @toggle="toggleGroup(entry.key)"
-              @toggle-result="toggleResult"
-            />
+      <!-- 跟随状态行（票 64）与消息流同属“已有内容”的分支：状态行钉在
+           对话区顶部，消息流接在其后。 -->
+      <template v-else>
+        <ChatFollowStatus :status="followStatus" />
 
-            <!-- 时间线行：审批卡 / 决策痕迹 / 发送回显 / 持久化消息。 -->
-            <ChatTimelineRow
-              v-else
-              :item="entry"
+        <div ref="streamRef" class="session-chat__stream" data-testid="chat-stream" @scroll.passive="onStreamScroll">
+          <!-- 限宽列（票 55）：消息流的最大宽度与放宽的行高都在这一层。 -->
+          <div class="session-chat__col">
+            <template v-for="entry in groupedTimeline" :key="entry.key">
+              <!-- 过程组（票 62）：默认收起的紧凑条，点开看每句叙述与每一步。 -->
+              <ChatToolStepsBlock
+                v-if="entry.kind === 'group'"
+                :group="entry"
+                :expanded="expandedGroups.has(entry.key)"
+                :expanded-results="expandedResults"
+                @toggle="toggleGroup(entry.key)"
+                @toggle-result="toggleResult"
+              />
+
+              <!-- 时间线行：审批卡 / 决策痕迹 / 发送回显 / 持久化消息。 -->
+              <ChatTimelineRow
+                v-else
+                :item="entry"
+                :deny-on-timeout="denyOnTimeout"
+                :sessionID="props.sessionID"
+                :agentOnline="agentOnline"
+                @resend="(entry) => resendEcho(entry.echo)"
+                @dismiss="(entry) => dismissEcho(entry.echo)"
+                @decide="(item, body) => decidePerm(item.card, body)"
+                @expand-image="(message, previewUrl) => { lightboxMessage = message; lightboxPreviewUrl = previewUrl }"
+              />
+            </template>
+
+            <!-- 权限审批卡（票 09）：pending 实时出现在消息流底部。票 51：
+                 只读模式也照常渲染（hook 的 PreToolUse 在等网页的答复）。 -->
+            <ChatPermissionCard
+              v-for="card in pendingPermCards"
+              :key="card.id"
+              :card="card"
               :deny-on-timeout="denyOnTimeout"
-              :sessionID="props.sessionID"
-              :agentOnline="agentOnline"
-              @resend="(entry) => resendEcho(entry.echo)"
-              @dismiss="(entry) => dismissEcho(entry.echo)"
-              @decide="(item, body) => decidePerm(item.card, body)"
-              @expand-image="(message, previewUrl) => { lightboxMessage = message; lightboxPreviewUrl = previewUrl }"
+              @decide="(body) => decidePerm(card, body)"
             />
-          </template>
 
-          <!-- 权限审批卡（票 09）：pending 实时出现在消息流底部。票 51：
-               只读模式也照常渲染（hook 的 PreToolUse 在等网页的答复）。 -->
-          <ChatPermissionCard
-            v-for="card in pendingPermCards"
-            :key="card.id"
-            :card="card"
-            :deny-on-timeout="denyOnTimeout"
-            @decide="(body) => decidePerm(card, body)"
-          />
-
-          <!-- 流式气泡（票 08）：临时 assistant 气泡，半透明 + 打字光标；
-               终稿以持久化消息为准。 -->
-          <div
-            v-for="bubble in streaming"
-            :key="bubble.key"
-            class="session-chat__row session-chat__row--assistant"
-            data-testid="chat-streaming"
-            :data-stream-key="bubble.key"
-          >
-            <MarkdownBody class="session-chat__bubble session-chat__bubble--assistant session-chat__bubble--streaming" :text="bubble.text" />
+            <!-- 流式气泡（票 08）：临时 assistant 气泡，半透明 + 打字光标；
+                 终稿以持久化消息为准。 -->
+            <div
+              v-for="bubble in streaming"
+              :key="bubble.key"
+              class="session-chat__row session-chat__row--assistant"
+              data-testid="chat-streaming"
+              :data-stream-key="bubble.key"
+            >
+              <MarkdownBody class="session-chat__bubble session-chat__bubble--assistant session-chat__bubble--streaming" :text="bubble.text" />
+            </div>
           </div>
         </div>
-      </div>
+      </template>
 
       <!-- 全屏看图（票 56，ADR-0015）：从图片气泡点开；进入时才取原图，
            关闭即释放（blob 只在组件存活期持有）。 -->

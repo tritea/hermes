@@ -16,10 +16,11 @@ import (
 	agentserver "git.podcode.net/podcode/hermes/services/agentserver"
 )
 
-// watchTestSession 白盒构造一个受监视的会话。
-func watchTestSession(t *testing.T, m *SessionManager, folder, sid string) *managedSession {
+// watchTestSession 白盒构造一个受监视的会话与其监视器（票 64：监视器归跟
+// 随条目所有，经 newWatchedSession 构造）。
+func watchTestSession(t *testing.T, m *SessionManager, folder, sid string) (*managedSession, *transcriptWatcher) {
 	t.Helper()
-	return &managedSession{rowID: "row-watch-img", claudeSID: sid, cwd: folder, known: map[string]bool{}}
+	return newWatchedSession(t, m, "row-watch-img", sid)
 }
 
 // TestWatch_OversizedLine_SkippedThenNextProcessed 超限行丢弃 + uuid 登记 +
@@ -31,8 +32,7 @@ func TestWatch_OversizedLine_SkippedThenNextProcessed(t *testing.T) {
 
 	m, up := newWatchManager(t, nil)
 	folder := startOf(m)
-	sess := watchTestSession(t, m, folder, watchSID)
-	w := m.newWatcher(sess)
+	sess, w := watchTestSession(t, m, folder, watchSID)
 	w.pollOnce() // 基线偏移
 
 	// 超限行（uuid 排在巨大正文之后——真实键序）+ 之后的正常外部行。
@@ -75,8 +75,7 @@ func TestWatch_OversizedLine_SkippedThenNextProcessed(t *testing.T) {
 func TestWatch_OwnOversizedLineFromHeadUUID_NotForeign(t *testing.T) {
 	m, up := newWatchManager(t, nil)
 	folder := startOf(m)
-	sess := watchTestSession(t, m, folder, watchSID)
-	w := m.newWatcher(sess)
+	sess, w := watchTestSession(t, m, folder, watchSID)
 	w.pollOnce()
 
 	// 自己的超限行（未超半行缓冲）：uuid 已由 line_skipped 事件经 handleEvent
@@ -97,8 +96,8 @@ func TestWatch_OwnOversizedLineFromHeadUUID_NotForeign(t *testing.T) {
 func TestWatch_ForeignImageLine_PlaceholderWithOrigin(t *testing.T) {
 	m, up := newWatchManager(t, nil)
 	folder := startOf(m)
-	sess := watchTestSession(t, m, folder, watchSID)
-	w := m.newWatcher(sess)
+	sess, w := watchTestSession(t, m, folder, watchSID)
+	_ = sess
 	w.pollOnce()
 
 	png := pngBytes(t, 6, 8)
@@ -122,8 +121,8 @@ func TestWatch_ForeignImageLine_PlaceholderWithOrigin(t *testing.T) {
 func TestWatch_ForeignToolResultsAligned(t *testing.T) {
 	m, up := newWatchManager(t, nil)
 	folder := startOf(m)
-	sess := watchTestSession(t, m, folder, watchSID)
-	w := m.newWatcher(sess)
+	sess, w := watchTestSession(t, m, folder, watchSID)
+	_ = sess
 	w.pollOnce()
 
 	appendLines(t, m, folder, watchSID,

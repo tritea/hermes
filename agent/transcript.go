@@ -28,12 +28,15 @@ const maxTranscriptLines = 5000
 // 旧的 4MiB 一超即返会让后面的历史全部丢失。
 var transcriptMaxLineBytes = maxTranscriptLineBytes
 
-// transcriptMessage 是回填上传的一条历史消息。
+// transcriptMessage 是回填/尾部同步上传的一条历史消息。UUID 是幂等键（票
+// 64，C2）：`<行uuid>#N`（N 是这一行折算出的消息序号，从 0 起）；行内无
+// uuid 的行不带。
 type transcriptMessage struct {
 	Role        string
 	ContentType string // text / image（占位）
 	Text        string
 	CreatedAt   time.Time
+	UUID        string
 }
 
 // transcriptContent 是 transcript 消息 content 块的最小视图（与 claudeBlock
@@ -73,6 +76,8 @@ func parseTranscriptMessages(r io.Reader, fallback time.Time, sid string) ([]tra
 		if info.TooLong {
 			// 超限行（票 54）：截断消息 + 继续。时间戳尽力从头部取（记录行
 			// 的 timestamp 排在巨大正文之后，头部里多半没有——沿用上一条）。
+			// 票 64：截断消息带 `<uuid>#0`（折一条，与实时路径的 line_skipped
+			// 同键）。
 			if msg, ok := truncatedLineMessage(line); ok {
 				if ts := headTimestamp(line); !ts.IsZero() {
 					last = ts
@@ -82,6 +87,7 @@ func parseTranscriptMessages(r io.Reader, fallback time.Time, sid string) ([]tra
 					ContentType: msg.ContentType,
 					Text:        msg.Text,
 					CreatedAt:   last,
+					UUID:        withLineUUIDSuffix(info.UUID, 0),
 				})
 			}
 			continue
@@ -125,7 +131,9 @@ func transcriptContentOf(raw json.RawMessage) ([]transcriptContent, bool) {
 // transcriptLineMessages 把一行 transcript 的 content 折成上传消息（折算
 // 规则与实况的 assistantMessages/userMessages 同一套，upload.go）：assistant
 // 文本聚合在最前、工具摘要随后；user 逐块按原顺序（图片占位先行，n 与取
-// 图方同口径）。lineUUID 与 sid 是图片占位的定位材料（缺一不可）。
+// 图方同口径）。lineUUID 与 sid 是图片占位的定位材料（缺一不可）。票 64：
+// 折算出的每条消息带 `<行uuid>#N` 幂等键（N 是这一行折算出的消息序号，从
+// 0 起、文档序）——同步尾部与实时上传对齐，服务端按它去重。
 func transcriptLineMessages(lineType string, content []transcriptContent, at time.Time, lineUUID, sid string) []transcriptMessage {
 	var out []transcriptMessage
 	if lineType == "assistant" {
@@ -156,7 +164,7 @@ func transcriptLineMessages(lineType string, content []transcriptContent, at tim
 			}
 			out = append([]transcriptMessage{joined}, out...)
 		}
-		return out
+		return numberLineMessages(out, lineUUID)
 	}
 	// user 行：文本逐块成消息；tool_result 按票 48 口径；图片占位按文档序
 	// 计数（顶层 image 块与 tool_result 嵌套图片同序）。
@@ -199,7 +207,30 @@ func transcriptLineMessages(lineType string, content []transcriptContent, at tim
 			}
 		}
 	}
+	return numberLineMessages(out, lineUUID)
+}
+
+// numberLineMessages 给一行折算出的消息逐条编号幂等键（票 64，§0 第 5 条）：
+// `<行uuid>#N`，N 是这一行折算出的消息序号（0 起、文档序），不是内容块下
+// 标——同一个块能折出多条（tool_result 里的多张图），按下标会撞号。行
+// uuid 缺失（老版本 CLI）不带，维持旧语义。
+func numberLineMessages(out []transcriptMessage, lineUUID string) []transcriptMessage {
+	if lineUUID == "" {
+		return out
+	}
+	for i := range out {
+		out[i].UUID = fmt.Sprintf("%s#%d", lineUUID, i)
+	}
 	return out
+}
+
+// withLineUUIDSuffix 折一条消息的幂等键后缀（票 64）：`<uuid>#N`；uuid 缺
+// 失返回空串（不带，维持旧语义）。
+func withLineUUIDSuffix(uuid string, n int) string {
+	if uuid == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s#%d", uuid, n)
 }
 
 // transcriptImagePlaceholder 折一条占位历史消息；sid 或 lineUUID 缺失时跳

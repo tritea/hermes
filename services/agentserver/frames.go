@@ -36,6 +36,9 @@ const (
 	FrameSessionStart  = "session.start"
 	FrameSessionResume = "session.resume"
 	FrameSessionStop   = "session.stop"
+	// FrameSessionFollow 让代理跟随一条它名下的对话（票 64，spec 决策 71）：
+	// 服务器→代理，认证通过后按行下发；代理只校验与登记，不起进程。
+	FrameSessionFollow = "session.follow"
 	// FrameSessionInterrupt 打断当前生成（票 21，spec 决策 33，只增不改）：
 	// 代理只 Interrupt 不关 stdin——进程保留，会话回到可继续状态；与
 	// session.stop 的“打断+关 stdin=杀进程”区分（research 第 7 节）。
@@ -305,6 +308,10 @@ type IncomingMessage struct {
 	// local_window=接管后被本机旧窗口写入、由代理监视补传的消息（网页据此
 	// 渲染“本机窗口”徽标）。服务端校验后落 origin 列。
 	Origin string `json:"origin,omitempty"`
+	// UUID 是消息的幂等键（票 64，spec 决策 72）：取自会话记录行或 stdout 事
+	// 件的 uuid，写成 <uuid>#N（N 是这一行折算出的消息序号）；系统提示行用
+	// 固定值。缺省即旧语义。服务端按（对话、uuid）去重，不落 HTTP 视图。
+	UUID string `json:"uuid,omitempty"`
 }
 
 // AgentConn 是传输层给 agentserver 用的连接能力（接口定义在使用方）。
@@ -328,6 +335,10 @@ type MessageStore interface {
 	// 路径用它判定 import_history——只在目标行还是“零消息”时触发历史回填，
 	// agent 重启重复 resume 同一行不再重复回填。
 	HasMessages(ctx context.Context, userID, claudeSessionID string) (bool, error)
+	// MessagePresence 批量报告哪些会话行已有消息（票 64）：认证通过后下发
+	// session.follow 时按它判定 import_history（行上没有 agent_messages 才
+	// 置 true），取代逐行 HasMessages 的聚合查询。
+	MessagePresence(ctx context.Context, userID string, sessionIDs []string) (map[string]bool, error)
 }
 
 // FeedAppender 是用户事件流的写入能力，由 services/userfeed.Service 实现。

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,4 +52,30 @@ func TestIsAPITokenPurpose(t *testing.T) {
 	assert.False(t, IsAPITokenPurpose(""))
 	assert.False(t, IsAPITokenPurpose("future"))
 	assert.False(t, IsAPITokenPurpose("Agent"))
+}
+
+// TestIsValidAgentMessageSourceUUID 消息 uuid 的校验口径（票 64）：空串合
+// 法（缺省即旧语义）；否则 1–128 字符且只含字母数字与 : # . _ -。表驱动
+// 覆盖记录行形态（<uuid>#N）、提示行固定值与三类违规。
+func TestIsValidAgentMessageSourceUUID(t *testing.T) {
+	cases := []struct {
+		name string
+		uuid string
+		want bool
+	}{
+		{"空串缺省即旧语义", "", true},
+		{"36 字符记录行 uuid", "3f2504e0-4f89-11d3-9a0c-0305e82c3301", true},
+		{"带消息序号后缀", "3f2504e0-4f89-11d3-9a0c-0305e82c3301#2", true},
+		{"提示行固定值", "hermes:note:local_window", true},
+		{"128 字符恰好到上限", strings.Repeat("a", AgentMessageSourceUUIDMaxLen), true},
+		{"129 字符超上限", strings.Repeat("a", AgentMessageSourceUUIDMaxLen+1), false},
+		{"含空格", "abc def", false},
+		{"含斜杠", "path/to/uuid", false},
+		{"含中文", "消息#0", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, IsValidAgentMessageSourceUUID(tc.uuid), "uuid %q", tc.uuid)
+		})
+	}
 }

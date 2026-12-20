@@ -212,6 +212,11 @@ func run() int {
 	// 经 OnPauseChange 立即重发 announce。
 	go manager.WatchPause(ctx, time.Second)
 
+	// 票 64：尾部同步的单 worker——session.follow 登记的条目在此串行消化
+	// （出队 → 尾部同步 → 起监视器），读循环不被文件读取阻塞；ctx 取消随
+	// 管理器关闭退出。
+	go manager.followWorker(ctx)
+
 	// 连接循环放后台：信号到达时取消 ctx（断开 WS），主流程等它退出。
 	connDone := make(chan struct{})
 	go func() {

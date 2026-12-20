@@ -272,3 +272,27 @@ func TestReconnect_StaleRunningSessionsReconciled(t *testing.T) {
 	assert.Equal(t, model.ClaudeSessionStateEnded, h.states.stateOf("row-stale"),
 		"没有被重报的行不得残留 running（旧会话不能继续显示“正在工作”）")
 }
+
+// TestAgentError_MessageSendActiveLocallyPublishesEvent 票 64 的回归钉：
+// `session_active_locally` 配 `received=message.send`（自动续开前的活跃守
+// 卫命中）→ 发布 agent.message_rejected。事件与错误码都是既有词汇，本用
+// 例钉住这条组合不被后续改动漏掉。
+func TestAgentError_MessageSendActiveLocallyPublishesEvent(t *testing.T) {
+	h := newCommandHarness(t)
+	h.connect(t)
+
+	h.conn.push(agentserver.Frame{
+		Type:         agentserver.FrameError,
+		Seq:          1,
+		Error:        agentserver.AgentRejectSessionActiveLocally,
+		Received:     agentserver.FrameMessageSend,
+		SessionRowID: "row-1",
+	})
+	require.Eventually(t, func() bool { return h.feed.count() == 1 }, time.Second, 5*time.Millisecond)
+	ev := h.feed.last()
+	assert.Equal(t, string(model.UserEventAgentMessageRejected), ev.Type)
+	assert.Equal(t, "row-1", ev.RefID)
+	assert.Equal(t, "row-1", ev.Payload["claude_session_id"])
+	assert.Equal(t, agentserver.AgentRejectSessionActiveLocally, ev.Payload["code"])
+	assert.Empty(t, h.states.snapshot(), "message.send 被拒不落行、不改状态")
+}

@@ -94,11 +94,15 @@ func (s *Service) AwaitPermission(ctx context.Context, in AwaitInput) (AwaitResu
 		// Claude Code 回到本地弹窗，入口记录标 shed。
 		return AwaitResult{Response: model.EmptyHookResponse(), Outcome: model.HookOutcomeShed}, nil
 	}
-	// 订阅先于创建：决策的“落库 → 发布”发生在行可见之后，
-	// 先订阅保证唤醒事件不会丢（丢事件的兜底是等待窗口计时器）。
+	// 订阅与等待窗口的计时器都先于创建：决策的“落库 → 发布”发生在行可
+	// 见之后，先订阅保证唤醒事件不会丢（丢事件的兜底是等待窗口计时器）；
+	// 计时器同理——待审批的行一落库，等待方（调用方、测试）就可能认定
+	// “已在等待”，到期时刻必须从这一刻之前算起，否则以假时钟推进到点的
+	// 调用会落空（票 64 验证旁见）。
 	sub := s.bus.Subscribe(in.UserID)
 	defer sub.Close()
 	now := s.clock.Now()
+	timer := s.clock.After(time.Duration(params.wait) * time.Second)
 	req, err := s.createPendingRequest(ctx, in, params, now)
 	if err != nil {
 		s.holds.release(in.APITokenID, in.UserID)
@@ -134,7 +138,7 @@ func (s *Service) AwaitPermission(ctx context.Context, in AwaitInput) (AwaitResu
 	// 推给正在看收件箱的用户。写入失败只进日志（见 events.go）。
 	s.appendRequestEvent(ctx, in.UserID, model.UserEventRequestCreated, req.ID)
 	s.bus.Publish(in.UserID, realtime.Event{Type: realtime.EventRequestCreated, RefID: req.ID})
-	return s.await(ctx, req, params, sub)
+	return s.await(ctx, req, params, sub, timer)
 }
 
 // createPendingRequest 构造并落库一条 pending 请求（system-design 3.1
@@ -190,8 +194,7 @@ const (
 // await 是挂起循环：等待三件事中最早的一件。任何唤醒都以重读数据库
 // 为准（总线事件只是信号）：行还在 pending 就继续等，否则按行上已
 // 记录的状态构造回应——封闭集合由 BuildResponseForRequest 保证。
-func (s *Service) await(ctx context.Context, req *model.Request, params holdParamsStruct, sub *realtime.Subscription) (AwaitResult, error) {
-	timer := s.clock.After(time.Duration(params.wait) * time.Second)
+func (s *Service) await(ctx context.Context, req *model.Request, params holdParamsStruct, sub *realtime.Subscription, timer <-chan time.Time) (AwaitResult, error) {
 	// 对端断开后的状态登记不能跟着 context 一起死：转换与回应字段
 	// 的落库用不受取消影响的 context（值保留，取消信号只留在 select 里）。
 	dbCtx := context.WithoutCancel(ctx)

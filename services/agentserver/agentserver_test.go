@@ -153,6 +153,11 @@ type fakeStore struct {
 	seqs    map[string]int64
 	calls   []appendCall
 	hasMsgs map[string]bool // 按 (userID, claudeSessionID) 预置“已有消息”（票 20 判定用）
+	// 票 64：presence 按 (userID, claudeSessionID) 预置“已有消息”（follow
+	// 帧的 import_history 判定用）；dropUUIDs 模拟真仓储把带 uuid 的整帧
+	// 全部去重掉的行为（返回空行集）。
+	presence  map[string]bool
+	dropUUIDs bool
 }
 
 func (f *fakeStore) AppendMessages(_ context.Context, userID, claudeSessionID string, msgs []model.AgentMessage) ([]model.AgentMessage, error) {
@@ -164,10 +169,27 @@ func (f *fakeStore) AppendMessages(_ context.Context, userID, claudeSessionID st
 	})
 	out := make([]model.AgentMessage, 0, len(msgs))
 	for i := range msgs {
+		if f.dropUUIDs && msgs[i].SourceUUID != "" {
+			continue // 整帧都被去重：跳过的不占 seq（假实现直接不编号）
+		}
 		f.seqs[claudeSessionID]++
 		row := msgs[i]
 		row.Seq = f.seqs[claudeSessionID]
 		out = append(out, row)
+	}
+	return out, nil
+}
+
+// MessagePresence 返回预置的“已有消息”集合（票 64：follow 帧的
+// import_history 判定用假实现）。
+func (f *fakeStore) MessagePresence(_ context.Context, userID string, sessionIDs []string) (map[string]bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]bool{}
+	for _, sid := range sessionIDs {
+		if f.presence[userID+"\x00"+sid] {
+			out[sid] = true
+		}
 	}
 	return out, nil
 }

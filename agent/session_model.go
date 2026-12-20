@@ -57,10 +57,12 @@ func (m *SessionManager) handleSetModel(frame agentserver.Frame) {
 
 // triggerRelaunchLocked 记下重启计划并关旧进程 stdin（调用方持 m.mu）：
 // 会话状态转 spawning（此后的 message.send 进队列，首条 result 后放行），
-// 看门狗在 grace 到点后 Kill 迟迟不退出的旧进程。返回旧进程供锁外关 stdin。
-func (m *SessionManager) triggerRelaunchLocked(sess *managedSession, frame agentserver.Frame) *claudeProcess {
+// 看门狗在 grace 到点后 Kill 迟迟不退出的旧进程。stale 是票 64 的标记：
+// 上下文已旧触发的重启（与票 58 的取值切换共用同一条重启路径，两者都在
+// 时一次重启同时消费、pending 取值优先）。返回旧进程供锁外关 stdin。
+func (m *SessionManager) triggerRelaunchLocked(sess *managedSession, frame agentserver.Frame, stale bool) *claudeProcess {
 	old := sess.proc
-	sess.relaunch = &relaunchPlan{text: frame.Text}
+	sess.relaunch = &relaunchPlan{text: frame.Text, stale: stale}
 	sess.state = stateSpawning
 	if old == nil {
 		return nil
@@ -112,11 +114,14 @@ func (m *SessionManager) awaitOldExit(p *claudeProcess) {
 	}
 }
 
-// relaunchSession 带最新 pending 取值原地 --resume 重启（票 58，plan §3.2
-// 第 4 步）：先等旧进程退出，再按 claudeArgs("resume") + --model/--effort
-// + 安全参数 spawn；保留 known/sentPrompts/queue/“本对话内不再询问”，复位
-// 与旧进程绑定的状态；上报 spawning、重开监视器、把触发消息作为首条输入。
-// spawn 失败回 spawn_failed 并走原正常收尾（删会话、上报 exited）。
+// relaunchSession 带最新 pending 取值（票 58）或当前取值（票 64 的 stale
+// 重启）原地 --resume 重启：先等旧进程退出，再按 claudeArgs("resume") +
+// --model/--effort + 安全参数 spawn；保留 known/sentPrompts/queue/“本对话
+// 内不再询问”，复位与旧进程绑定的状态；上报 spawning、把触发消息作为首条
+// 输入。票 64：监视器归跟随条目所有，重启不再重开监视器（同一份记录，判
+// 定材料不变）；成功后清除条目的 staleContext、记下新进程。spawn 失败回
+// spawn_failed 并走原正常收尾（删会话、上报 exited）；stale 重启落审计
+// follow.relaunch（成功 stale_context / 失败 spawn_failed，§0 第 15 条）。
 func (m *SessionManager) relaunchSession(sess *managedSession, plan *relaunchPlan, oldProc *claudeProcess) {
 	m.awaitOldExit(oldProc)
 
@@ -126,12 +131,19 @@ func (m *SessionManager) relaunchSession(sess *managedSession, plan *relaunchPla
 	cwd := sess.cwd
 	model := sess.pendingModel
 	effort := sess.pendingEffort
+	// 票 64（§0 第 8 条）：纯“上下文已旧”重启没有 pending 取值——沿用当前
+	// model/effort（重启把模型回落默认是本票要消灭的回归）；两者都在时一次
+	// 重启同时消费，pending 取值优先。
+	if plan.stale && !sess.pendingSwitch {
+		model = sess.model
+		effort = sess.effort
+	}
 	m.mu.Unlock()
 
 	sec, err := buildSecuritySpawn(m.cfg.Security)
 	if err != nil {
 		m.cfg.Log.Warn("failed to build security spawn args for relaunch", "row_id", rowID, "err", err)
-		m.failRelaunch(sess, "spawn_failed")
+		m.failRelaunch(sess, "spawn_failed", relaunchAuditAction(plan))
 		return
 	}
 	args := claudeArgs("resume", sid)
@@ -149,8 +161,8 @@ func (m *SessionManager) relaunchSession(sess *managedSession, plan *relaunchPla
 		if sec != nil {
 			sec.cleanup()
 		}
-		m.cfg.Log.Warn("failed to relaunch claude after model switch", "row_id", rowID, "err", err)
-		m.failRelaunch(sess, "spawn_failed")
+		m.cfg.Log.Warn("failed to relaunch claude", "row_id", rowID, "stale", plan.stale, "err", err)
+		m.failRelaunch(sess, "spawn_failed", relaunchAuditAction(plan))
 		return
 	}
 
@@ -180,17 +192,47 @@ func (m *SessionManager) relaunchSession(sess *managedSession, plan *relaunchPla
 	sess.perms = nil
 	sess.deltas = nil
 	sess.state = stateSpawning
+	// 票 64：条目跟上本次重启——上下文已旧的标记消费掉（新进程读的是完整
+	// 记录），条目记住新进程（rebind 的 OS 层存活判定与守卫的归因材料）。
+	if entry := m.follow[rowID]; entry != nil {
+		entry.staleContext = false
+		entry.lastProc = proc
+	}
 	m.mu.Unlock()
 
 	m.reportState(sess, stateSpawning)
-	m.startWatch(sess)
+	if plan.stale {
+		m.cfg.Audit.Record(AuditEntry{
+			Action:       "follow.relaunch",
+			SessionRowID: rowID,
+			Reason:       relaunchReasonStale,
+		})
+	}
 	go m.runSession(sess, plan.text)
 }
 
-// failRelaunch 处理重启 spawn 失败（plan §3.5）：审计 + 回 spawn_failed
-// （received=message.send，触发重启的那条消息回显“未送达”），然后走原正常
-// 收尾——删会话、清记忆、上报 exited。行上的取值不变，用户可重发或再切换。
-func (m *SessionManager) failRelaunch(sess *managedSession, code string) {
+// relaunchReasonStale / relaunchReasonSpawnFailed 是 follow.relaunch 审计
+// 的 reason 封闭词汇（票 64，C6 补充：本机审计词汇不是跨端契约）。
+const (
+	relaunchReasonStale       = "stale_context"
+	relaunchReasonSpawnFailed = "spawn_failed"
+)
+
+// relaunchAuditAction 折一次重启失败的审计动作（票 64）：stale 重启失败落
+// follow.relaunch（reason=spawn_failed）；票 58 的取值切换失败维持
+// session.set_model（既有口径不变）。
+func relaunchAuditAction(plan *relaunchPlan) string {
+	if plan.stale {
+		return "follow.relaunch"
+	}
+	return "session.set_model"
+}
+
+// failRelaunch 处理重启 spawn 失败（票 58 plan §3.5）：审计（action 参数化
+// ——票 64 的 stale 重启失败落 follow.relaunch）+ 回 spawn_failed
+// （received=message.send，触发重启的那条消息回显“未送达”），然后走原正
+// 常收尾——删会话、清记忆、上报 exited。行上的取值不变，用户可重发或再切。
+func (m *SessionManager) failRelaunch(sess *managedSession, code, action string) {
 	m.mu.Lock()
 	rowID := sess.rowID
 	sid := sess.claudeSID
@@ -206,7 +248,7 @@ func (m *SessionManager) failRelaunch(sess *managedSession, code string) {
 		return
 	}
 	m.cfg.Audit.Record(AuditEntry{
-		Action:       "session.set_model",
+		Action:       action,
 		SessionRowID: rowID,
 		Reason:       code,
 	})

@@ -148,24 +148,53 @@ func (s *Service) runLoop(ctx context.Context, conn AgentConn, tok model.APIToke
 	entryDone := make(chan struct{})
 	go func() {
 		defer close(writeDone)
+		// writeOne 是写协程内唯一的写出点：盖连接内 seq、带写预算；写失败
+		// 说明连接已死，返回 false 让调用方退出（读循环会很快感知断开）。
+		writeOne := func(frame Frame) bool {
+			serverSeq++
+			frame.Seq = serverSeq
+			wctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
+			err := conn.WriteFrame(wctx, frame)
+			cancel()
+			if err != nil {
+				s.log.Warn("failed to write agent frame", "token_id", tok.ID, "err", err)
+				return false
+			}
+			// 出站队列刚腾出一个位置：顺手补投该 Token 积压的决策回执
+			// （票 03）。正常断联走上线回调补投；这里兜住“在线但队列
+			// 瞬时满导致 Send=false 入队”的情形——回执不能丢，丢了
+			// claude 挂死在 can_use_tool 上。
+			s.flushPendingDecisions(tok.ID)
+			return true
+		}
+		// 先排空队列里已在排队的帧：auth_ok 恒在队首（它先于写协程入队），
+		// 代理把首帧当认证回执读，follow 不能抢在它前面。
+	drain:
 		for {
 			select {
 			case frame := <-out:
-				serverSeq++
-				frame.Seq = serverSeq
-				wctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-				err := conn.WriteFrame(wctx, frame)
-				cancel()
-				if err != nil {
-					// 写失败说明连接已死：退出写协程，读循环会很快感知断开。
-					s.log.Warn("failed to write agent frame", "token_id", tok.ID, "err", err)
+				if !writeOne(frame) {
 					return
 				}
-				// 出站队列刚腾出一个位置：顺手补投该 Token 积压的决策回执
-				// （票 03）。正常断联走上线回调补投；这里兜住“在线但队列
-				// 瞬时满导致 Send=false 入队”的情形——回执不能丢，丢了
-				// claude 挂死在 can_use_tool 上。
-				s.flushPendingDecisions(tok.ID)
+			default:
+				break drain
+			}
+		}
+		// 票 64：认证回执之后、常规循环之前，为名下 cwd 非空的对话行直写
+		// session.follow（一行一帧）。不经 out——它深 64、非阻塞投递满了
+		// 即丢，几百行会丢掉大半；写协程是唯一写者，直写不会与循环竞争。
+		// 依赖缺省或查询失败时 followFrames 返回 nil（不发，下次重连再发）。
+		for _, frame := range s.followFrames(ctx, tok) {
+			if !writeOne(frame) {
+				return
+			}
+		}
+		for {
+			select {
+			case frame := <-out:
+				if !writeOne(frame) {
+					return
+				}
 			case <-entryDone:
 				return
 			}

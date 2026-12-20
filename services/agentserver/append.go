@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"git.podcode.net/podcode/hermes/model"
+	"git.podcode.net/podcode/hermes/pkg/realtime"
 )
 
 // dispatch 处理一帧：messages.append 落库+事件；session.state 落行；
@@ -120,6 +121,12 @@ func (s *Service) handleAppend(ctx context.Context, tok model.APIToken, frame Fr
 		if !model.IsValidAgentMessageOrigin(m.Origin) {
 			return s.invalidFrame(frame)
 		}
+		// 票 64：uuid 是消息的幂等键（可选字段）——空串合法（缺省即旧语
+		// 义）；否则 1–128 字符且只含字母数字与 : # . _ -。违规整帧拒收（与
+		// origin 同口径）。
+		if !model.IsValidAgentMessageSourceUUID(m.UUID) {
+			return s.invalidFrame(frame)
+		}
 		// 票 54（ADR-0015）：content_type=image 的消息只允许携带占位 JSON
 		// （≤ ImagePlaceholderMaxBytes 且能严格解析）——图片字节永远不进
 		// 服务器，防有 bug 的代理把 base64 塞进来。
@@ -136,14 +143,22 @@ func (s *Service) handleAppend(ctx context.Context, tok model.APIToken, frame Fr
 			Text:        []byte(m.Text),
 			CreatedAt:   s.msgTime(m.CreatedAt),
 			Origin:      m.Origin,
+			SourceUUID:  m.UUID,
 		}) // WHY created_at 优先采信代理归一化时刻：比服务端时钟更接近真实发生点
 	}
+	// maxSeq 是本帧真正落库的最大序号；0 表示整帧都被去重（没有事件可通
+	// 知）。提交后据此往总线发一条唤醒（见函数末尾）。
+	var maxSeq int64
 	err := s.tx.WithinTx(ctx, func(ctx context.Context) error {
 		rows, err := s.store.AppendMessages(ctx, tok.UserID, frame.ClaudeSessionID, msgs)
 		if err != nil {
 			return err
 		}
-		maxSeq := int64(0)
+		if len(rows) == 0 {
+			// 票 64：整帧都被去重跳过——不发 agent.message 事件（网页不会
+			// 被一次空转唤醒）；水位照常推进（本函数末尾），代理不用重发。
+			return nil
+		}
 		for _, row := range rows {
 			if row.Seq > maxSeq {
 				maxSeq = row.Seq
@@ -159,6 +174,17 @@ func (s *Service) handleAppend(ctx context.Context, tok model.APIToken, frame Fr
 		}
 		return nil
 	})
+	if err == nil && maxSeq > 0 && s.bus != nil {
+		// 提交后唤醒等待中的长轮询。agent.message 与消息在同一事务里写入，
+		// userfeed 只在没有外层事务时才发提交后唤醒——这里不发的话，没有
+		// 流式增量顺带唤醒的消息（电脑上的窗口写入、跟随的尾部同步）要等
+		// 这一轮 25 秒的长轮询到期才会到网页（票 64）。
+		s.bus.Publish(tok.UserID, realtime.Event{
+			Type:    string(model.UserEventAgentMessage),
+			RefID:   frame.ClaudeSessionID,
+			Payload: map[string]any{"claude_session_id": frame.ClaudeSessionID, "max_seq": maxSeq},
+		})
+	}
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			// 会话不存在或不属于该属主：不给代理探测别人会话的机会。

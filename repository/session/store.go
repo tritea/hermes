@@ -456,6 +456,22 @@ func (s *Store) UpdateAgentSessionModel(ctx context.Context, userID, rowID, mode
 	return nil
 }
 
+// ListAgentSessionRowsByToken 列出一个代理 Token 名下 cwd 非空的全部会话
+// 行（票 64：认证通过后按行下发 session.follow 的清单来源）。只读不改、
+// 不分状态（跟随不挑状态），按 created_at 升序——帧序稳定，重复连接的顺
+// 序一致。空 cwd 的行不入清单（没有工作目录就无从跟随）。
+func (s *Store) ListAgentSessionRowsByToken(ctx context.Context, tokenID string) ([]model.ClaudeSession, error) {
+	var rows []model.ClaudeSession
+	err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("api_token_id = ? AND cwd <> ''", tokenID).
+		Order("created_at ASC").
+		Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to list agent session rows by token: %w", err)
+	}
+	return rows, nil
+}
+
 // ListActiveAgentSessions 列出属主名下全部活跃（running/waiting/idle）且
 // 来源为代理 Token（join api_tokens.purpose='agent'）的会话行（票 23
 // “停止全部”的清单来源）。只返回代理通道需要的列；属主条件内建。

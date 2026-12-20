@@ -185,7 +185,7 @@ func TestAgentPermission_TimeoutDeniesWithReceipt(t *testing.T) {
 	// 里桥接链路可能超过短预算，误报“回执没发”。
 	got := make(chan agentFrame, 1)
 	go func() {
-		f, err := readAgentFrameWithin(t, ws, 10*time.Second)
+		f, err := readCommandFrameWithin(t, ws, 10*time.Second)
 		if err == nil {
 			got <- f
 		}
@@ -276,7 +276,7 @@ func TestAgentSessionStart_FrameCarriesNoPermissionMode(t *testing.T) {
 		Cwd:             `C:/work/demo`,
 		Text:            "第一条",
 	}))
-	f, err := readAgentFrame(t, ws)
+	f, err := readCommandFrame(t, ws)
 	require.NoError(t, err)
 	require.Equal(t, "session.start", f.Type)
 	lower := strings.ToLower(frameJSON(t, f))

@@ -356,7 +356,7 @@ export default {
     chatReject_rate_limited: 'Too many actions; try again shortly',
     chatReject_session_limit: 'Too many conversations are running at once',
     chatReject_folder_not_allowed: 'This folder is not in the allowed range',
-    chatReject_session_active_locally: 'This conversation may still be running on the computer',
+    chatReject_session_active_locally: 'The window on the computer may still be writing to this conversation. Wait for it to stop before sending from here; its progress still shows up here',
     chatReject_unknown_session: 'This conversation has already ended on the computer',
     chatReject_spawn_failed: 'The assistant could not start this conversation on the computer',
     chatReject_internal: 'Something went wrong on the computer; try again shortly',

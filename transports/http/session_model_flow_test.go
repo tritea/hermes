@@ -89,7 +89,7 @@ func TestSessionModel_HTTPFlow(t *testing.T) {
 		switched <- doRawJSON(k, http.MethodPost, "/api/v1/sessions/row-model/model", access,
 			map[string]any{"model": "opus", "effort": "high"})
 	}()
-	f, err := readAgentFrame(t, ws)
+	f, err := readCommandFrame(t, ws)
 	require.NoError(t, err)
 	require.Equal(t, "session.set_model", f.Type)
 	assert.Equal(t, "row-model", f.SessionRowID)

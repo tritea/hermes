@@ -165,12 +165,17 @@ func TestSessionResume_MissingTranscriptSkipsBackfill(t *testing.T) {
 	assert.Len(t, appendsOf(up.snapshot()), 3, "无 transcript 时不回填，只有真实轮次消息")
 }
 
-// 幂等（代理侧兜底）：不带 import_history 的 resume（行已有消息的重复
-// resume，服务器不再置位）不回填。
-func TestSessionResume_WithoutImportFlagNoBackfill(t *testing.T) {
+// 幂等语义升级（票 64 方案 B）：不带 import_history 的 resume（行已有消息
+// 的续开——服务器不再置位）改做一次带 origin=local_window 与 uuid 的尾部
+// 同步（取代“只在 import_history 时回填”）；重复内容由服务端按 uuid 去重。
+// 行为变化是产品语义（票面“行已有消息时的 spawn”要补齐断档），不是旧用例
+// 写错。
+func TestSessionResume_WithoutImportFlagSyncsTail(t *testing.T) {
 	m, up := newTestManager(t, nil)
 	folder := startOf(m)
-	seedTranscript(t, m, folder, "done-sid", histTranscript)
+	seedTranscript(t, m, folder, "done-sid",
+		`{"type":"user","uuid":"done-u-1","timestamp":"2026-12-13T01:00:00Z","message":{"role":"user","content":"断档期间电脑写的问题"}}`+"\n"+
+			`{"type":"assistant","uuid":"done-a-1","timestamp":"2026-12-13T01:00:10Z","message":{"role":"assistant","content":[{"type":"text","text":"断档期间的回答"}]}}`+"\n")
 
 	m.HandleCommand(agentserver.Frame{
 		Type: agentserver.FrameSessionResume, SessionRowID: "row-done",
@@ -179,14 +184,15 @@ func TestSessionResume_WithoutImportFlagNoBackfill(t *testing.T) {
 
 	frames := up.awaitFrames(t, 3)
 	require.Equal(t, agentserver.FrameSessionState, frames[0].Type)
-	assert.NotEqual(t, agentserver.FrameMessagesAppend, frames[1].Type, "无标记不回填（第二帧直接是真实活动）")
-	for _, f := range frames {
-		if f.Type == agentserver.FrameMessagesAppend {
-			for _, msg := range f.Messages {
-				assert.NotEqual(t, "历史问题", msg.Text, "重复 resume 不产生回填消息")
-			}
-		}
-	}
+	require.Equal(t, agentserver.FrameMessagesAppend, frames[1].Type, "无标记的续开先做一次尾部同步")
+	require.Len(t, frames[1].Messages, 2)
+	first, second := frames[1].Messages[0], frames[1].Messages[1]
+	assert.Equal(t, "断档期间电脑写的问题", first.Text)
+	assert.Equal(t, agentserver.MessageOriginLocalWindow, first.Origin, "行上已有消息的同步带本机窗口标注")
+	assert.Equal(t, "done-u-1#0", first.UUID, "同步消息带 <行uuid>#N 幂等键")
+	assert.Equal(t, "断档期间的回答", second.Text)
+	assert.Equal(t, "done-a-1#0", second.UUID)
+	assert.Equal(t, agentserver.MessageOriginLocalWindow, second.Origin)
 }
 
 // —— 票 49（spec 决策 55 A）：回填只传尾部且受条数/字节双上限 ——

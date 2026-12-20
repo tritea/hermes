@@ -13,6 +13,8 @@ import zhCNProcess from '@/i18n/locales/zh-CN.process'
 import enUSProcess from '@/i18n/locales/en-US.process'
 import zhCNImage from '@/i18n/locales/zh-CN.image'
 import enUSImage from '@/i18n/locales/en-US.image'
+import zhCNFollow from '@/i18n/locales/zh-CN.follow'
+import enUSFollow from '@/i18n/locales/en-US.follow'
 
 export type Locale = 'zh-CN' | 'en-US'
 export const locales: Locale[] = ['zh-CN', 'en-US']
@@ -51,6 +53,7 @@ const zhCNExtras: readonly Record<string, unknown>[] = [
   zhCNFullscreen,
   zhCNProcess,
   zhCNImage,
+  zhCNFollow,
 ] as unknown as Record<string, unknown>[]
 const enUSExtras: readonly Record<string, unknown>[] = [
   enUSModel,
@@ -58,6 +61,7 @@ const enUSExtras: readonly Record<string, unknown>[] = [
   enUSFullscreen,
   enUSProcess,
   enUSImage,
+  enUSFollow,
 ] as unknown as Record<string, unknown>[]
 
 export const localeMessages = {

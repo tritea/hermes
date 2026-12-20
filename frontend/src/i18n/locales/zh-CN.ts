@@ -357,7 +357,7 @@ export default {
     chatReject_rate_limited: '操作太频繁，请稍后再试',
     chatReject_session_limit: '同时在运行的对话太多',
     chatReject_folder_not_allowed: '这个文件夹不在允许的范围内',
-    chatReject_session_active_locally: '这个对话可能正在电脑上运行',
+    chatReject_session_active_locally: '电脑上的窗口可能还在写这个对话，等它停下再从这里发话；它写到哪，这里照常能看到',
     chatReject_unknown_session: '这个对话在电脑上已经结束',
     chatReject_spawn_failed: '电脑上的助手没能启动这个对话',
     chatReject_internal: '电脑上出了点问题，请稍后再试',

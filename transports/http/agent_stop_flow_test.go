@@ -32,7 +32,7 @@ func TestAgentSessionStop_ForwardsFrame(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, status)
 	require.Nil(t, env.Error)
 
-	f, err := readAgentFrame(t, ws)
+	f, err := readCommandFrame(t, ws)
 	require.NoError(t, err)
 	assert.Equal(t, "session.stop", f.Type)
 	assert.Equal(t, "claude-sess-stop", f.ClaudeSessionID, "代理按 claude 会话键定位本地进程")

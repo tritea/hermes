@@ -303,7 +303,7 @@ func TestAgentResumeSession_OpaqueResumeAndConflict(t *testing.T) {
 	require.NoError(t, json.Unmarshal(env.Data, &created))
 	assert.Equal(t, "row-resume", created.ClaudeSessionID, "原地续开回原行 ID")
 
-	f, err := readAgentFrame(t, ws)
+	f, err := readCommandFrame(t, ws)
 	require.NoError(t, err)
 	assert.Equal(t, "session.resume", f.Type)
 	assert.Equal(t, "orig-sid", f.ClaudeSessionID)
@@ -477,7 +477,7 @@ func TestAgentResumeSession_TakeoverModes(t *testing.T) {
 	require.NoError(t, json.Unmarshal(env.Data, &created))
 	assert.Equal(t, "row-owned", created.ClaudeSessionID, "原地接管回原行 ID")
 
-	f, err := readAgentFrame(t, ws)
+	f, err := readCommandFrame(t, ws)
 	require.NoError(t, err)
 	assert.Equal(t, "session.resume", f.Type)
 	assert.Equal(t, "owned-sid", f.ClaudeSessionID)
@@ -567,7 +567,7 @@ func TestAgentResumeSession_ImportHistoryFlag(t *testing.T) {
 		"agent_id": publicID, "session_id": "fresh-sid", "mode": "takeover",
 	})
 	require.Equal(t, http.StatusOK, st, "接管应 200：%+v", env.Error)
-	f, err := readAgentFrame(t, ws)
+	f, err := readCommandFrame(t, ws)
 	require.NoError(t, err)
 	assert.True(t, f.ImportHistory, "目标行无消息 → resume 帧带 import_history")
 
@@ -619,7 +619,7 @@ func TestAgentResumable_QueryReportAndInteractive(t *testing.T) {
 	path := "/api/v1/agent/resumable?agent_id=" + url.QueryEscape(publicID) + "&folder=" + url.QueryEscape(remoteFolder)
 	go func() { done <- doRawJSON(k, http.MethodGet, path, access, nil) }()
 
-	f, err := readAgentFrameWithin(t, ws, 3*time.Second)
+	f, err := readCommandFrameWithin(t, ws, 3*time.Second)
 	require.NoError(t, err, "服务端应下发 resumable.query")
 	assert.Equal(t, "resumable.query", f.Type)
 	assert.NotEmpty(t, f.RequestID, "request_id 是查询与报告的关联键")

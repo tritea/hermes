@@ -83,7 +83,7 @@ func TestAgentSessionMessages_SendRoundtrip(t *testing.T) {
 	require.Nil(t, env.Error)
 
 	// WS 下发：message.send 帧带 claude 会话键、目标行 ID、文本与服务器 seq。
-	f, err := readAgentFrame(t, ws)
+	f, err := readCommandFrame(t, ws)
 	require.NoError(t, err)
 	assert.Equal(t, "message.send", f.Type)
 	assert.Equal(t, "claude-sess-rt", f.ClaudeSessionID, "代理按 claude 会话键定位本地进程")

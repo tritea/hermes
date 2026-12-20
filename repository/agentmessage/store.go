@@ -49,6 +49,12 @@ func NewStore(db *gorm.DB, c *codec.Codec) (*Store, error) {
 // services/agentserver 的读循环里单协程串行处理，同会话并发追加只可能
 // 来自同一属主的多条连接，量级极小；(claude_session_id, seq) 唯一约束
 // 兜底，冲突按错误返回、由代理按 seq 重发。
+//
+// 票 64 幂等（spec 决策 72）：只返回真正落库的行。带 uuid 的消息按（对
+// 话、uuid）去重——已存在的跳过；会话还是存量行形态（没有任何带 uuid 的
+// 消息）时首次按内容一对一匹配（dedup.go），被吸收的把 uuid 记到存量行上。
+// 跳过的不占 seq——seq 只在真正插入时分配；(对话, uuid) 唯一索引是并发去
+// 重的最后一道闸；撞的是 (对话, seq) 时消息没有落库，返回错误由代理重发。
 func (s *Store) AppendMessages(ctx context.Context, userID, claudeSessionID string, msgs []model.AgentMessage) ([]model.AgentMessage, error) {
 	if len(msgs) == 0 {
 		return nil, nil
@@ -69,9 +75,24 @@ func (s *Store) AppendMessages(ctx context.Context, userID, claudeSessionID stri
 		Scan(&maxSeq).Error; err != nil {
 		return nil, fmt.Errorf("failed to read max agent message seq: %w", err)
 	}
+	known, absorbed, err := s.dedupTargets(ctx, userID, claudeSessionID, msgs, maxSeq)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]model.AgentMessage, 0, len(msgs))
 	for i := range msgs {
 		row := msgs[i]
+		if row.SourceUUID != "" && known[row.SourceUUID] {
+			continue // uuid 已存在：跳过，不占 seq
+		}
+		if row.SourceUUID != "" && absorbed[i] != "" {
+			// 被存量行按内容吸收：把 uuid 记到那一行上，之后的同步按 uuid 就
+			// 认得它（不记的话代理重启重传尾部时会把它当新消息再插一遍）。
+			if err := s.adoptSourceUUID(ctx, claudeSessionID, absorbed[i], row.SourceUUID); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if row.ID == "" {
 			row.ID = newAgentMessageID()
 		}
@@ -85,11 +106,50 @@ func (s *Store) AppendMessages(ctx context.Context, userID, claudeSessionID stri
 		stored := row
 		stored.Text = blob
 		if err := dbtx.From(ctx, s.db).Create(&stored).Error; err != nil {
+			if row.SourceUUID != "" && errors.Is(err, gorm.ErrDuplicatedKey) {
+				// 撞了唯一索引。可能是 (对话, uuid)——重放或并发去重，按已
+				// 存在处理；也可能是 (对话, seq)——同一属主的两条连接并发追
+				// 加读到同一个最大序号，这时消息并没有落库，不能当重复跳过。
+				// 按 uuid 再查一次分清两者。
+				storedNow, qerr := s.existingUUIDs(ctx, claudeSessionID, []string{row.SourceUUID})
+				if qerr != nil {
+					return nil, qerr
+				}
+				if storedNow[row.SourceUUID] {
+					continue // 已分配的 seq 随失败插入烧掉（序号出现一个缺口），无害。
+				}
+				return nil, fmt.Errorf("agent message seq conflict, uuid %s not stored: %w", row.SourceUUID, err)
+			}
 			return nil, fmt.Errorf("failed to create agent message: %w", err)
 		}
 		out = append(out, row)
 	}
 	return out, nil
+}
+
+// MessagePresence 批量报告哪些会话行已有消息（票 64）：认证通过后下发
+// session.follow 时按它判定 import_history（行上没有 agent_messages 才置
+// true，取代逐行 HasMessages）。属主条件内建（join 会话行），别人的行与
+// 不存在的行都不在返回集合里。
+func (s *Store) MessagePresence(ctx context.Context, userID string, sessionIDs []string) (map[string]bool, error) {
+	presence := make(map[string]bool, len(sessionIDs))
+	if len(sessionIDs) == 0 {
+		return presence, nil
+	}
+	var found []string
+	err := dbtx.From(ctx, s.db).
+		Table("agent_messages").
+		Joins("JOIN claude_sessions ON claude_sessions.id = agent_messages.claude_session_id AND claude_sessions.user_id = ?", userID).
+		Where("agent_messages.claude_session_id IN ?", sessionIDs).
+		Distinct().
+		Pluck("agent_messages.claude_session_id", &found).Error
+	if err != nil {
+		return nil, fmt.Errorf("failed to check agent message presence: %w", err)
+	}
+	for _, sid := range found {
+		presence[sid] = true
+	}
+	return presence, nil
 }
 
 // HasMessages 报告属主会话是否已有任何 agent 消息（票 20）：resume 下发

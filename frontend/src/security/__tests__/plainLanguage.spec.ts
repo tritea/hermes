@@ -12,10 +12,12 @@ import enUSModel from '@/i18n/locales/en-US.model'
 import zhCN from '@/i18n/locales/zh-CN'
 import zhCNModel from '@/i18n/locales/zh-CN.model'
 import enUSEnd from '@/i18n/locales/en-US.end'
+import enUSFollow from '@/i18n/locales/en-US.follow'
 import enUSFullscreen from '@/i18n/locales/en-US.fullscreen'
 import enUSImage from '@/i18n/locales/en-US.image'
 import enUSProcess from '@/i18n/locales/en-US.process'
 import zhCNEnd from '@/i18n/locales/zh-CN.end'
+import zhCNFollow from '@/i18n/locales/zh-CN.follow'
 import zhCNFullscreen from '@/i18n/locales/zh-CN.fullscreen'
 import zhCNImage from '@/i18n/locales/zh-CN.image'
 import zhCNProcess from '@/i18n/locales/zh-CN.process'
@@ -112,9 +114,11 @@ describe('主流程文案术语清零（票 18，spec 决策 27）', () => {
     ['en-US.process', enUSProcess],
     ['zh-CN.image', zhCNImage],
     ['en-US.image', enUSImage],
+    ['zh-CN.follow', zhCNFollow],
+    ['en-US.follow', enUSFollow],
   ]
 
-  it('分票文案模块（票 56/60/61/62 的新文件）同样不含术语词', () => {
+  it('分票文案模块（票 56/60/61/62/64 的新文件）同样不含术语词', () => {
     for (const [name, messages] of extraModules) {
       expect(violationsOf(messages), name).toEqual([])
     }

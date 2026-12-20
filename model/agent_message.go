@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"regexp"
+	"time"
+)
 
 // AgentMessage 是远程代理通道的一条会话消息（system-design 的
 // agent_messages，票 01、ADR-0013）。claude_session_id 引用 claude_sessions
@@ -9,7 +12,7 @@ import "time"
 // 最后一道闸；text 记录级加密（repository/codec，与 request.body 同做法）。
 type AgentMessage struct {
 	ID              string    `gorm:"column:id;primaryKey;size:36"`
-	ClaudeSessionID string    `gorm:"column:claude_session_id;index;uniqueIndex:ux_agent_messages,priority:1;not null"`
+	ClaudeSessionID string    `gorm:"column:claude_session_id;index;uniqueIndex:ux_agent_messages,priority:1;uniqueIndex:ux_agent_messages_uuid,priority:1;not null"`
 	Seq             int64     `gorm:"column:seq;not null;uniqueIndex:ux_agent_messages,priority:2"`
 	Role            string    `gorm:"column:role;size:16;not null"`
 	ContentType     string    `gorm:"column:content_type;size:16;not null"`
@@ -19,6 +22,11 @@ type AgentMessage struct {
 	// local_window=接管后被本机旧窗口写入、由代理监视补传的消息。空串是
 	// 存量消息的默认（列默认 ''）。
 	Origin string `gorm:"column:origin;size:32;not null;default:''"`
+	// SourceUUID 是消息的幂等键（票 64，spec 决策 72）：记录行折算出的消息
+	// 带 <uuid>#N、系统提示行带固定值；空=旧语义（无幂等键）。唯一索引
+	// (claude_session_id, source_uuid) 是去重的最后一道闸：NULL 互不相等
+	// （SQLite 与 PostgreSQL 同），旧语义消息按 NULL 落库互不冲突。
+	SourceUUID string `gorm:"column:source_uuid;size:128;default:null;uniqueIndex:ux_agent_messages_uuid,priority:2"`
 }
 
 // TableName 指定表名：agent_messages，不采用 GORM 的复数推断。
@@ -39,6 +47,26 @@ const (
 	// MessageOriginLocalWindow 同值——帧契约与库内词汇各留一份，注释互指）。
 	AgentMessageOriginLocalWindow = "local_window"
 )
+
+// AgentMessageSourceUUIDMaxLen 是消息 uuid 的最大长度（票 64）：列宽与入站
+// 校验共用一个数。
+const AgentMessageSourceUUIDMaxLen = 128
+
+// sourceUUIDPattern 是消息 uuid 的字符集（票 64）：记录行 uuid 加 #N 后缀
+// 与提示行的固定值都落在这个集合里。
+var sourceUUIDPattern = regexp.MustCompile(`^[A-Za-z0-9:#._-]+$`)
+
+// IsValidAgentMessageSourceUUID 报告消息 uuid 是否合法（票 64）：空串合法
+// （缺省即旧语义）；否则 1–128 字符且只含字母数字与 : # . _ -。
+func IsValidAgentMessageSourceUUID(s string) bool {
+	if s == "" {
+		return true
+	}
+	if len(s) > AgentMessageSourceUUIDMaxLen {
+		return false
+	}
+	return sourceUUIDPattern.MatchString(s)
+}
 
 // IsValidAgentMessageOrigin 报告来源标注是否在封闭词汇内（空串合法：存量
 // 消息与实时会话流都没有来源标注）。
@@ -68,8 +96,8 @@ func IsValidAgentMessageContentType(ct string) bool {
 	return false
 }
 
-// ValidateAgentMessage 校验一条消息的角色与内容类型，返回问题列表；
-// 空列表表示合法。代理通道入口用它拒绝封闭词汇之外的取值。
+// ValidateAgentMessage 校验一条消息的角色与内容类型，返回问题列表；空列表
+// 表示合法。代理通道入口用它拒绝封闭词汇之外的取值。
 func ValidateAgentMessage(role, contentType string) []FieldIssue {
 	var issues []FieldIssue
 	if !IsValidAgentMessageRole(role) {

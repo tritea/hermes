@@ -30,7 +30,7 @@ func TestAgentSessionInterrupt_ForwardsFrame(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, status)
 	require.Nil(t, env.Error)
 
-	f, err := readAgentFrame(t, ws)
+	f, err := readCommandFrame(t, ws)
 	require.NoError(t, err)
 	assert.Equal(t, "session.interrupt", f.Type)
 	assert.Equal(t, "claude-sess-it", f.ClaudeSessionID, "代理按 claude 会话键定位本地进程")

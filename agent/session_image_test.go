@@ -21,14 +21,20 @@ import (
 // imageMessagesOf 取快照里 content_type=image 的上传消息。
 func imageMessagesOf(frames []agentserver.Frame) []agentserver.IncomingMessage {
 	var out []agentserver.IncomingMessage
+	seen := make(map[string]bool)
 	for _, f := range frames {
 		if f.Type != agentserver.FrameMessagesAppend {
 			continue
 		}
 		for _, msg := range f.Messages {
-			if msg.ContentType == "image" {
-				out = append(out, msg)
+			// 票 64：同一行内容会经两条路径上传（起进程时的尾部同步与实时
+			// 事件），uuid 相同；服务器按（对话、uuid）去重只留一条，这里照
+			// 同一规则计数。
+			if msg.ContentType != "image" || seen[msg.UUID] {
+				continue
 			}
+			seen[msg.UUID] = true
+			out = append(out, msg)
 		}
 	}
 	return out

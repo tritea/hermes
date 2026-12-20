@@ -51,6 +51,9 @@ type AgentSessionAdmin interface {
 	// UpdateAgentSessionModel 两列一起写会话行的模型与推理强度（票 58，
 	// 切换成功后落行；属主条件内建，不存在回 model.ErrNotFound）。
 	UpdateAgentSessionModel(ctx context.Context, userID, rowID, modelName, effort string) error
+	// ListAgentSessionRowsByToken 列出一个代理 Token 名下 cwd 非空的全部
+	// 会话行（票 64：认证通过后按行下发 session.follow 的清单来源）。
+	ListAgentSessionRowsByToken(ctx context.Context, tokenID string) ([]model.ClaudeSession, error)
 }
 
 // AgentProxy 是代理面板的一行（api.md 第 7 节 GET /agent/proxies）：

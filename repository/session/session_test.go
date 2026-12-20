@@ -370,3 +370,40 @@ func TestUpdateAgentSessionModel(t *testing.T) {
 	err = h.Store.UpdateAgentSessionModel(ctx, h.UserID, newID(), "sonnet", "low")
 	assert.ErrorIs(t, err, model.ErrNotFound)
 }
+
+// TestListAgentSessionRowsByToken 票 64：认证通过后按 Token 列出 cwd 非空
+// 的全部会话行（session.follow 的清单来源）——不分状态、只读、created_at
+// 升序；空 cwd 的行被排除；别人的 Token 查不到。
+func TestListAgentSessionRowsByToken(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	tokenID := newID()
+
+	mk := func(sessionKey, cwd string, at time.Time) *model.ClaudeSession {
+		sess := h.freshSession(tokenID, sessionKey, "")
+		sess.CWD = cwd
+		sess.CreatedAt = at
+		return sess
+	}
+	base := h.Clock.Now()
+	require.NoError(t, h.Store.CreateClaudeSession(ctx, mk("k-new", `e:\work\new`, base)))
+	require.NoError(t, h.Store.CreateClaudeSession(ctx, mk("k-old", `e:\work\old`, base.Add(-time.Hour))))
+	// 空 cwd 的行不入清单。
+	noCwd := h.freshSession(tokenID, "k-nocwd", "")
+	noCwd.CWD = ""
+	require.NoError(t, h.Store.CreateClaudeSession(ctx, noCwd))
+	// 别的 Token 的行不入清单。
+	other := h.freshSession(newID(), "k-other", "")
+	require.NoError(t, h.Store.CreateClaudeSession(ctx, other))
+
+	rows, err := h.Store.ListAgentSessionRowsByToken(ctx, tokenID)
+	require.NoError(t, err)
+	require.Len(t, rows, 2, "空 cwd 与别的 Token 的行被排除")
+	assert.Equal(t, "k-old", rows[0].SessionKey, "created_at 升序")
+	assert.Equal(t, "k-new", rows[1].SessionKey)
+
+	// 没有会话的 Token 返回空切片，不是错误。
+	rows, err = h.Store.ListAgentSessionRowsByToken(ctx, newID())
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+}

@@ -140,7 +140,8 @@ func systemNotes(frames []agentserver.Frame) []agentserver.IncomingMessage {
 			continue
 		}
 		for _, msg := range f.Messages {
-			if msg.Role == "system" && strings.Contains(msg.Text, "本机窗口在此对话被接管后仍有写入") {
+			// 票 64：提示按固定 uuid 识别（文案改中性说法，文本不再稳定）。
+			if msg.Role == "system" && msg.UUID == watchNoteUUID {
 				out = append(out, msg)
 			}
 		}
@@ -160,6 +161,21 @@ func waitRoundFinished(t *testing.T, up *fakeUpstream) {
 		}
 		return false
 	}, 5*time.Second, 10*time.Millisecond, "整轮应跑完")
+}
+
+// newWatchedSession 白盒构造一个带跟随条目的托管会话与其监视器（票 64：
+// 监视器归条目所有）。条目登记进 m.follow、会话登记进 m.sessions（已发提
+// 示认领按 m.sessions[rowID] 查找）、会话的 known 指向条目的集合。监视器
+// 不跑轮询协程（测试直连 pollOnce）。
+func newWatchedSession(t *testing.T, m *SessionManager, rowID, sid string) (*managedSession, *transcriptWatcher) {
+	t.Helper()
+	folder := startOf(m)
+	entry, _ := m.registerFollow(rowID, sid, folder)
+	sess := &managedSession{rowID: rowID, claudeSID: sid, cwd: folder, known: entry.known}
+	m.mu.Lock()
+	m.sessions[rowID] = sess
+	m.mu.Unlock()
+	return sess, m.newWatcher(entry)
 }
 
 // TestWatch_ForeignWritesUploadedWithOrigin 主链路（票 33 验收 1）：接管后
@@ -192,74 +208,93 @@ func TestWatch_ForeignWritesUploadedWithOrigin(t *testing.T) {
 		userLine(watchSID, "foreign-u2", "2026-12-14T10:00:05Z", "外来问题二"),
 		assistantLine(watchSID, "foreign-a1", "2026-12-14T10:00:10Z", "内部推理不上传", "外来回答"),
 	)
+	// 票 64：同步的历史行先在（1 条），加上三条外部行共 4 条。
 	require.Eventually(t, func() bool {
-		return len(foreignUploads(up.snapshot())) >= 3
+		return len(foreignUploads(up.snapshot())) >= 4
 	}, 5*time.Second, 10*time.Millisecond, "外部行应在轮询间隔内上传")
 
 	foreign := foreignUploads(up.snapshot())
-	require.Len(t, foreign, 3)
-	assert.Equal(t, "user", foreign[0].Role)
-	assert.Equal(t, "外来问题一", foreign[0].Text)
-	assert.Equal(t, "2026-12-14T10:00:00Z", foreign[0].CreatedAt, "时间戳用 transcript 原值")
+	// 票 64：spawn 路径的尾部同步把行上已有消息的记录尾部补齐上传（带
+	// origin 与幂等键）——种下的历史行经同步浮出；监视器从同步偏移起，不
+	// 会把它当外部写入再传一次。批内共 4 条：同步的历史 1 条 + 外部 3 条。
+	require.Len(t, foreign, 4)
+	assert.Equal(t, "接管前的历史", foreign[0].Text, "行已有消息的续开先做一次尾部同步")
+	assert.Equal(t, "hist-uuid-1#0", foreign[0].UUID, "同步消息带 <行uuid>#N 幂等键")
+	assert.Equal(t, "2026-12-13T01:00:00Z", foreign[0].CreatedAt)
 	assert.Equal(t, "user", foreign[1].Role)
-	assert.Equal(t, "外来问题二", foreign[1].Text)
-	assert.Equal(t, "assistant", foreign[2].Role)
-	assert.Equal(t, "外来回答", foreign[2].Text, "thinking 跳过，只上传文本")
-	assert.Equal(t, agentserver.MessageOriginLocalWindow, foreign[0].Origin)
-	assert.Equal(t, agentserver.MessageOriginLocalWindow, foreign[2].Origin)
+	assert.Equal(t, "外来问题一", foreign[1].Text)
+	assert.Equal(t, "2026-12-14T10:00:00Z", foreign[1].CreatedAt, "时间戳用 transcript 原值")
+	assert.Equal(t, "foreign-u1#0", foreign[1].UUID, "幂等键取行 uuid")
+	assert.Equal(t, "user", foreign[2].Role)
+	assert.Equal(t, "外来问题二", foreign[2].Text)
+	assert.Equal(t, "assistant", foreign[3].Role)
+	assert.Equal(t, "外来回答", foreign[3].Text, "thinking 跳过，只上传文本")
+	assert.Equal(t, agentserver.MessageOriginLocalWindow, foreign[1].Origin)
+	assert.Equal(t, agentserver.MessageOriginLocalWindow, foreign[3].Origin)
 
-	// 分叉提示恰好一条（首个外部批次插入一次），且历史不上传。
+	// 提示恰好一条（首个外部批次插入一次），文案是中性说法、固定 uuid。
 	notes := systemNotes(up.snapshot())
 	var forkNotes []string
 	for _, n := range notes {
 		forkNotes = append(forkNotes, n.Text)
 	}
-	require.Len(t, forkNotes, 1, "分叉提示只插一条，实际：%v", forkNotes)
-	assert.Contains(t, forkNotes[0], "本机窗口")
-	assert.Contains(t, forkNotes[0], "分叉")
+	require.Len(t, forkNotes, 1, "提示只插一条，实际：%v", forkNotes)
+	assert.Contains(t, forkNotes[0], "电脑上的窗口")
 	for _, msg := range appendsOf(up.snapshot()) {
-		assert.NotEqual(t, "接管前的历史", msg.Text, "会话开始前的历史不是外部写入")
 		assert.NotContains(t, msg.Text, "内部推理", "thinking 不上传")
 	}
 
 	// 本地审计：每个外部批次一条 watch.foreign_write（行数 + 首行时间）。
 	// 三行可能被轮询撞成多个批次（追加与轮询并发的如实结果），断言按“批次
 	// 之和”计：条数合计 3、行 ID 正确、FirstAt 都落在三条时间戳之内。
-	assertWatchAudit := func(total int) []AuditEntry {
+	// watchAuditEntries 收集审计（字段断言只对已存在的条目做——条目只增
+	// 不改，Eventually 的中间态不会误报；条数合计在稳定后再断言）。
+	watchAuditEntries := func() []AuditEntry {
 		t.Helper()
 		var entries []AuditEntry
 		for _, e := range readAuditEntries(t, auditPath) {
 			if e.Action == "watch.foreign_write" {
+				assert.Equal(t, "row-w", e.SessionRowID)
+				assert.NotEmpty(t, e.FirstAt, "首行时间应落审计")
+				switch e.FirstAt {
+				case "2026-12-14T10:00:00Z", "2026-12-14T10:00:05Z", "2026-12-14T10:00:10Z", "2026-12-14T10:01:00Z":
+				default:
+					t.Errorf("FirstAt 应取批内 transcript 时间戳，得到 %q", e.FirstAt)
+				}
 				entries = append(entries, e)
 			}
 		}
-		sum := 0
-		for _, e := range entries {
-			assert.Equal(t, "row-w", e.SessionRowID)
-			assert.NotEmpty(t, e.FirstAt, "首行时间应落审计")
-			switch e.FirstAt {
-			case "2026-12-14T10:00:00Z", "2026-12-14T10:00:05Z", "2026-12-14T10:00:10Z", "2026-12-14T10:01:00Z":
-			default:
-				t.Errorf("FirstAt 应取批内 transcript 时间戳，得到 %q", e.FirstAt)
-			}
-			sum += e.Count
-		}
-		assert.Zero(t, sum-total, "审计行数合计应等于已上传条数 %d，实际 %+v", total, entries)
 		return entries
 	}
-	assertWatchAudit(3)
+	watchAuditEntries()
 
 	// 后续外部批次只上传行，不重复提示；审计按批次续记。
 	appendLines(t, m, folder, watchSID,
 		userLine(watchSID, "foreign-u3", "2026-12-14T10:01:00Z", "外来问题三"))
 	require.Eventually(t, func() bool {
-		return len(foreignUploads(up.snapshot())) >= 4
+		return len(foreignUploads(up.snapshot())) >= 5
 	}, 5*time.Second, 10*time.Millisecond)
 	assert.Len(t, systemNotes(up.snapshot()), 1, "提示只插一次")
 	require.Eventually(t, func() bool {
-		entries := assertWatchAudit(4)
-		return len(entries) >= 2 // 第二个批次再落一条（首个批次可能被撞成两批）
+		return len(watchAuditEntries()) >= 2 // 第二个批次再落一条
 	}, 5*time.Second, 10*time.Millisecond, "第二个外部批次应再落一条审计")
+	// 稳定后的合计：watch.foreign_write 只计监视批次（3+1），同步的那条
+	// 计在 follow.sync 里。
+	sum := 0
+	for _, e := range watchAuditEntries() {
+		sum += e.Count
+	}
+	assert.Zero(t, sum-4, "审计行数合计应等于外部行数 4，实际 %+v", watchAuditEntries())
+	// 票 64：同步与外部批次的审计分开——follow.sync 恰一条（条数 1）。
+	var syncs []AuditEntry
+	for _, e := range readAuditEntries(t, auditPath) {
+		if e.Action == "follow.sync" {
+			syncs = append(syncs, e)
+		}
+	}
+	require.Len(t, syncs, 1, "spawn 的尾部同步落一条 follow.sync")
+	assert.Equal(t, "row-w", syncs[0].SessionRowID)
+	assert.Equal(t, 1, syncs[0].Count)
 }
 
 // TestWatch_OwnProcessLinesNeverForeign 自己子进程的行绝不误报（验收 2，
@@ -386,9 +421,11 @@ func TestWatch_DisabledWhenIntervalNonPositive(t *testing.T) {
 	}
 }
 
-// TestWatch_ContinuesAfterExitThenStops 进程退出后的收尾：宽限期内尾部写入
-// 仍上传；宽限期过后停止轮询。
-func TestWatch_ContinuesAfterExitThenStops(t *testing.T) {
+// TestWatch_ContinuesAfterExit 跟随不跟进程走（票 64 验收 1，反转票 33 的
+// 旧行为）：进程退出后宽限期内尾部写入仍按“自己行/外部行”判定上传；宽限
+// 期过后监视器不停止——追加的行进直传模式，跳过复核与观察期直接上传，带
+// 幂等键与 origin=local_window。
+func TestWatch_ContinuesAfterExit(t *testing.T) {
 	t.Setenv("FAKE_CLAUDE_UUID", ownUUID)
 	t.Setenv("FAKE_CLAUDE_CRASH_MS", "80")
 	const exitGrace = 600 * time.Millisecond
@@ -398,24 +435,34 @@ func TestWatch_ContinuesAfterExitThenStops(t *testing.T) {
 		Type: agentserver.FrameSessionResume, SessionRowID: "row-exit",
 		ClaudeSessionID: watchSID, Cwd: folder, Text: "hi",
 	})
-	// 进程崩溃退出（行被删）：监视器进入宽限。
+	// 进程崩溃退出（行被删）：条目记下退出时刻，监视器进入宽限。
 	require.Eventually(t, func() bool { return m.Count() == 0 }, 5*time.Second, 10*time.Millisecond)
 	exitAt := time.Now()
 
-	// 宽限期内追加：尾部写入仍上传。
+	// 宽限期内追加：尾部写入仍上传（普通判定路径）。
 	appendLines(t, m, folder, watchSID,
 		userLine(watchSID, "tail-in-grace", "2026-12-14T15:00:00Z", "退出后的尾部写入"))
 	require.Eventually(t, func() bool {
 		return len(foreignUploads(up.snapshot())) >= 1
 	}, 5*time.Second, 10*time.Millisecond, "宽限期内应继续上传")
 
-	// 宽限期过后追加：不再上传。
+	// 宽限期过后追加：不再停止——直传模式照常上传，带 uuid 与 origin。
 	time.Sleep(time.Until(exitAt.Add(exitGrace + 300*time.Millisecond)))
 	appendLines(t, m, folder, watchSID,
 		userLine(watchSID, "tail-after-grace", "2026-12-14T15:01:00Z", "宽限后的写入"))
-	time.Sleep(30 * watchInterval)
+	require.Eventually(t, func() bool {
+		for _, msg := range foreignUploads(up.snapshot()) {
+			if msg.Text == "宽限后的写入" {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond, "宽限期后跟随继续（直传模式）")
 	for _, msg := range foreignUploads(up.snapshot()) {
-		assert.NotEqual(t, "宽限后的写入", msg.Text, "宽限期后应停止轮询")
+		if msg.Text == "宽限后的写入" {
+			assert.Equal(t, "tail-after-grace#0", msg.UUID, "直传消息带 <行uuid>#N 幂等键")
+			assert.Equal(t, agentserver.MessageOriginLocalWindow, msg.Origin)
+		}
 	}
 }
 
@@ -430,14 +477,17 @@ func TestWatch_ForkSwitchesTranscriptAndSkipsExisting(t *testing.T) {
 	// 拷贝历史落盘——真实 CLI 在 init 前就完成拷贝，监视器首见时重置偏移。
 	seedTranscript(t, m, folder, "fork-src",
 		userLine("fork-src", "src-hist", "2026-12-13T02:00:00Z", "分叉源历史")+"\n")
-	sess := &managedSession{rowID: "row-fk", claudeSID: "fork-src", cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	sess, w := newWatchedSession(t, m, "row-fk", "fork-src")
 	w.pollOnce()
-	// 分叉：init 发现新键（这里直接改会话键模拟 init 之后的会话状态）。
+	// 分叉：init 发现新键（这里直接改会话键模拟 init 之后的会话状态；票 64
+	// 起跟随条目随 init 一并换键——监视器每拍重读条目键）。
 	seedTranscript(t, m, folder, "fork-new",
 		userLine("fork-new", "src-hist", "2026-12-13T02:00:00Z", "分叉源历史")+"\n")
 	m.mu.Lock()
 	sess.claudeSID = "fork-new"
+	if entry := m.follow[sess.rowID]; entry != nil {
+		entry.claudeSID = "fork-new"
+	}
 	m.mu.Unlock()
 	w.pollOnce() // 切换路径：重置偏移，存量不读
 	assert.Empty(t, foreignUploads(up.snapshot()), "首次见到新文件时的存量不是外部写入")
@@ -458,8 +508,7 @@ func TestWatch_ForkSwitchesTranscriptAndSkipsExisting(t *testing.T) {
 func TestWatch_LinesBeforeFirstPollStillClassified(t *testing.T) {
 	m, up := newWatchManager(t, nil)
 	folder := startOf(m)
-	sess := &managedSession{rowID: "row-blind", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	sess, w := newWatchedSession(t, m, "row-blind", watchSID)
 	m.registerSentPrompt(sess, "网页发出的提示")
 	// 创建与首轮轮询之间落盘：一行是自己的提示（滞后窗形态，uuid 未注册），
 	// 一行是真正的外部写入。
@@ -493,8 +542,7 @@ const watchProbation = 60 * time.Millisecond
 func TestWatch_ProbationOwnSyntheticLineNeverForeign(t *testing.T) {
 	m, up := newWatchManager(t, func(c *SessionConfig) { c.WatchForeignProbation = watchProbation })
 	folder := startOf(m)
-	sess := &managedSession{rowID: "row-prob-own", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	sess, w := newWatchedSession(t, m, "row-prob-own", watchSID)
 
 	// transcript 行先落盘（续开 CLI 的合成助手行；此刻无人注册它的 uuid）。
 	appendLines(t, m, folder, watchSID,
@@ -517,8 +565,7 @@ func TestWatch_ProbationOwnSyntheticLineNeverForeign(t *testing.T) {
 func TestWatch_ProbationExpiredStillForeign(t *testing.T) {
 	m, up := newWatchManager(t, func(c *SessionConfig) { c.WatchForeignProbation = watchProbation })
 	folder := startOf(m)
-	sess := &managedSession{rowID: "row-prob-f", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	_, w := newWatchedSession(t, m, "row-prob-f", watchSID)
 
 	appendLines(t, m, folder, watchSID,
 		userLine(watchSID, "foreign-40", "2026-12-16T01:00:00Z", "从未发过的外部行"))
@@ -539,8 +586,7 @@ func TestWatch_ProbationExpiredStillForeign(t *testing.T) {
 func TestWatch_ProbationBatchOrderSingleNote(t *testing.T) {
 	m, up := newWatchManager(t, func(c *SessionConfig) { c.WatchForeignProbation = watchProbation })
 	folder := startOf(m)
-	sess := &managedSession{rowID: "row-prob-b", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	_, w := newWatchedSession(t, m, "row-prob-b", watchSID)
 
 	appendLines(t, m, folder, watchSID,
 		userLine(watchSID, "fb-1", "2026-12-16T02:00:00Z", "外部行一"))
@@ -564,8 +610,7 @@ func TestWatch_ProbationBatchOrderSingleNote(t *testing.T) {
 func TestWatch_ZeroProbationKeepsImmediateJudgment(t *testing.T) {
 	m, up := newWatchManager(t, nil) // 测试直连：两处观察期均为零 = 不设观察期
 	folder := startOf(m)
-	sess := &managedSession{rowID: "row-prob-0", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	_, w := newWatchedSession(t, m, "row-prob-0", watchSID)
 	appendLines(t, m, folder, watchSID,
 		userLine(watchSID, "foreign-now", "2026-12-16T03:00:00Z", "立即判外部"))
 	w.pollOnce()
@@ -584,8 +629,7 @@ func TestWatch_ProductionProbationFromSecurityConfig(t *testing.T) {
 		c.Security.TranscriptWatchProbation = watchProbation // 生产路径（非测试缝）
 	})
 	folder := startOf(m)
-	sess := &managedSession{rowID: "row-prod-p", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	_, w := newWatchedSession(t, m, "row-prod-p", watchSID)
 	appendLines(t, m, folder, watchSID,
 		userLine(watchSID, "foreign-prod", "2026-12-16T04:00:00Z", "生产观察期"))
 	w.pollOnce()
@@ -640,8 +684,7 @@ func TestWatch_ExitGraceDrainsPendingToVerdict(t *testing.T) {
 func TestWatch_TranscriptOnlySyntheticLineSkipped(t *testing.T) {
 	m, up := newWatchManager(t, func(c *SessionConfig) { c.WatchForeignProbation = watchProbation })
 	folder := startOf(m)
-	sess := &managedSession{rowID: "row-tonly", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	sess, w := newWatchedSession(t, m, "row-tonly", watchSID)
 
 	appendLines(t, m, folder, watchSID,
 		assistantLine(watchSID, "tonly-synth", "2026-12-16T06:00:00Z", "", "No response requested."),
@@ -782,8 +825,7 @@ func TestWatch_OwnPromptMatchedByTextBeforeReplay(t *testing.T) {
 func TestWatch_ReplayRemovesEntryThenSameTextIsForeign(t *testing.T) {
 	m, up := newWatchManager(t, nil)
 	folder := startOf(m)
-	sess := &managedSession{rowID: "row-38b", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	sess, w := newWatchedSession(t, m, "row-38b", watchSID)
 	w.pollOnce()
 	m.registerSentPrompt(sess, "同文本提示")
 	// 回放先到：handleEvent 的 user 文本事件移除条目。
@@ -809,8 +851,7 @@ func TestWatch_ReplayRemovesEntryThenSameTextIsForeign(t *testing.T) {
 func TestWatch_UnmatchedTextStillForeign(t *testing.T) {
 	m, up := newWatchManager(t, nil)
 	folder := startOf(m)
-	sess := &managedSession{rowID: "row-38c", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	sess, w := newWatchedSession(t, m, "row-38c", watchSID)
 	w.pollOnce()
 	m.registerSentPrompt(sess, "已发提示甲")
 	require.Len(t, sentPromptTextsOf(t, m, sess), 1, "登记应生效")
@@ -831,8 +872,7 @@ func TestWatch_UnmatchedTextStillForeign(t *testing.T) {
 func TestWatch_SameTextSentTwiceMatchesTwice(t *testing.T) {
 	m, up := newWatchManager(t, nil)
 	folder := startOf(m)
-	sess := &managedSession{rowID: "row-38e", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	sess, w := newWatchedSession(t, m, "row-38e", watchSID)
 	w.pollOnce()
 	m.registerSentPrompt(sess, "重复提示")
 	m.registerSentPrompt(sess, "重复提示")
@@ -857,8 +897,7 @@ func TestWatch_SameTextSentTwiceMatchesTwice(t *testing.T) {
 func TestWatch_SentPromptTTLExpires(t *testing.T) {
 	m, up := newWatchManager(t, func(c *SessionConfig) { c.SentPromptTTL = 20 * time.Millisecond })
 	folder := startOf(m)
-	sess := &managedSession{rowID: "row-38d", claudeSID: watchSID, cwd: folder, known: map[string]bool{}}
-	w := m.newWatcher(sess)
+	sess, w := newWatchedSession(t, m, "row-38d", watchSID)
 	w.pollOnce()
 	m.registerSentPrompt(sess, "过期提示")
 	require.Len(t, sentPromptTextsOf(t, m, sess), 1, "登记应生效")

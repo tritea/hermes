@@ -7,6 +7,7 @@ package agentserver_test
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -46,10 +47,11 @@ func (f *fakeAgentTokens) ListValidAgentTokensByUser(_ context.Context, _ string
 // 状态——CreateClaudeSession 落下的行立刻能被 ResumeSession 的目标行读取
 // 读到，分叉链路才能在内存里走通。
 type fakeSessionRepo struct {
-	mu       sync.Mutex
-	rows     map[string]model.ClaudeSession // 按行 ID
-	purposes map[string]string              // 按 Token 行 ID 存用途
-	created  []model.ClaudeSession          // CreateClaudeSession 的落行记录
+	mu          sync.Mutex
+	rows        map[string]model.ClaudeSession // 按行 ID
+	purposes    map[string]string              // 按 Token 行 ID 存用途
+	created     []model.ClaudeSession          // CreateClaudeSession 的落行记录
+	errListRows error                          // ListAgentSessionRowsByToken 的注入错误（票 64）
 }
 
 func newFakeSessionRepo() *fakeSessionRepo {
@@ -140,6 +142,27 @@ func (f *fakeSessionRepo) CountRunningSessionsByTokens(_ context.Context, _ stri
 	return map[string]int64{}, nil
 }
 
+// ListAgentSessionRowsByToken 返回该 Token 名下 cwd 非空的全部行，按
+// created_at 升序（票 64：follow 帧清单的假实现）；errListRows 非空时返回
+// 注入错误（follow 的失败路径用例）。
+func (f *fakeSessionRepo) ListAgentSessionRowsByToken(_ context.Context, tokenID string) ([]model.ClaudeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.errListRows != nil {
+		return nil, f.errListRows
+	}
+	rows := make([]model.ClaudeSession, 0, len(f.rows))
+	for _, row := range f.rows {
+		if row.APITokenID == tokenID && row.CWD != "" {
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		return rows[i].CreatedAt.Before(rows[j].CreatedAt)
+	})
+	return rows, nil
+}
+
 // ListActiveAgentSessions 返回该属主名下 purpose=agent Token 的全部未结束
 // 会话行（票 23 停止全部的清单来源；假实现不筛状态——用例自己播种）。
 func (f *fakeSessionRepo) ListActiveAgentSessions(_ context.Context, userID string) ([]model.ClaudeSession, error) {
@@ -218,6 +241,20 @@ func (h *remoteHarness) announce(t *testing.T, folders ...string) {
 		_, ok := h.svc.Announced(agentToken.ID)
 		return ok
 	}, time.Second, 5*time.Millisecond, "白名单上报应已登记")
+}
+
+// businessFrames 取快照里的业务帧（剔除认证回执与票 64 的 session.follow）：
+// 远程入口用例关心的是指令帧本身。
+func businessFrames(all []agentserver.Frame) []agentserver.Frame {
+	out := make([]agentserver.Frame, 0, len(all))
+	for _, f := range all {
+		switch f.Type {
+		case agentserver.FrameAuthOK, agentserver.FrameSessionFollow:
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // ResumeRemoteSession 的源解析分支（票 19 + 方案 C）：表驱动覆盖分叉与接管
@@ -338,16 +375,22 @@ func TestResumeRemoteSession_ForkSourceResolution(t *testing.T) {
 				assert.Equal(t, tc.wantCode, codeOfErr(t, err))
 				assert.Empty(t, targetID)
 				// 拒绝路径不下发业务帧：留出异步写帧的窗口再断言不出现。
+				// 票 64 起 auth_ok 之后还有 session.follow（播种的托管行带
+				// cwd），它们不是本用例关心的业务帧，剔除后再断言。
 				time.Sleep(50 * time.Millisecond)
-				assert.Len(t, h.conn.snapshot(), 1, "拒绝路径不下发业务帧（只有 auth_ok）")
+				assert.Empty(t, businessFrames(h.conn.snapshot()),
+					"拒绝路径不下发业务帧（除认证回执与 follow 外无帧）")
 				return
 			}
 			require.NoError(t, err)
 			rows := h.repo.createdRows()
 			assert.Len(t, rows, tc.wantRows, "落行次数不符")
-			// 出帧是异步写：等满 auth_ok + session.resume 再断言内容。
-			frames := h.conn.awaitFrames(t, 2)
-			require.Len(t, frames, 2, "auth_ok + session.resume")
+			// 出帧是异步写：等满 session.resume（认证回执与 follow 帧不算，
+			// 票 64）再断言内容。
+			require.Eventually(t, func() bool {
+				return len(businessFrames(h.conn.snapshot())) >= 1
+			}, time.Second, 5*time.Millisecond, "应下发 session.resume")
+			frames := businessFrames(h.conn.snapshot())
 			f := frames[len(frames)-1]
 			assert.Equal(t, agentserver.FrameSessionResume, f.Type)
 			assert.Equal(t, tc.wantFork, f.Fork, "帧的 fork 标记按模式分档")

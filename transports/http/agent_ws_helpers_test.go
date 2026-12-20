@@ -258,6 +258,35 @@ func authenticate(t *testing.T, ws *websocket.Conn, plain string) agentFrame {
 	return f
 }
 
+// readCommandFrame 读到一条业务帧：跳过票 64 在认证回执之后直写的
+// session.follow——follow 帧恒在其余出站帧之前（写协程先直写再进循环），
+// 只需在第一条业务帧前过滤。签名与 readAgentFrame 同形，调用方照旧
+// `f, err :=` 接。
+func readCommandFrame(t *testing.T, ws *websocket.Conn) (agentFrame, error) {
+	t.Helper()
+	for {
+		f, err := readAgentFrame(t, ws)
+		if err != nil || f.Type != "session.follow" {
+			return f, err // 票 64：follow 帧与指令用例无关，只有它被跳过
+		}
+	}
+}
+
+// readCommandFrameWithin 同 readCommandFrame，读预算由调用方给（挂起类用例）。
+func readCommandFrameWithin(t *testing.T, ws *websocket.Conn, budget time.Duration) (agentFrame, error) {
+	t.Helper()
+	for {
+		f, err := readAgentFrameWithin(t, ws, budget)
+		if err != nil {
+			return agentFrame{}, err
+		}
+		if f.Type == "session.follow" {
+			continue // 票 64：follow 帧与指令用例无关
+		}
+		return f, nil
+	}
+}
+
 // frameOf 构造注册表 Send 用的服务端帧。
 func frameOf(typ string) agentserver.Frame {
 	return agentserver.Frame{Type: typ}

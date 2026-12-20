@@ -157,9 +157,6 @@ type managedSession struct {
 	// 就是第一轮的输入，必须直写而不是排队（队列只在 result 边界放行，
 	// 等不到 result）。带首条消息的 start/auto-resume 恒为 false。
 	awaitingFirstInput bool
-	// importHistory 是 resume 帧的回填标记（票 20）：服务器判定目标行还没
-	// 有任何消息时置位，代理据此回填本机 transcript 历史。
-	importHistory bool
 	// suppressReplay 是回填窗口（票 20）：回填上传后置位；与回填重复的
 	// replay 用户回显丢弃、首个真实活动事件解除（见 replaySuppressed）。
 	suppressReplay bool
@@ -217,9 +214,12 @@ type managedSession struct {
 }
 
 // relaunchPlan 是一次“下一轮生效”的重启计划（票 58）：text 是触发重启的
-// 那条消息，重启后由 runSession 作为首条输入写出。
+// 那条消息，重启后由 runSession 作为首条输入写出。stale 是票 64 的标记：
+// 上下文已旧（进程存活期间检出本机窗口写入）触发的重启——没有 pending 取
+// 值时沿用当前 model/effort（否则会回落默认），审计落 follow.relaunch。
 type relaunchPlan struct {
-	text string
+	text  string
+	stale bool
 }
 
 // pendingDelta 是一个 (stream_id, block_index) 键的待发增量段。
@@ -257,14 +257,16 @@ type SessionManager struct {
 	// remembered 是“本对话内不再询问”的已放行工具（票 28）：按会话行键控，
 	// 进程退出（finishSession）即清空、代理重启即丢失——绝不落盘。
 	remembered *rememberStore
-	// watchCtx/watchCancel 是 transcript 监视协程的生命周期（票 33）：管理
-	// 器关闭即取消，全部监视器随之退出（进程退出后监视器还有退出宽限，关
-	// 闭不能等它自然到期）。watchCancels 按会话行键控：同一行在退出宽限内
-	// 又续开时先撤旧监视器（新偏移从当前文件大小起，宽限职责被新监视器接
-	// 管），避免同一外部行被两个监视器重复上传。
-	watchCtx     context.Context
-	watchCancel  context.CancelFunc
-	watchCancels map[string]*watchHandle
+	// watchCtx/watchCancel 是 transcript 监视协程与同步 worker 的生命周期
+	// （票 33/64）：管理器关闭即取消，全部监视器与 worker 随之退出（进程退
+	// 出后监视器不再有停止点——票 64 起跟随一直轮询，关闭只能取消）。票 64：
+	// follow 是按会话行键控的跟随条目登记表（follow.go）；followSyncs 是尾
+	// 部同步的待办队列（session.follow 帧入队，单 worker 串行消化，读循环
+	// 不被文件读取阻塞）。
+	watchCtx    context.Context
+	watchCancel context.CancelFunc
+	follow      map[string]*followEntry
+	followSyncs chan *followEntry
 	// images 是票 54 取图的进程内状态（进行中请求表、并发名额、滑动窗口）；
 	// previews 是预览的有界内存缓存。都在 NewSessionManager 构造。
 	images   *imageRegistry
@@ -288,7 +290,8 @@ func NewSessionManager(cfg SessionConfig) *SessionManager {
 	// 票 23：安全策略零值统一落默认（standard 档、默认 env 白名单、限额
 	// 60/h）；strict 在 Resolved 内强制红=禁止。
 	cfg.Security = cfg.Security.Resolved()
-	// 票 33：监视协程的生命周期挂在管理器上，Shutdown 一并取消。
+	// 票 33/64：监视协程与同步 worker 的生命周期挂在管理器上，Shutdown 一并
+	// 取消（worker 在 main.go 接线启动；测试不自动启动，按需显式驱动）。
 	watchCtx, watchCancel := context.WithCancel(context.Background())
 	return &SessionManager{
 		sessions:     map[string]*managedSession{},
@@ -297,7 +300,8 @@ func NewSessionManager(cfg SessionConfig) *SessionManager {
 		remembered:   newRememberStore(),
 		watchCtx:     watchCtx,
 		watchCancel:  watchCancel,
-		watchCancels: map[string]*watchHandle{},
+		follow:       map[string]*followEntry{},
+		followSyncs:  make(chan *followEntry, followSyncQueueSize),
 		images:       newImageRegistry(cfg.ImageHourlyLimit),
 		previews:     newPreviewCache(previewCacheMaxEntries, previewCacheMaxBytes, previewCacheTTL),
 	}
@@ -360,6 +364,10 @@ func (m *SessionManager) HandleCommand(frame agentserver.Frame) {
 	case agentserver.FrameSessionSetModel:
 		// 票 58：切换下一轮的模型/推理强度（不打断正在跑的轮次）。
 		m.handleSetModel(frame)
+	case agentserver.FrameSessionFollow:
+		// 票 64：跟随登记（C1）——只做校验与登记，尾部同步排进单 worker
+		// 串行做，不阻塞读循环；不是用户指令，不过入口门、不签名。
+		m.handleFollow(frame)
 	case agentserver.FramePing:
 		m.SendFrame(agentserver.Frame{Type: agentserver.FramePong})
 	case agentserver.FramePermissionDecision:
@@ -562,16 +570,21 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 		// 票 58：当前进程实际使用的取值（重启路径据此判断/展示）。
 		model:  model,
 		effort: effort,
-		// 无首条消息的 resume/fork（服务端 session.resume 不带 Text）：
-		// claude 在等第一行 stdin（票 15 实测回归，见 handleMessageSend）。
+		// 无首条消息的 resume/fork：claude 在等第一行 stdin（票 15）。
 		awaitingFirstInput: firstMessage == "",
-		importHistory:      frame.ImportHistory,
-		// 票 33：transcript 行身份集合（监视器的“自己子进程的行”判定键）。
-		known: map[string]bool{},
 	}
+	// 票 64：跟随条目随 spawn 登记（新建、续开、分叉、换模型重启都走这条
+	// 路径）；会话的 known 集合就是条目的集合（监视器读条目）。
+	entry, _ := m.registerFollow(frame.SessionRowID, frame.ClaudeSessionID, frame.Cwd)
+	sess.known = entry.known
 	m.mu.Lock()
-	// 票 58：占位会话（reserveSlot 的 proc==nil）上已记下的 pending 切换
-	// 带到真会话上——set_model 在 spawn 窗口内到达时不丢“下一轮取值”。
+	// 票 64：条目跟上本次 spawn；上下文已旧的标记随新进程清除；条目记住
+	// 本代理的进程（rebind 与守卫取料）。
+	entry.claudeSID = frame.ClaudeSessionID
+	entry.cwd = frame.Cwd
+	entry.staleContext = false
+	entry.lastProc = proc
+	// 票 58：占位会话上的 pending 切换带到真会话（窗口内的 set_model 不丢）。
 	if old := m.sessions[frame.SessionRowID]; old != nil && old.pendingSwitch {
 		sess.pendingSwitch = true
 		sess.pendingModel = old.pendingModel
@@ -580,18 +593,16 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 	m.sessions[frame.SessionRowID] = sess
 	m.mu.Unlock()
 	m.reportState(sess, stateSpawning)
-	// 票 33：transcript 外部写入监视随 spawn 起（间隔非正即关闭）。偏移从
-	// 会话开始时的文件大小起——接管前的历史不是外部写入。
-	m.startWatch(sess)
-	go m.runSession(sess, firstMessage)
+	// 票 64：同步 + 起监视器 + 会话循环在同一协程里串行（同步先于一切事件
+	// 上传；监视器从同步偏移起，没有盲窗）。
+	go m.startFollow(sess, firstMessage, frame.ImportHistory)
 	return nil
 }
 
 // tryAutoResume 对“行无存活进程”的 message.send 做原地续开后投递（票 10
-// 场景 C）：帧带 cwd 与会话键（服务器侧会话行的权威数据，commands.go 的
-// SendMessage 恒带）才尝试；白名单与并发上限照旧（同一把尺子）。接管成
-// 功或已回具体错误帧时返回 true（调用方不再回 unknown_session）；帧缺
-// cwd（旧服务器）返回 false——unknown_session 语义保持不变。
+// 场景 C）：帧带 cwd 与会话键才尝试（服务器侧会话行的权威数据）；白名单
+// 与并发上限照旧。接管成功或已回具体错误帧时返回 true（调用方不再回
+// unknown_session）；帧缺 cwd（旧服务器）返回 false——语义保持不变。
 func (m *SessionManager) tryAutoResume(frame agentserver.Frame) bool {
 	if frame.Cwd == "" || frame.ClaudeSessionID == "" || frame.SessionRowID == "" {
 		return false
@@ -615,6 +626,21 @@ func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
 	sess, ok := m.sessions[frame.SessionRowID]
 	if !ok {
 		m.mu.Unlock()
+		// 票 64：先等本行上一个进程真正退出并记下退出时刻（单写者；守卫的
+		// 归因材料——只靠监视器下一拍来记，结束后立刻再发会被误拒）。
+		m.awaitRowExit(frame.SessionRowID)
+		// 票 64 守卫 (A)：自动续开前判“本机窗口可能正在写”，命中回
+		// session_active_locally（再起一个进程会坏记录）。
+		if m.autoResumeBlocked(frame) {
+			m.SendFrame(agentserver.Frame{
+				Type:         agentserver.FrameError,
+				Error:        agentserver.AgentRejectSessionActiveLocally,
+				Received:     frame.Type,
+				SessionRowID: frame.SessionRowID,
+				Message:      takeoverActiveReason,
+			})
+			return
+		}
 		if m.tryAutoResume(frame) {
 			return
 		}
@@ -649,11 +675,26 @@ func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
 		m.mu.Unlock()
 		return
 	case stateRunning, stateIdle:
-		// 票 58：空闲且有待切换的取值——这条消息不直写旧进程，而是记下
-		// 重启计划、关旧进程 stdin，等它退出后带新参数原地续开。正在跑的
-		// 轮次完全不碰（stateRunning 直写照旧，pending 留到下一次 idle）。
-		if sess.state == stateIdle && sess.pendingSwitch {
-			old := m.triggerRelaunchLocked(sess, frame)
+		// 票 64 守卫 (B)：idle 且 60 秒内有本机窗口行或有挂起观察行——上下
+		// 文刚被电脑分叉，不能照旧写给旧进程，命中回同一错误帧。
+		if sess.state == stateIdle && m.staleRelaunchBlockedLocked(sess.rowID) {
+			m.mu.Unlock()
+			m.SendFrame(agentserver.Frame{
+				Type:         agentserver.FrameError,
+				Error:        agentserver.AgentRejectSessionActiveLocally,
+				Received:     frame.Type,
+				SessionRowID: frame.SessionRowID,
+				Message:      takeoverActiveReason,
+			})
+			return
+		}
+		// 票 58/64：空闲且有待切换的取值（票 58）或上下文已旧（票 64）——
+		// 不直写旧进程，等它退出后原地续开（pending 取值优先；纯 stale 用
+		// 当前取值）；进行中的轮次不碰（标记留到下一次 idle 发送）。
+		entry := m.follow[sess.rowID]
+		stale := entry != nil && entry.staleContext
+		if sess.state == stateIdle && (sess.pendingSwitch || stale) {
+			old := m.triggerRelaunchLocked(sess, frame, stale)
 			m.mu.Unlock()
 			if old != nil {
 				_ = old.CloseStdin()
@@ -782,13 +823,25 @@ func (m *SessionManager) releaseSlot(rowID string) {
 	delete(m.sessions, rowID)
 }
 
+// startFollow 是 spawn 路径的跟随接线（票 64）：条目已有监视器（同行重开
+// ——监视器归条目所有，没有盲窗）直接跑会话循环；否则先做尾部同步（行上
+// 没有消息=回填语义不带 origin，否则带 origin=local_window 的补齐），再从
+// 同步偏移起监视器，最后跑会话循环（同步先于一切事件上传）。同步本身见
+// follow.go 的 syncBeforeWatch。
+func (m *SessionManager) startFollow(sess *managedSession, firstMessage string, importHistory bool) {
+	m.mu.Lock()
+	entry := m.follow[sess.rowID]
+	hasWatcher := entry != nil && entry.w != nil
+	m.mu.Unlock()
+	if entry != nil && !hasWatcher {
+		m.syncBeforeWatch(sess, entry, importHistory)
+	}
+	m.runSession(sess, firstMessage)
+}
+
 // runSession 是一个会话的生命周期循环：消费子进程事件、按轮合帧上传、
 // 推进状态机，直到进程退出。
 func (m *SessionManager) runSession(sess *managedSession, firstMessage string) {
-	// 票 20：回填先于一切事件上传（见 backfillHistory 的 WHY 注释）。
-	if sess.importHistory {
-		m.backfillHistory(sess)
-	}
 	if firstMessage != "" {
 		if err := sess.proc.SendUserMessage(firstMessage); err != nil {
 			m.cfg.Log.Warn("failed to send first message", "row_id", sess.rowID, "err", err)
@@ -1011,10 +1064,14 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 	}
 	// 会话键追踪：分叉续开的新 ID 从 init 发现（research 第 2 节：会话键
 	// 一律用 session_id，重复出现的 init 不是新会话）。init 同时是
-	// spawning → running 的推进点（本地状态与上报一致）。
+	// spawning → running 的推进点（本地状态与上报一致）。票 64：跟随条目
+	// 随分叉换键——监视器每拍重读条目的会话键，随之切到新 transcript。
 	if isInit {
 		if sid != "" && sid != sess.claudeSID {
 			sess.claudeSID = sid
+			if entry := m.follow[sess.rowID]; entry != nil {
+				entry.claudeSID = sid
+			}
 		}
 		sess.state = stateRunning
 	}
@@ -1031,16 +1088,13 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 			shouldFlush = true
 		}
 	}
-	// 只在真正放行时取走批量：不到边界的事件（如 assistant 文本）留在
-	// batch 里等轮边界，不能被冲掉。
+	// 只在真正放行时取走批量：不到边界的事件留在 batch 里等轮边界。
 	var batch []agentserver.IncomingMessage
 	if shouldFlush {
 		batch = sess.batch
 		sess.batch = nil
 	}
-	// 队列只在轮边界（result）放行：中间事件不能把排队的消息偷走。放行的
-	// 消息经 handleMessageSend 的 idle 直写分支写出（票 38 的已发提示登记
-	// 在该分支写入成功时发生）。
+	// 队列只在轮边界（result）放行：中间事件不能把排队的消息偷走。
 	var queued []string
 	if ev.Type == "result" {
 		queued = sess.queue
@@ -1071,100 +1125,31 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 	}
 }
 
-// backfillHistory 读取本机 transcript 并回填历史（票 20，spec 决策 32）：
-// resume 带 import_history 时（服务器判定目标行还没有任何 agent 消息），
-// 把 transcript 里的 user/assistant 历史按原顺序、原 timestamp 折算上传
-// （messages.append 正常路径），网页随即能看到接管前的完整对话。
+// backfillHistory 读取本机 transcript 并回填历史（票 20，spec 决策 32；票
+// 64 起瘦身为尾部同步 + 回放抑制集合）：resume 带 import_history 时（服务
+// 器判定目标行还没有任何 agent 消息）把 transcript 尾部按原顺序、原
+// timestamp 折算上传；来源不带 origin（行上没有消息，这是第一次同步）。
 //
 // WHY 在会话循环起跑时读“spawn 帧里的会话键”对应的 transcript，而不是等
-// init 后读当前键：原地接管（fork=false）的会话键不变，两者同文件；分叉
-// （fork）的源 transcript 与分叉出的新 transcript 内容相同（claude 复制
-// 历史），而新键与新文件要到 init 才出现——spawn 时就读，接管后不发消息
-// 也有历史可看（无首条消息的 resume 在首条 stdin 行之前没有任何输出，票
-// 15 实测，init 等不到）。幂等由服务器保证（行有消息后不再置
-// import_history），重复 resume 不会重复回填。
-//
-// transcript 读不到（文件被清/路径漂移）只记日志跳过：回填是增强，不该
-// 拖垮续开本身；解析出错保留已解析部分（parseTranscriptMessages 契约）。
-func (m *SessionManager) backfillHistory(sess *managedSession) {
-	path := m.transcriptPath(sess.cwd, sess.claudeSID)
-	file, err := os.Open(path)
+// init 后读当前键：原地接管的会话键不变，两者同文件；分叉（fork）的源
+// transcript 与分叉出的内容相同（claude 复制历史），而新键与新文件要到
+// init 才出现——spawn 时就读，不发消息也有历史可看（票 15 实测）。幂等由
+// 服务器保证（行有消息后不再置 import_history）；同步带 uuid 后服务端按
+// 它去重再兜一层。读不到只记日志跳过、返回 -1（调用方不起监视器：从 0
+// 起会把整份记录当成新增）。返回读到的字节偏移（监视器起点）。
+func (m *SessionManager) backfillHistory(sess *managedSession) int64 {
+	batch, offset, _, err := m.syncTail(sess.rowID, sess.claudeSID, sess.cwd, false)
 	if err != nil {
-		m.cfg.Log.Warn("history backfill skipped: transcript unreadable",
-			"row_id", sess.rowID, "path", path, "err", err)
-		return
+		return -1
 	}
-	var fallback time.Time
-	if info, statErr := file.Stat(); statErr == nil {
-		fallback = info.ModTime().UTC()
-	}
-	msgs, parseErr := parseTranscriptMessages(file, fallback, sess.claudeSID)
-	_ = file.Close()
-	if parseErr != nil {
-		m.cfg.Log.Warn("history backfill truncated", "row_id", sess.rowID, "path", path, "err", parseErr)
-	}
-	if len(msgs) == 0 {
-		return
-	}
-	// 票 49（spec 决策 55 A）：回填只传 transcript 的尾部——条数上限（默认
-	// 200）与序列化字节上限（256 KiB，与 messages.append 的分帧预算一致）。
-	// 网页续开长会话时本来就从当前上下文继续，更早的历史留在本机即可；没
-	// 有上限会把整份 transcript 一次性灌进服务器。
-	limit := m.cfg.BackfillLimit
-	if limit <= 0 {
-		limit = defaultBackfillLimit
-	}
-	droppedCount, droppedBytes := 0, 0
-	if len(msgs) > limit {
-		cut := len(msgs) - limit
-		for _, msg := range msgs[:cut] {
-			droppedCount++
-			droppedBytes += len(msg.Text)
-		}
-		msgs = msgs[cut:]
-	}
-	// 组批（seq 稍后锁内分配）：时间戳用 transcript 原值（messages.append
-	// 已支持代理归一化时间，票 20）。
-	batch := make([]agentserver.IncomingMessage, 0, len(msgs))
-	for _, msg := range msgs {
-		batch = append(batch, agentserver.IncomingMessage{
-			Role:        msg.Role,
-			ContentType: msg.ContentType,
-			Text:        msg.Text,
-			CreatedAt:   uploadTime(msg.CreatedAt),
-		})
-	}
-	// 字节上限：从最旧的一端继续裁剪（与 sendAppend 的计量口径一致）；
-	// 最新一条永不丢弃——单条自身超预算时保留它，由 sendAppend 独占一帧。
-	sizes := make([]int, len(batch))
-	total := appendFrameOverhead
-	for i := range batch {
-		if raw, err := json.Marshal(batch[i]); err == nil {
-			sizes[i] = len(raw)
-		} else {
-			sizes[i] = len(batch[i].Text) + 256
-		}
-		total += sizes[i]
-	}
-	start := 0
-	for len(batch)-start > 1 && total > maxBackfillBytes {
-		total -= sizes[start]
-		droppedCount++
-		droppedBytes += len(batch[start].Text)
-		start++
-	}
-	batch = batch[start:]
-	if droppedCount > 0 {
-		m.cfg.Log.Info("history backfill trimmed to tail",
-			"row_id", sess.rowID, "dropped_messages", droppedCount, "dropped_bytes", droppedBytes)
+	if len(batch) == 0 {
+		return offset
 	}
 	// 记录回填里的 user 文本集合，作为回填窗口内 replay 重复的判定键
 	// （见 replaySuppressed）；只登记实际上传的那一截。
 	m.mu.Lock()
 	texts := make(map[string]bool, len(batch))
 	for i := range batch {
-		m.msgSeqCounter++
-		batch[i].Seq = m.msgSeqCounter
 		if batch[i].Role == "user" && batch[i].ContentType == "text" {
 			// 票 54：占位与工具摘要不进 replay 判定键——回放抑制只对照
 			// 真实用户文本。
@@ -1175,6 +1160,7 @@ func (m *SessionManager) backfillHistory(sess *managedSession) {
 	sess.suppressReplay = true
 	m.mu.Unlock()
 	m.sendAppend(sess.rowID, batch)
+	return offset
 }
 
 // replaySuppressed 报告回填窗口内是否丢弃这条事件（票 20）：与回填内容
@@ -1376,6 +1362,7 @@ func (m *SessionManager) toIncomingLocked(msgs []uploadMessage) []agentserver.In
 			Text:        msg.Text,
 			Seq:         m.msgSeqCounter,
 			CreatedAt:   uploadTime(now),
+			UUID:        msg.UUID,
 		})
 	}
 	return out
@@ -1545,7 +1532,10 @@ func (m *SessionManager) Shutdown(grace time.Duration) {
 	m.mu.Lock()
 	procs := make([]*claudeProcess, 0, len(m.sessions))
 	for _, sess := range m.sessions {
-		procs = append(procs, sess.proc)
+		// 白盒登记的条目会话可能没有进程（测试辅助）：跳过。
+		if sess.proc != nil {
+			procs = append(procs, sess.proc)
+		}
 	}
 	m.mu.Unlock()
 	for _, p := range procs {
