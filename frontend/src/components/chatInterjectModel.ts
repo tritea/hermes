@@ -13,7 +13,8 @@ export interface InterjectionItem {
   // 封闭词汇：queued / delivered / cancelled / expired（未知取值原样保留，
   // 状态行按“已过期”以外的未知词回退 queued 文案之前先兜底）。
   status: string
-  // 送达途径：""（未送达）、turn_end（一轮结束带给）、followup（挂起中续做）。
+  // 送达途径：""（未送达）、turn_end（一轮结束带给）、followup（挂起中续做）、
+  // inbox（票 69：已写进电脑上的会话收件箱，立即送达）。
   deliveredVia: string
   createdAt: string
   // delivered_at：送达时刻（RFC3339），未送达为 null。
@@ -52,15 +53,20 @@ export function interjectNoteKey(interject: { state?: string | null } | null | u
 export const INTERJECTION_ECHO_WINDOW_MS = 120_000
 
 // isInterjectionEcho 报告一条消息行是不是某条已送达插话的回显：user 行、
-// 内容恰为 interjectionEchoText(该插话正文)、消息时刻与送达时刻相差 2 分钟
-// 内。created_at 解析失败保守按“不重复”收（宁可见到重复，不吞掉真消息）。
+// 内容与该插话的记录形态一致、消息时刻与送达时刻相差 2 分钟内。记录形态
+// 按通道分两种（票 69）：hook 通道（turn_end/followup）是 Stop 回应带出来
+// 的“固定说明 + 换行 + 正文”（票 67 审查修复 2 的整段对法）；收件箱通道
+// （inbox）投递不带固定说明（计划 §1.5），记录文件里就是光秃秃的正文，按
+// 正文全等对。created_at 解析失败保守按“不重复”收（宁可见到重复，不吞掉
+// 真消息）。
 export function isInterjectionEcho(msg: Pick<AgentMessage, 'role' | 'text' | 'created_at'>, items: readonly InterjectionItem[]): boolean {
   if (msg.role !== 'user') return false
   const messageAt = Date.parse(msg.created_at)
   if (Number.isNaN(messageAt)) return false
   return items.some((item) => {
     if (item.status !== 'delivered' || item.deliverableAt === null) return false
-    if (msg.text !== interjectionEchoText(item.text)) return false
+    const expected = item.deliveredVia === 'inbox' ? item.text : interjectionEchoText(item.text)
+    if (msg.text !== expected) return false
     const deliveredAt = Date.parse(item.deliverableAt)
     if (Number.isNaN(deliveredAt)) return false
     return Math.abs(messageAt - deliveredAt) <= INTERJECTION_ECHO_WINDOW_MS
@@ -76,11 +82,12 @@ export function secondsLeft(until: string, now: number): number {
 }
 
 // interjectionStatusKey 是气泡状态行的文案键（规划 §1.6）：排队中、已送达
-// （按送达途径分两句：挂起中续做 followup / 一轮结束 turn_end）、已撤销、
-// 已过期；未知状态回退“排队中”（服务端新增词汇时旧前端不把状态行渲染成
-// 空白）。
+// （按送达途径分三句：立即送达 inbox（票 69）/ 挂起中续做 followup / 一轮
+// 结束 turn_end）、已撤销、已过期；未知状态回退“排队中”（服务端新增词汇
+// 时旧前端不把状态行渲染成空白）。
 export function interjectionStatusKey(item: Pick<InterjectionItem, 'status' | 'deliveredVia'>): string {
   if (item.status === 'delivered') {
+    if (item.deliveredVia === 'inbox') return 'chatInterject.deliveredInbox'
     return item.deliveredVia === 'followup' ? 'chatInterject.deliveredFollowup' : 'chatInterject.deliveredTurnEnd'
   }
   if (item.status === 'cancelled') return 'chatInterject.cancelled'

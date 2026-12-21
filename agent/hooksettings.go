@@ -303,9 +303,24 @@ func compactRaw(raw json.RawMessage) json.RawMessage {
 	return append(json.RawMessage(nil), buf.Bytes()...)
 }
 
-// filterHookGroups 从事件数组的匹配组里删掉 Hermes 自己的条目：返回保留的
-// 组与被删的条目。被删空的匹配组整组丢掉，不留空壳。
-func filterHookGroups(groups []json.RawMessage) (kept []json.RawMessage, removed []json.RawMessage) {
+// ourHookEntryConfig 取一条 Hermes 条目里的 --config 路径（票 69：条目按
+// 配置区分的基础）。不是 Hermes 条目时返回 false。
+func ourHookEntryConfig(entry map[string]json.RawMessage) (string, bool) {
+	var cmd string
+	if raw, ok := entry["command"]; !ok || json.Unmarshal(raw, &cmd) != nil {
+		return "", false
+	}
+	parts, ok := parseHookCommand(cmd)
+	if !ok {
+		return "", false
+	}
+	return parts.Config, true
+}
+
+// filterHookGroups 从事件数组的匹配组里删掉配置等于 cfgAbs 的 Hermes 条目
+// （票 69：条目按配置区分——别的配置的 Hermes 条目与用户自己的条目一律不
+// 动）：返回保留的组与被删的条目。被删空的匹配组整组丢掉，不留空壳。
+func filterHookGroups(groups []json.RawMessage, cfgAbs string) (kept []json.RawMessage, removed []json.RawMessage) {
 	for _, g := range groups {
 		var gm map[string]json.RawMessage
 		if err := json.Unmarshal(g, &gm); err != nil || gm == nil {
@@ -326,7 +341,8 @@ func filterHookGroups(groups []json.RawMessage) (kept []json.RawMessage, removed
 		removedAny := false
 		for _, e := range entries {
 			var em map[string]json.RawMessage
-			if json.Unmarshal(e, &em) == nil && em != nil && isOurHookEntry(em) {
+			ours := json.Unmarshal(e, &em) == nil && em != nil && isOurHookEntry(em)
+			if ours && samePath(mustConfigOf(em), cfgAbs) {
 				removed = append(removed, compactRaw(e))
 				removedAny = true
 				continue
@@ -346,6 +362,13 @@ func filterHookGroups(groups []json.RawMessage) (kept []json.RawMessage, removed
 	return kept, removed
 }
 
+// mustConfigOf 取 Hermes 条目的配置路径（调用方已保证是自己的条目；解不出
+// 返回空串，按不匹配处理）。
+func mustConfigOf(entry map[string]json.RawMessage) string {
+	cfg, _ := ourHookEntryConfig(entry)
+	return cfg
+}
+
 // parseHooksObject 把顶层 hooks 值解析成事件对象（缺失或不是对象时按空对
 // 象处理）。
 func parseHooksObject(raw json.RawMessage, exists bool) map[string]json.RawMessage {
@@ -360,9 +383,10 @@ func parseHooksObject(raw json.RawMessage, exists bool) map[string]json.RawMessa
 	return hooks
 }
 
-// mergeOurHooks 是纯函数：先删掉每个事件里的旧自身条目，再追加新条目
-// （upsert：可执行文件挪了位置重跑 add 即修正），其余键不动。
-func mergeOurHooks(doc, ours map[string]json.RawMessage) map[string]json.RawMessage {
+// mergeOurHooks 是纯函数：每个事件里先删掉配置等于 cfgAbs 的旧自身条目，
+// 再追加新条目（upsert：可执行文件挪了位置重跑 add 即修正）；别的配置的
+// Hermes 条目与用户条目一律不动，其余键不动。
+func mergeOurHooks(doc, ours map[string]json.RawMessage, cfgAbs string) map[string]json.RawMessage {
 	out := cloneRawMap(doc)
 	hooksRaw, hasHooks := out["hooks"]
 	hooks := parseHooksObject(hooksRaw, hasHooks)
@@ -371,7 +395,7 @@ func mergeOurHooks(doc, ours map[string]json.RawMessage) map[string]json.RawMess
 		if raw, ok := hooks[event]; ok {
 			_ = json.Unmarshal(raw, &groups)
 		}
-		kept, _ := filterHookGroups(groups)
+		kept, _ := filterHookGroups(groups, cfgAbs)
 		kept = append(kept, matcher)
 		hooks[event] = mustJSON(kept)
 	}
@@ -379,9 +403,10 @@ func mergeOurHooks(doc, ours map[string]json.RawMessage) map[string]json.RawMess
 	return out
 }
 
-// removeOurHooks 是纯函数：只删 Hermes 自己的条目；删空的匹配组、事件数组、
-// hooks 对象顺手删掉，其余键一律不动。
-func removeOurHooks(doc map[string]json.RawMessage) map[string]json.RawMessage {
+// removeOurHooks 是纯函数：只删配置等于 cfgAbs 的 Hermes 条目；别的配置的
+// Hermes 条目与用户条目不动；删空的匹配组、事件数组、hooks 对象顺手删掉，
+// 其余键一律不动。
+func removeOurHooks(doc map[string]json.RawMessage, cfgAbs string) map[string]json.RawMessage {
 	out := cloneRawMap(doc)
 	hooksRaw, hasHooks := out["hooks"]
 	if !hasHooks {
@@ -396,7 +421,7 @@ func removeOurHooks(doc map[string]json.RawMessage) map[string]json.RawMessage {
 		if err := json.Unmarshal(raw, &groups); err != nil {
 			continue // 非数组结构不动
 		}
-		kept, _ := filterHookGroups(groups)
+		kept, _ := filterHookGroups(groups, cfgAbs)
 		if len(kept) == 0 {
 			delete(hooks, event)
 			continue
@@ -411,8 +436,9 @@ func removeOurHooks(doc map[string]json.RawMessage) map[string]json.RawMessage {
 	return out
 }
 
-// collectOurEntries 列出文档里现有的 Hermes 条目（用于确认步骤的移除清单）。
-func collectOurEntries(doc map[string]json.RawMessage) []HookChange {
+// collectOurEntries 列出文档里配置等于 cfgAbs 的 Hermes 条目（用于确认步
+// 骤的移除清单与状态统计；别的配置的条目不算）。
+func collectOurEntries(doc map[string]json.RawMessage, cfgAbs string) []HookChange {
 	hooksRaw, ok := doc["hooks"]
 	if !ok {
 		return nil
@@ -425,25 +451,8 @@ func collectOurEntries(doc map[string]json.RawMessage) []HookChange {
 	sort.Strings(events)
 	var out []HookChange
 	for _, event := range events {
-		var groups []json.RawMessage
-		if json.Unmarshal(hooks[event], &groups) != nil {
-			continue
-		}
-		for _, g := range groups {
-			var gm map[string]json.RawMessage
-			if json.Unmarshal(g, &gm) != nil || gm == nil {
-				continue
-			}
-			var entries []json.RawMessage
-			if json.Unmarshal(gm["hooks"], &entries) != nil {
-				continue
-			}
-			for _, e := range entries {
-				var em map[string]json.RawMessage
-				if json.Unmarshal(e, &em) == nil && em != nil && isOurHookEntry(em) {
-					out = append(out, HookChange{Event: event, Entry: compactRaw(e)})
-				}
-			}
+		for _, em := range ourEntryMapsInEvent(hooks, event, cfgAbs) {
+			out = append(out, HookChange{Event: event, Entry: compactRaw(mustJSON(em))})
 		}
 	}
 	return out
@@ -523,7 +532,7 @@ func planSettingsChange(path, action, exe, cfg, backupDir string) (SettingsPlan,
 		}
 		doc = parsed
 	}
-	plan.Removed = collectOurEntries(doc)
+	plan.Removed = collectOurEntries(doc, cfg)
 	if action == "add" {
 		ours, err := ourHookEntries(exe, cfg)
 		if err != nil {
@@ -536,9 +545,9 @@ func planSettingsChange(path, action, exe, cfg, backupDir string) (SettingsPlan,
 			}
 			plan.Added = append(plan.Added, HookChange{Event: spec.Event, Entry: entry})
 		}
-		doc = mergeOurHooks(doc, ours)
+		doc = mergeOurHooks(doc, ours, cfg)
 	} else {
-		doc = removeOurHooks(doc)
+		doc = removeOurHooks(doc, cfg)
 	}
 	plan.NewRaw = encodeSettings(doc)
 	if plan.NewRaw == nil {
@@ -547,8 +556,70 @@ func planSettingsChange(path, action, exe, cfg, backupDir string) (SettingsPlan,
 	return plan, nil
 }
 
+// ourEntriesUpToDate 报告文档里四个核心事件的条目是否与当前要写的一字不差
+// （命令串与 timeout 都相同，票 69 §0.5）：启动加回用它实现"已是最新就不
+// 写、不备份"。条目缺失、exe 变了、timeout 变了都算不是最新。
+func ourEntriesUpToDate(doc map[string]json.RawMessage, exe, cfgAbs string) bool {
+	hooksRaw, ok := doc["hooks"]
+	if !ok {
+		return false
+	}
+	hooks := parseHooksObject(hooksRaw, true)
+	for _, spec := range hookEvents {
+		entry, err := ourHookEntry(spec, exe, cfgAbs)
+		if err != nil {
+			return false
+		}
+		var want hookCommandEntry
+		if json.Unmarshal(entry, &want) != nil {
+			return false
+		}
+		entries := ourEntryMapsInEvent(hooks, spec.Event, cfgAbs)
+		if len(entries) != 1 {
+			return false
+		}
+		var got hookCommandEntry
+		if json.Unmarshal(mustJSON(entries[0]), &got) != nil {
+			return false
+		}
+		if got.Command != want.Command || got.Timeout != want.Timeout {
+			return false
+		}
+	}
+	return true
+}
+
+// hooksBackupKeep 是设置文件备份的保留份数（票 69 §1 定案 9）：每次真写前
+// 都备份，保留最近 10 份，更早的删掉。
+const hooksBackupKeep = 10
+
+// pruneBackups 只保留 dir 里最近 keep 份备份（文件名含时间戳，按名字排序即
+// 按时间；多余删旧，尽力而为——删除失败静默跳过）。
+func pruneBackups(dir string, keep int) {
+	if keep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasPrefix(name, hooksBackupPrefix) || !strings.HasSuffix(name, hooksBackupSuffix) {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for i := 0; i < len(names)-keep; i++ {
+		_ = os.Remove(filepath.Join(dir, names[i]))
+	}
+}
+
 // applySettingsPlan 执行计划：旧文件存在时先备份（0600，目录 0700），再在
-// 设置文件同目录写临时文件并 rename（原子替换）。
+// 设置文件同目录写临时文件并 rename（原子替换）；票 69：备份后顺手把更早
+// 的多余备份清到最近 10 份。
 func applySettingsPlan(plan SettingsPlan, backupDir string) error {
 	if plan.Path == "" {
 		return errors.New("settings plan has no path")
@@ -571,6 +642,7 @@ func applySettingsPlan(plan SettingsPlan, backupDir string) error {
 		if err := os.WriteFile(backupPath, plan.OldRaw, 0o600); err != nil {
 			return fmt.Errorf("failed to write settings backup %s: %w", backupPath, err)
 		}
+		pruneBackups(filepath.Dir(backupPath), hooksBackupKeep)
 	}
 
 	dir := filepath.Dir(plan.Path)

@@ -187,6 +187,25 @@ describe('useChatInterject（票 67）', () => {
     expect(deps.toast).not.toHaveBeenCalled()
   })
 
+  // 票 69：201 就是最终状态——代理写进了收件箱 → 气泡直接是“已立即送达”
+  // （delivered_via=inbox）；没写进去（退回 hook 通道，fallback_reason 只进
+  // 服务器审计，网页看不到）→ 201 与票 67 同形，气泡仍按排队中显示。
+  it('票 69：201 直接已送达（delivered_via=inbox）→ 气泡立即收下；退回（queued）→ 仍按票 67 排队显示', async () => {
+    const detail = ref<SessionDetail | null>(interjectDetail())
+    const { api } = await mountInterject(detail)
+
+    interjectMock.mockImplementation(async ({ text }) =>
+      instructionRow({ id: 'ins-inbox-1', body: text, status: 'delivered', delivered_via: 'inbox', delivered_at: '2026-12-20T10:00:05Z' }))
+    await api.send('马上办')
+    expect(api.items.value.map((it) => it.status)).toEqual(['delivered'])
+    expect(api.items.value.map((it) => it.deliveredVia)).toEqual(['inbox'])
+
+    interjectMock.mockImplementation(async ({ text }) => instructionRow({ id: 'ins-queued-1', body: text }))
+    await api.send('排着')
+    expect(api.items.value.map((it) => it.status)).toEqual(['delivered', 'queued'])
+    expect(api.items.value[1]!.deliveredVia).toBe('')
+  })
+
   it('send 委托给 sendInterjection，传入的行 ID 是 interject.local_session_id', async () => {
     const detail = ref<SessionDetail | null>(interjectDetail())
     const { api } = await mountInterject(detail)

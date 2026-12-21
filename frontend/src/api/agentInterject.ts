@@ -41,8 +41,15 @@ export const interjectRequestSchema = z.object({
     .optional(),
 })
 
-// 201 回应与指令列表条目同形（InstructionView）：status=queued、
-// on_stop=true、delivered_via=""。
+// 201 回应与指令列表条目同形（InstructionView）。两种形态（票 69 计划 §2.2）：
+// 排队——status=queued、on_stop=true、delivered_via=""（票 67 原样，代理没
+// 写进收件箱退回时也是它）；已送达——status=delivered、delivered_via="inbox"、
+// delivered_at 非空（远程助手把话写进了电脑上的会话收件箱，立即送达）。
+// delivered_via 封闭词表：""（未送达）、turn_end（一轮结束带给）、followup
+// （挂起中续做）、inbox（立即送达）。退回原因 fallback_reason（hook_only/
+// no_inbox/folder/owned/connect_failed/write_failed/timeout/internal）只进
+// 服务器审计（帧与审计用，计划 §2.1/§2.2），HTTP 回应不带，网页看不到；
+// 退回时网页见到的就是排队形态。
 export const interjectResultSchema = instructionSchema
 
 // interject 留一句话：成功返回排队中的指令对象；错误原样抛 ApiError

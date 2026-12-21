@@ -18,41 +18,6 @@ import (
 	"time"
 )
 
-// hooksChoice 是第一次启动询问的选择记录（hooks_setup.json）。
-type hooksChoice struct {
-	Choice string `json:"choice"` // "added" | "declined"
-	At     string `json:"at"`     // RFC3339
-}
-
-// hooksChoicePath 是选择记录的路径（~/.hermes-agent/hooks_setup.json）。
-func hooksChoicePath() string { return DefaultHooksChoiceFile() }
-
-// readHooksChoice 读取已记录的选择；没有或内容不认识返回 false（下次再问）。
-func readHooksChoice() (hooksChoice, bool) {
-	raw, err := os.ReadFile(hooksChoicePath())
-	if err != nil {
-		return hooksChoice{}, false
-	}
-	var c hooksChoice
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return hooksChoice{}, false
-	}
-	if c.Choice != "added" && c.Choice != "declined" {
-		return hooksChoice{}, false
-	}
-	return c, true
-}
-
-// writeHooksChoice 原子写选择记录（0600，父目录 0700）。
-func writeHooksChoice(choice string) error {
-	c := hooksChoice{Choice: choice, At: time.Now().UTC().Format(time.RFC3339)}
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return fmt.Errorf("failed to marshal hooks choice: %w", err)
-	}
-	return writePrivateFile(hooksChoicePath(), append(raw, '\n'))
-}
-
 // hooksTokenPath 返回 hooks 用途接入码文件路径：agent.yaml 的
 // hooks.token_file 优先，缺省 ~/.hermes-agent/hooks_token。
 func hooksTokenPath(cfg Config) string {
@@ -331,10 +296,17 @@ func executeHooksAdd(in hooksSwitchInput, cfg Config, exe, cfgAbs string, reader
 			return 1, true
 		}
 	}
+	if written {
+		// 票 69：真的写进了设置文件才记"同意"（取消的任何路径都不记）。
+		if err := writeHooksChoice("added", cfgAbs); err != nil {
+			fmt.Fprintf(stderr, "记录选择失败：%v\n", err)
+		}
+	}
 	return code, written
 }
 
-// executeHooksRemove 执行 remove：只删自己的条目；没有可删的不动文件。
+// executeHooksRemove 执行 remove：只删本配置的条目；没有可删的不动文件；
+// 真删了（用户确认写入）记"不同意"（票 69：意愿按配置分键）。
 func executeHooksRemove(in hooksSwitchInput, cfg Config, exe, cfgAbs string, reader *bufio.Reader, stdout, stderr io.Writer) int {
 	path := settingsPath(in.Getenv)
 	backupDir := DefaultHooksBackupDir()
@@ -352,12 +324,18 @@ func executeHooksRemove(in hooksSwitchInput, cfg Config, exe, cfgAbs string, rea
 		fmt.Fprintln(stdout, "未发现 Hermes 的 hook 条目，未改动设置文件。")
 		return 0
 	}
-	code, _ := confirmHooksPlan(in, plan, reader, backupDir, stdout, stderr)
+	code, written := confirmHooksPlan(in, plan, reader, backupDir, stdout, stderr)
+	if written {
+		if err := writeHooksChoice("declined", cfgAbs); err != nil {
+			fmt.Fprintf(stderr, "记录选择失败：%v\n", err)
+		}
+	}
 	return code
 }
 
-// ourEntryMapsInEvent 取某个事件数组里所有 Hermes 条目的对象（状态展示用）。
-func ourEntryMapsInEvent(hooks map[string]json.RawMessage, event string) []map[string]json.RawMessage {
+// ourEntryMapsInEvent 取某个事件数组里配置等于 cfgAbs 的 Hermes 条目对象
+// （状态展示、加回核对与移除清单共用；别的配置的 Hermes 条目不算）。
+func ourEntryMapsInEvent(hooks map[string]json.RawMessage, event, cfgAbs string) []map[string]json.RawMessage {
 	raw, ok := hooks[event]
 	if !ok {
 		return nil
@@ -378,9 +356,13 @@ func ourEntryMapsInEvent(hooks map[string]json.RawMessage, event string) []map[s
 		}
 		for _, e := range entries {
 			var em map[string]json.RawMessage
-			if json.Unmarshal(e, &em) == nil && em != nil && isOurHookEntry(em) {
-				out = append(out, em)
+			if json.Unmarshal(e, &em) != nil || em == nil || !isOurHookEntry(em) {
+				continue
 			}
+			if cfg, ok := ourHookEntryConfig(em); !ok || !samePath(cfg, cfgAbs) {
+				continue
+			}
+			out = append(out, em)
 		}
 	}
 	return out
@@ -395,9 +377,12 @@ func samePath(a, b string) bool {
 	return strings.EqualFold(na, nb)
 }
 
-// runHooksStatus 执行 status：输出四行——hook 已加/未加、可执行文件在不在
-// （与当前 exe 是否一致）、接入码是否已配置（来源）、允许的文件夹清单。
+// runHooksStatus 执行 status：输出五行——hook 已加/未加（只数本配置的条
+// 目）、可执行文件在不在（与当前 exe 是否一致）、接入码是否已配置（来源）、
+// 允许的文件夹清单、运行状态（票 69 运行锁探测）；另有其他配置的 Hermes 条
+// 目时多一行。
 func runHooksStatus(in hooksSwitchInput, cfg Config, exe string, stdout, stderr io.Writer) int {
+	cfgAbs := absPath(in.ConfigPath)
 	path := settingsPath(in.Getenv)
 	hooks := map[string]json.RawMessage{}
 	raw, err := os.ReadFile(path)
@@ -405,38 +390,41 @@ func runHooksStatus(in hooksSwitchInput, cfg Config, exe string, stdout, stderr 
 		fmt.Fprintf(stderr, "读取设置文件失败：%v\n", err)
 		return 1
 	}
+	var doc map[string]json.RawMessage
 	if err == nil {
-		doc, perr := parseSettingsFile(raw)
+		parsed, perr := parseSettingsFile(raw)
 		if perr == nil {
-			perr = validateSettingsShape(doc)
+			perr = validateSettingsShape(parsed)
 		}
 		if perr != nil {
-			printManualHooksConfig(stdout, exe, absPath(in.ConfigPath))
+			printManualHooksConfig(stdout, exe, cfgAbs)
 			fmt.Fprintf(stderr, "设置文件不是严格 JSON 或结构不支持（%s）：请手工处理。\n", path)
 			return 2
 		}
+		doc = parsed
 		hooks = parseHooksObject(doc["hooks"], true)
 	}
 	present := 0
+	others := 0
 	firstCmd := ""
 	for _, spec := range hookEvents {
-		entries := ourEntryMapsInEvent(hooks, spec.Event)
-		if len(entries) == 0 {
-			continue
-		}
-		present++
-		if firstCmd == "" {
-			for _, em := range entries {
-				var command string
-				if json.Unmarshal(em["command"], &command) != nil {
-					continue
-				}
-				if parts, ok := parseHookCommand(command); ok {
-					firstCmd = parts.Exe
-					break
+		entries := ourEntryMapsInEvent(hooks, spec.Event, cfgAbs)
+		if len(entries) > 0 {
+			present++
+			if firstCmd == "" {
+				for _, em := range entries {
+					var command string
+					if json.Unmarshal(em["command"], &command) != nil {
+						continue
+					}
+					if parts, ok := parseHookCommand(command); ok {
+						firstCmd = parts.Exe
+						break
+					}
 				}
 			}
 		}
+		others += len(otherHermesEntriesInEvent(hooks, spec.Event, cfgAbs))
 	}
 	line1 := fmt.Sprintf("hook: 未加（%d/4）", present)
 	if present == len(hookEvents) {
@@ -473,36 +461,77 @@ func runHooksStatus(in hooksSwitchInput, cfg Config, exe string, stdout, stderr 
 	fmt.Fprintln(stdout, line2)
 	fmt.Fprintln(stdout, line3)
 	fmt.Fprintln(stdout, line4)
+	// 票 69：运行状态一行（锁被持有 = 在运行；判断不出如实说）。锁目录还
+	// 不存在（这台机器从没在新版下跑过远程助手）时没有锁可探 → 未运行。
+	lockState := LockUnknown
+	if _, statErr := os.Stat(DefaultRunLockDir()); os.IsNotExist(statErr) {
+		lockState = LockFree
+	} else {
+		lockState = ProbeRunLock(cfgAbs, DefaultRunLockDir())
+	}
+	lockLine := "运行状态: 无法判断"
+	switch lockState {
+	case LockHeld:
+		lockLine = "运行状态: 运行中"
+	case LockFree:
+		lockLine = "运行状态: 未运行"
+	}
+	fmt.Fprintln(stdout, lockLine)
+	if others > 0 {
+		fmt.Fprintf(stdout, "另有 %d 条属于其他配置的 Hermes 条目（本次不统计、不改动）\n", others)
+	}
 	return 0
 }
 
-// settingsHasOurHooks 报告设置文件里是否已有 Hermes 的条目（第一次启动判
-// 定“问过没有”用；文件不存在或不是严格 JSON 视为没有）。
-func settingsHasOurHooks(getenv func(string) string) bool {
-	raw, err := os.ReadFile(settingsPath(getenv))
-	if err != nil {
-		return false
+// otherHermesEntriesInEvent 取某个事件数组里配置不等于 cfgAbs 的 Hermes 条
+// 目对象（状态展示的"另有 N 条属于其他配置"统计用）。
+func otherHermesEntriesInEvent(hooks map[string]json.RawMessage, event, cfgAbs string) []map[string]json.RawMessage {
+	raw, ok := hooks[event]
+	if !ok {
+		return nil
 	}
-	doc, err := parseSettingsFile(raw)
-	if err != nil {
-		return false
+	var groups []json.RawMessage
+	if json.Unmarshal(raw, &groups) != nil {
+		return nil
 	}
-	return len(collectOurEntries(doc)) > 0
+	var out []map[string]json.RawMessage
+	for _, g := range groups {
+		var gm map[string]json.RawMessage
+		if json.Unmarshal(g, &gm) != nil || gm == nil {
+			continue
+		}
+		var entries []json.RawMessage
+		if json.Unmarshal(gm["hooks"], &entries) != nil {
+			continue
+		}
+		for _, e := range entries {
+			var em map[string]json.RawMessage
+			if json.Unmarshal(e, &em) != nil || em == nil || !isOurHookEntry(em) {
+				continue
+			}
+			if cfg, ok := ourHookEntryConfig(em); ok && !samePath(cfg, cfgAbs) {
+				out = append(out, em)
+			}
+		}
+	}
+	return out
 }
 
-// promptHooksSetup 是第一次启动问一次（票 66 方案 D），位于版本门禁之后、
-// 开审计文件之前：没有加过 hook、也没有记录过选择时，交互终端问一句；答
-// y 走与 --hooks add 同一套计划打印与确认，成功写 added，答 N 写 declined，
-// 取消（EOF）不写记录、下次再问；stdin 不是终端时只打印一句提示、不写记录。
-// 返回是否真的问了（交互且未记录时）。
+// promptHooksSetup 是第一次启动问一次（票 66 方案 D；票 69 起意愿按配置
+// 区分），位于版本门禁之后、开审计文件之前：没有加过 hook、也没有记录过
+// 选择时，交互终端问一句；答 y 走与 --hooks add 同一套计划打印与确认，成
+// 功写 added，答 N 写 declined（都按配置分键），取消（EOF）不写记录、下次
+// 再问；stdin 不是终端时只打印一句提示、不写记录。返回是否真的问了（交互
+// 且本配置未记录时）。
 func promptHooksSetup(in hooksSetupInput, stdin io.Reader, stdout, stderr io.Writer) (asked bool) {
 	if in.Getenv == nil {
 		in.Getenv = os.Getenv
 	}
-	if _, recorded := readHooksChoice(); recorded {
+	cfgAbs := absPath(in.ConfigPath)
+	if _, recorded := readHooksChoice(cfgAbs, in.Getenv); recorded {
 		return false
 	}
-	if settingsHasOurHooks(in.Getenv) {
+	if settingsHasOurHooksFor(in.Getenv, cfgAbs) {
 		return false
 	}
 	if !in.Interactive {
@@ -522,7 +551,7 @@ func promptHooksSetup(in hooksSetupInput, stdin io.Reader, stdout, stderr io.Wri
 	ch := make(chan lineResult, 1)
 	go func() {
 		l, e := readLine(reader)
-		ch <- lineResult{l, e}
+		ch <- lineResult{line: l, err: e}
 	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -541,7 +570,7 @@ func promptHooksSetup(in hooksSetupInput, stdin io.Reader, stdout, stderr io.Wri
 	}
 	ans := strings.ToLower(strings.TrimSpace(line))
 	if ans != "y" && ans != "yes" {
-		if err := writeHooksChoice("declined"); err != nil {
+		if err := writeHooksChoice("declined", cfgAbs); err != nil {
 			fmt.Fprintf(stderr, "记录选择失败：%v\n", err)
 		}
 		return true
@@ -561,9 +590,9 @@ func promptHooksSetup(in hooksSetupInput, stdin io.Reader, stdout, stderr io.Wri
 	}
 	exe = absPath(exe)
 	sw := hooksSwitchInput{Action: "add", ConfigPath: in.ConfigPath, Getenv: in.Getenv, Exe: exe, Interactive: true}
-	code, written := executeHooksAdd(sw, cfg, exe, absPath(in.ConfigPath), reader, stdout, stderr)
+	code, written := executeHooksAdd(sw, cfg, exe, cfgAbs, reader, stdout, stderr)
 	if code == 0 && written {
-		if err := writeHooksChoice("added"); err != nil {
+		if err := writeHooksChoice("added", cfgAbs); err != nil {
 			fmt.Fprintf(stderr, "记录选择失败：%v\n", err)
 		}
 	}

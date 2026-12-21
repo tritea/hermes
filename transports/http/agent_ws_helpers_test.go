@@ -79,6 +79,10 @@ type agentFrame struct {
 	ClientIP    string   `json:"client_ip,omitempty"`
 	Risk        string   `json:"risk,omitempty"`
 	RiskReasons []string `json:"risk_reasons,omitempty"`
+	// 票 69 的插话立即送达字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
+	HookOnly       bool   `json:"hook_only,omitempty"`
+	DeliveredVia   string `json:"delivered_via,omitempty"`
+	FallbackReason string `json:"fallback_reason,omitempty"`
 	// 票 24 的配对/签名/挑战字段（黑盒视角，与服务端 Frame 的 JSON 形态对齐）。
 	Auth          *agentCommandAuth `json:"auth,omitempty"`
 	Approval      *agentApproval    `json:"approval,omitempty"`

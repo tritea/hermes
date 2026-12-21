@@ -142,6 +142,45 @@ func TestAgentInterject_Flow(t *testing.T) {
 	require.NoError(t, k.DB.Where("id = ?", second.ID).First(&row2).Error)
 	assert.Equal(t, "local-inter-http", row2.ClaudeSessionID, "指令落在本机行，不是跟随行")
 
+	// 票 69：代理回 delivered_via=inbox 时 201 直接是已送达形态。
+	done = make(chan rawResult, 1)
+	go func() {
+		done <- doRawJSON(k, http.MethodPost, "/api/v1/agent/sessions/interject", k.Token, map[string]any{
+			"session_id": "local-inter-http", "agent_id": publicID, "text": "立即送达",
+		})
+	}()
+	f, err = readCommandFrameWithin(t, ws, 3*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "instruction.interject", f.Type)
+	assert.Equal(t, "local-inter-http", f.SessionRowID)
+	require.NotEmpty(t, f.RequestID)
+	writeAgentFrame(t, ws, agentFrame{
+		Type: "instruction.result", Seq: 4, SessionRowID: "local-inter-http",
+		RequestID: f.RequestID, DeliveredVia: "inbox",
+	})
+	res = <-done
+	env = decodeEnvelope(t, res)
+	require.Equal(t, http.StatusCreated, res.status, "%+v", env.Error)
+	var third struct {
+		ID           string  `json:"id"`
+		Status       string  `json:"status"`
+		DeliveredVia string  `json:"delivered_via"`
+		DeliveredAt  *string `json:"delivered_at"`
+		OnStop       bool    `json:"on_stop"`
+		OnPrompt     bool    `json:"on_prompt"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &third))
+	assert.Equal(t, "delivered", third.Status, "立即送达的 201 直接是已送达形态")
+	assert.Equal(t, "inbox", third.DeliveredVia)
+	require.NotNil(t, third.DeliveredAt)
+	assert.True(t, third.OnStop)
+	assert.False(t, third.OnPrompt)
+	var row3 model.Instruction
+	require.NoError(t, k.DB.Where("id = ?", third.ID).First(&row3).Error)
+	assert.Equal(t, model.InstructionStatusDelivered, row3.Status)
+	assert.Equal(t, "inbox", row3.DeliveredVia)
+	assert.Empty(t, row3.DeliveredEventID, "没有入口事件")
+
 	// 未知会话 404；正文为空 400。
 	st, env := postInterject(k, k.Token, map[string]any{
 		"session_id": "00000000-0000-0000-0000-000000000000", "agent_id": publicID, "text": "hi",

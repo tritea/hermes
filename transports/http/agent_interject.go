@@ -30,7 +30,7 @@ type agentInterjectReq struct {
 // 往返验签入队，201 返回指令对象（与指令列表条目同形）。
 //
 // @Summary     插话（留给电脑上的对话）
-// @Description 给一条只读形态的对话留一句话（票 67，spec 决策 76）：服务器把它作为一帧签名的 instruction.interject 发给网页选定的那台在线远程助手，代理走与发消息完全相同的入口门（急停、模式、每小时限额、要求签名时验签），通过后回应答，服务器此时才把指令入队（挂在本机行上，一轮结束时送达）。请求体 {session_id, agent_id, text, auth?}：session_id 是页面上的行 ID（本机行或只读跟随行都行），agent_id 与"看进展"同一个。201 返回指令对象（与指令列表条目同形）。正文为空或超 9000 字符、信封形状不全 400；未通过电脑的验证（未配对/签名无效）403 forbidden；行或代理不属当前用户 404；已接管的代理行、同键没有本机行（没装 hook）、同行已有插话在途、目录不在允许的文件夹、agent_paused/mode_off 409 conflict；代理离线 409 agent_offline；老代理不认识帧 409 conflict"请先更新"；15 秒无应答 504 agent_offline。门槛：邮箱安全验证 + 设备签名经电脑验证；每用户限流与建会话/续开/看进展/发消息共享。
+// @Description 给一条只读形态的对话留一句话（票 67，spec 决策 76）：服务器把它作为一帧签名的 instruction.interject 发给网页选定的那台在线远程助手，代理走与发消息完全相同的入口门（急停、模式、每小时限额、要求签名时验签），通过后回应答，服务器此时才把指令入队（挂在本机行上，一轮结束时送达）。票 69 起代理可能已把话写进电脑上该会话的收件箱（立即送达）：此时 201 直接是已送达形态（status=delivered、delivered_via=inbox、delivered_at 非空），否则照旧是排队形态。请求体 {session_id, agent_id, text, auth?}：session_id 是页面上的行 ID（本机行或只读跟随行都行），agent_id 与"看进展"同一个。201 返回指令对象（与指令列表条目同形）。正文为空或超 9000 字符、信封形状不全 400；未通过电脑的验证（未配对/签名无效）403 forbidden；行或代理不属当前用户 404；已接管的代理行、同键没有本机行（没装 hook）、同行已有插话在途、目录不在允许的文件夹、agent_paused/mode_off 409 conflict；代理离线 409 agent_offline；老代理不认识帧 409 conflict"请先更新"；15 秒无应答 504 agent_offline。门槛：邮箱安全验证 + 设备签名经电脑验证；每用户限流与建会话/续开/看进展/发消息共享。
 // @Tags        代理
 // @Accept      json
 // @Produce     json

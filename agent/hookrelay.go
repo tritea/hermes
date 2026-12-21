@@ -1,8 +1,11 @@
 // 转发 hook（票 66，spec 决策 75 方案 A）：Claude Code 的命令型 hook 经
-// 本机 hermes-agent 转发到 Hermes 的公共 hook 端点。三道判断顺序固定：
+// 本机 hermes-agent 转发到 Hermes 的公共 hook 端点。判断顺序固定：
 //  1. 环境里有远程助手给自家进程的标记 → 空回应退出（不联网、不落审计）；
 //  2. cwd（hook 输入的 cwd，缺失用 CLAUDE_PROJECT_DIR）不在允许的文件夹里
 //     → 空回应退出（不联网、不落审计）；
+//     2b. 票 69：记录当前会话的收件箱索引（纯本机文件，不上报；session-end
+//     删除）；随后探测运行锁——远程助手没在运行（锁没人持有）→ 不上报、
+//     直接放行；判断不出照常转发；
 //  3. 其余 → POST 到 Hermes，回应体是 JSON 对象则原样写 stdout；失败放行
 //     （stdout 空）、stderr 一行、审计 hook.relay_failed。
 //
@@ -86,9 +89,34 @@ type relayInput struct {
 	// recordRelayAudit（送达审计经此写入，阻塞/出错由用例注入）；返回错误时
 	// 只写 stderr 一行，退出码仍为 0。
 	Audit func(cfg relayConfig, action, detail, reason string) error
+	// InboxDir / LockDir 是票 69 的收件箱索引目录与运行锁目录。**留空 =
+	// 关掉**（记录跳过、探测按"判断不出"）：缺省目录由生产入口
+	// runHookRelayGuarded 填充（~/.hermes-agent/inbox、~/.hermes-agent/locks）
+	// ——这样直接调 runHookRelay 的测试漏注入时按"没目录"安全降级，绝不
+	// 触碰真实用户目录（票 69 审查修复 2）。
+	InboxDir string
+	LockDir  string
+	// ProbeLock 是运行锁探测的测试缝（票 69）：非 nil 时以配置路径调用并
+	// 采信结论（held = 在运行照常转发、free = 没在运行不上报、unknown =
+	// 判断不出照常转发）；nil 用真探测（ProbeRunLock）。
+	ProbeLock func(cfgPath string) LockState
 	// flushStdout 由 runHookRelayGuarded 注入：把已缓冲的回应先交给真正的
 	// stdout——审计排在回应写出之后，不能拖后给 Claude Code 的回应。
 	flushStdout func()
+}
+
+// probeRelayRunLock 探测远程助手是否在运行（票 69）：探测缝优先（桩不触碰
+// 文件系统）；没有缝时，配置路径为空（条目不该这样）或没注入运行锁目录
+// （直接调 runHookRelay 的测试漏注入）按"判断不出"处理——照常转发，不触
+// 碰真实目录（票 69 审查修复 2）。
+func probeRelayRunLock(in relayInput, cfgPath string) LockState {
+	if in.ProbeLock != nil {
+		return in.ProbeLock(cfgPath)
+	}
+	if strings.TrimSpace(cfgPath) == "" || strings.TrimSpace(in.LockDir) == "" {
+		return LockUnknown
+	}
+	return ProbeRunLock(cfgPath, in.LockDir)
 }
 
 // audit 写一条转发进程的本机审计（送达路径走测试缝与 stderr 提示；失败
@@ -169,7 +197,8 @@ func runHookRelay(in relayInput) int {
 		return 0 // 超过上限按范围外处理
 	}
 	var fields struct {
-		CWD string `json:"cwd"`
+		CWD       string `json:"cwd"`
+		SessionID string `json:"session_id"`
 	}
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return 0 // 坏 JSON 按范围外处理
@@ -181,6 +210,7 @@ func runHookRelay(in relayInput) int {
 	if cwd == "" {
 		return 0
 	}
+	sessionID := strings.TrimSpace(fields.SessionID)
 
 	cfg, err := hookRelayConfig(cfgPath)
 	if err != nil {
@@ -191,6 +221,19 @@ func runHookRelay(in relayInput) int {
 	if !agentserver.UnderWhitelist(cwd, cfg.Folders) {
 		return 0
 	}
+
+	// 票 69：记录当前会话的收件箱索引（白名单判定之后、转发之前；不依赖
+	// 运行锁——远程助手没在运行也写，纯本机文件，不上报，下次启动后还能
+	// 用）。session-end 删除条目。地址与令牌只落这个文件，不进任何日志。
+	recordInboxFromRelayEnv(in, spec, sessionID, cwd)
+
+	// 票 69：探测运行锁——锁没人持有 = 远程助手没在运行 → 不上报、直接
+	// 放行（Claude Code 不被拦住）。判断不出（目录不可用等）照常转发（现状）。
+	if probeRelayRunLock(in, cfgPath) == LockFree {
+		fmt.Fprintln(in.Stderr, "hook：远程助手未在运行，不上报")
+		return 0
+	}
+
 	// 判断 3：转发。没有接入码就不发请求（否则每次都失败）。
 	if cfg.Token == "" {
 		fmt.Fprintln(in.Stderr, "hook：未配置 hooks 接入码（agent.yaml 的 hooks.token 或 hooks_token 文件）")
@@ -350,6 +393,15 @@ func relayHTTPClient(_ string, fingerprint string) *http.Client {
 // PermissionRequest hook 的退出码 2 当成拦截。panic 时写 stderr 一行、不写
 // stdout、退出码仍为 0；stdout 先缓冲，panic 路径保证一个字节都不写出。
 func runHookRelayGuarded(in relayInput) (code int) {
+	// 票 69：缺省目录只由生产入口填充（收件箱索引 + 运行锁）。直接调
+	// runHookRelay 的测试漏注入时按"没目录"安全降级（记录跳过、探测判断
+	// 不出），绝不触碰真实用户目录。
+	if strings.TrimSpace(in.InboxDir) == "" {
+		in.InboxDir = DefaultInboxDir()
+	}
+	if strings.TrimSpace(in.LockDir) == "" {
+		in.LockDir = DefaultRunLockDir()
+	}
 	out := in.Stdout
 	var buf bytes.Buffer
 	in.Stdout = &buf

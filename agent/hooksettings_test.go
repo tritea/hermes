@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -67,7 +68,7 @@ func TestMergeOurHooks_AddsToExistingFile(t *testing.T) {
 }`
 	doc, err := parseSettingsFile([]byte(original))
 	require.NoError(t, err)
-	out := mergeOurHooks(doc, mustOurHookEntries(t, testHookExe, testHookCfg))
+	out := mergeOurHooks(doc, mustOurHookEntries(t, testHookExe, testHookCfg), testHookCfg)
 	encoded := encodeSettings(out)
 
 	// 其余键语义不变（解析对比）。
@@ -104,15 +105,15 @@ func TestMergeOurHooks_AddsToExistingFile(t *testing.T) {
 func TestMergeOurHooks_IsUpsert(t *testing.T) {
 	doc, err := parseSettingsFile([]byte(`{"env":{"A":"1"}}`))
 	require.NoError(t, err)
-	once := mergeOurHooks(doc, mustOurHookEntries(t, testHookExe, testHookCfg))
-	twice := mergeOurHooks(once, mustOurHookEntries(t, testHookExe, testHookCfg))
+	once := mergeOurHooks(doc, mustOurHookEntries(t, testHookExe, testHookCfg), testHookCfg)
+	twice := mergeOurHooks(once, mustOurHookEntries(t, testHookExe, testHookCfg), testHookCfg)
 	hooks := hooksOf(t, twice)
 	for _, event := range []string{"UserPromptSubmit", "PermissionRequest", "Stop", "SessionEnd"} {
 		assert.Len(t, eventHookEntries(t, hooks, event), 1, "重复加不重复：%s", event)
 	}
 
 	// 可执行文件挪了位置：旧条目被替换。
-	moved := mergeOurHooks(twice, mustOurHookEntries(t, testHookExe2, testHookCfg))
+	moved := mergeOurHooks(twice, mustOurHookEntries(t, testHookExe2, testHookCfg), testHookCfg)
 	hooks = hooksOf(t, moved)
 	for _, event := range []string{"UserPromptSubmit", "PermissionRequest", "Stop", "SessionEnd"} {
 		entries := eventHookEntries(t, hooks, event)
@@ -127,14 +128,14 @@ func TestRemoveOurHooks_OnlyOurs(t *testing.T) {
   "hooks": {
     "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "user-hook"}]}],
     "Stop": [
-      {"hooks": [{"type": "command", "command": "\"/opt/bin/hermes-agent\" --config \"/opt/agent.yaml\" hook stop"}]},
+      {"hooks": [{"type": "command", "command": "\"/opt/bin/hermes-agent\" --config \"C:/cfg/agent.yaml\" hook stop"}]},
       {"hooks": [{"type": "command", "command": "user-stop-hook"}]}
     ]
   }
 }`
 	doc, err := parseSettingsFile([]byte(original))
 	require.NoError(t, err)
-	out := removeOurHooks(doc)
+	out := removeOurHooks(doc, testHookCfg)
 	hooks := hooksOf(t, out)
 	require.NotNil(t, hooks, "还有用户的 PreToolUse，hooks 键应保留")
 	assert.Len(t, eventHookEntries(t, hooks, "PreToolUse"), 1)
@@ -144,8 +145,8 @@ func TestRemoveOurHooks_OnlyOurs(t *testing.T) {
 	assert.JSONEq(t, `{"A":"1"}`, string(out["env"]))
 
 	// 删空的被移除：只有自己的条目时 hooks 键整个消失。
-	onlyOurs := mergeOurHooks(map[string]json.RawMessage{}, mustOurHookEntries(t, testHookExe, testHookCfg))
-	cleaned := removeOurHooks(onlyOurs)
+	onlyOurs := mergeOurHooks(map[string]json.RawMessage{}, mustOurHookEntries(t, testHookExe, testHookCfg), testHookCfg)
+	cleaned := removeOurHooks(onlyOurs, testHookCfg)
 	_, hasHooks := cleaned["hooks"]
 	assert.False(t, hasHooks, "删空的 hooks 对象不留在文件里")
 }
@@ -350,4 +351,89 @@ func TestHooks_OurHookEntryRejectsDoubleQuote(t *testing.T) {
 	assert.Equal(t, "command", obj.Type)
 	assert.Equal(t, `"C:/tools/hermes-agent.exe" --config "C:/cfg/agent.yaml" hook stop`, obj.Command)
 	assert.Equal(t, 660, obj.Timeout)
+}
+
+// TestMergeOurHooks_LeavesOtherConfigAlone 票 69：条目按配置区分——配置 B
+// 的 add 不替换配置 A 的条目，用户自己的条目也不动。
+func TestMergeOurHooks_LeavesOtherConfigAlone(t *testing.T) {
+	// 先有配置 A 的四条。
+	docA := mergeOurHooks(map[string]json.RawMessage{}, mustOurHookEntries(t, testHookExe, testHookCfg), testHookCfg)
+	// 配置 B 的 exe 与 cfg 都不同：add 之后 A 的四条原样、B 的四条并存。
+	otherExe := `D:/elsewhere/hermes-agent.exe`
+	otherCfg := `D:/elsewhere/agent.yaml`
+	docBoth := mergeOurHooks(docA, mustOurHookEntries(t, otherExe, otherCfg), otherCfg)
+	hooks := hooksOf(t, docBoth)
+	for _, event := range []string{"UserPromptSubmit", "PermissionRequest", "Stop", "SessionEnd"} {
+		entries := eventHookEntries(t, hooks, event)
+		assert.Len(t, entries, 2, "事件 %s 应有 A、B 各一条", event)
+	}
+}
+
+// TestRemoveOurHooks_OnlySameConfig 票 69：remove 只删 --config 相同的条目，
+// 别的配置的 Hermes 条目与用户条目原样保留。
+func TestRemoveOurHooks_OnlySameConfig(t *testing.T) {
+	exeA, cfgA := `C:/tools/hermes-agent.exe`, `C:/cfg/agent.yaml`
+	exeB, cfgB := `D:/moved/hermes-agent.exe`, `D:/cfg/agent.yaml`
+	doc := mergeOurHooks(
+		mergeOurHooks(map[string]json.RawMessage{}, mustOurHookEntries(t, exeA, cfgA), cfgA),
+		mustOurHookEntries(t, exeB, cfgB), cfgB)
+	out := removeOurHooks(doc, cfgA)
+	hooks := hooksOf(t, out)
+	for _, event := range []string{"UserPromptSubmit", "PermissionRequest", "Stop", "SessionEnd"} {
+		entries := eventHookEntries(t, hooks, event)
+		require.Len(t, entries, 1, "事件 %s 只剩 B 的一条", event)
+		assert.Contains(t, entries[0]["command"], `"D:/moved/hermes-agent.exe"`)
+	}
+	// 再删 B 的：hooks 键整个消失。
+	cleaned := removeOurHooks(out, cfgB)
+	_, hasHooks := cleaned["hooks"]
+	assert.False(t, hasHooks, "A、B 的条目都删空后 hooks 键不留下")
+}
+
+// TestOurEntriesUpToDate 加回的幂等判定（票 69 §0.5）：四个事件各有一条命
+// 令串与 timeout 都相同的条目 → 最新；exe 变了、timeout 变了、缺条目都不是。
+func TestOurEntriesUpToDate(t *testing.T) {
+	doc := mergeOurHooks(map[string]json.RawMessage{}, mustOurHookEntries(t, testHookExe, testHookCfg), testHookCfg)
+	assert.True(t, ourEntriesUpToDate(doc, testHookExe, testHookCfg), "同 exe 同配置 → 已最新")
+
+	assert.False(t, ourEntriesUpToDate(doc, testHookExe2, testHookCfg), "exe 变了不是最新")
+	assert.False(t, ourEntriesUpToDate(doc, testHookExe, `D:/other/agent.yaml`), "配置不同不是最新")
+
+	// timeout 变了不是最新：改掉 Stop 条目的 timeout。
+	var hooks map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(doc["hooks"], &hooks))
+	var groups []json.RawMessage
+	require.NoError(t, json.Unmarshal(hooks["Stop"], &groups))
+	var group struct {
+		Hooks []map[string]any `json:"hooks"`
+	}
+	require.NoError(t, json.Unmarshal(groups[0], &group))
+	group.Hooks[0]["timeout"] = 999
+	rawGroup, merr := json.Marshal(group)
+	require.NoError(t, merr)
+	groups[0] = rawGroup
+	hooks["Stop"] = mustJSON(groups)
+	doc["hooks"] = mustJSON(hooks)
+	assert.False(t, ourEntriesUpToDate(doc, testHookExe, testHookCfg), "timeout 变了不是最新")
+}
+
+// TestPruneBackups_KeepsNewestTen 票 69：写完备份后只保留最近 10 份（文件
+// 名含时间戳，按名字排序即按时间），更早的删掉。
+func TestPruneBackups_KeepsNewestTen(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 13; i++ {
+		name := fmt.Sprintf("claude-settings.202601%02d-120000.json", i)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600))
+	}
+	pruneBackups(dir, hooksBackupKeep)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, hooksBackupKeep, "只保留 10 份")
+	// 留下的必须是字典序最新的 10 份（20260103 起的）。
+	for i, ent := range entries {
+		assert.Equal(t, fmt.Sprintf("claude-settings.202601%02d-120000.json", i+3), ent.Name())
+	}
+	// 目录不存在或 keep<=0 不出错。
+	pruneBackups(filepath.Join(t.TempDir(), "missing"), hooksBackupKeep)
+	pruneBackups(dir, 0)
 }

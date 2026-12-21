@@ -118,6 +118,17 @@ describe('isInterjectionEcho（回显去重，票 67 审查修复 2）', () => {
     expect(isInterjectionEcho({ role: 'user', text: echo, created_at: '2026-12-20T10:05:00Z' }, queued)).toBe(false)
   })
 
+  it('票 69：收件箱送达（inbox）不带固定说明——光秃秃的正文全等命中；hook 通道（turn_end）光秃正文不命中', () => {
+    const inbox = interjectionItemsOf([
+      instructionRow({ id: 'ins-inbox', status: 'delivered', delivered_via: 'inbox', delivered_at: '2026-12-20T10:05:00Z' }),
+    ])
+    expect(isInterjectionEcho({ role: 'user', text: '记得跑一遍测试', created_at: '2026-12-20T10:05:30Z' }, inbox)).toBe(true)
+    // 同一条光秃正文对 turn_end 送达不算重复（那边要“固定说明+换行+正文”整段）。
+    expect(isInterjectionEcho({ role: 'user', text: '记得跑一遍测试', created_at: '2026-12-20T10:05:30Z' }, delivered)).toBe(false)
+    // inbox 的去重同样受 2 分钟窗约束。
+    expect(isInterjectionEcho({ role: 'user', text: '记得跑一遍测试', created_at: '2026-12-20T10:07:00.001Z' }, inbox)).toBe(false)
+  })
+
   it('时间窗恰好在边界内命中（含 120 秒整）', () => {
     const at = new Date(Date.parse('2026-12-20T10:05:00Z') + INTERJECTION_ECHO_WINDOW_MS).toISOString()
     expect(isInterjectionEcho({ role: 'user', text: echo, created_at: at }, delivered)).toBe(true)
@@ -143,7 +154,8 @@ describe('secondsLeft（挂起倒计时）', () => {
 })
 
 describe('interjectionStatusKey / interjectionPending（状态行）', () => {
-  it('delivered 按送达途径分两句；cancelled/expired/queued 各自成键', () => {
+  it('delivered 按送达途径分三句（inbox/turn_end/followup）；cancelled/expired/queued 各自成键', () => {
+    expect(interjectionStatusKey({ status: 'delivered', deliveredVia: 'inbox' })).toBe('chatInterject.deliveredInbox')
     expect(interjectionStatusKey({ status: 'delivered', deliveredVia: 'turn_end' })).toBe('chatInterject.deliveredTurnEnd')
     expect(interjectionStatusKey({ status: 'delivered', deliveredVia: 'followup' })).toBe('chatInterject.deliveredFollowup')
     expect(interjectionStatusKey({ status: 'cancelled', deliveredVia: '' })).toBe('chatInterject.cancelled')

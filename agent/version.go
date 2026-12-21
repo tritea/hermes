@@ -14,6 +14,14 @@ import (
 // MinClaudeVersion 是代理支持的最低 CLI 版本（research 调研时的本机版本）。
 const MinClaudeVersion = "2.1.91"
 
+// MinInboxClaudeVersion 是会话收件箱（票 69）的版本门：原生 Windows 要
+// 2.1.234+（macOS/Linux 是 2.1.224，本机只有 Windows，按 234 统一）。不够
+// 这个版本的 claude 不导出 CLAUDE_CODE_MESSAGING_* 环境变量、也不认识
+// crossSessionInbound 设置键——收件箱快路（条目记录、投递、--settings 并
+// 键）全部按这个门决定；不够时转发 hook 拿不到地址自然不写条目，投递照旧
+// 退回 hook 通道。
+const MinInboxClaudeVersion = "2.1.234"
+
 // claudeVersion 跑 claude --version 并返回原始输出（首行）。
 func claudeVersion(ctx context.Context, claudePath string) (string, error) {
 	cmd := exec.CommandContext(ctx, claudePath, "--version")

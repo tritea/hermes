@@ -132,20 +132,10 @@ func (s *Service) CreateWithDelivery(ctx context.Context, userID, sessionID, bod
 		ExpiresAt:       s.expiresAt(ctx, userID, now),
 		CreatedAt:       now,
 	}
-	// 指令行与它的 created 事件原子生效（services/userfeed 的协作契约）。
-	ownsTx := !dbtx.HasTx(ctx)
-	err := s.tx.WithinTx(ctx, func(ctx context.Context) error {
-		if err := s.store.CreateInstruction(ctx, row); err != nil {
-			return err
-		}
-		_, err := s.feed.Append(ctx, userID, model.UserEventInstructionUpdated, row.ID, instructionPayload(*row))
-		return err
-	})
-	if err != nil {
+	// 指令行与它的 created 事件原子生效（create.go 的公共段，票 69 起与立即
+	// 送达的建行共用）。
+	if err := s.createRow(ctx, userID, row); err != nil {
 		return nil, fmt.Errorf("failed to create instruction: %w", err)
-	}
-	if ownsTx {
-		s.wake(userID, row.ID)
 	}
 	return row, nil
 }

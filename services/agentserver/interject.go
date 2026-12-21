@@ -98,6 +98,12 @@ func (s *Service) Interject(ctx context.Context, userID string, in InterjectInpu
 	s.interjectMu.Unlock()
 	defer s.removeInterject(local.ID, wait)
 
+	// 值守挂起中只走 hook 通道（票 69）：挂起中的 Stop hook 正在等回应，队列
+	// 里一有指令立刻 followup 送达（票 67 实测），比收件箱更准；帧上的
+	// hook_only 让代理跳过收件箱直接回执。判定与详情的 hold_until 同一口径
+	// （sessions/interject.go 的 followup_until 未到期）。
+	hookOnly := local.FollowupUntil != nil && local.FollowupUntil.After(s.clock.Now())
+
 	if !s.registry.Send(tok.ID, Frame{
 		Type:            FrameInstructionInterject,
 		SessionRowID:    local.ID,
@@ -106,6 +112,7 @@ func (s *Service) Interject(ctx context.Context, userID string, in InterjectInpu
 		Text:            trimmed,
 		Auth:            in.Auth,
 		ClientIP:        contextx.IP(ctx),
+		HookOnly:        hookOnly,
 	}) {
 		return nil, offlineErr()
 	}
@@ -120,13 +127,27 @@ func (s *Service) Interject(ctx context.Context, userID string, in InterjectInpu
 		if s.instructions == nil || s.audit == nil {
 			return nil, internalErr()
 		}
-		// 应答通过后才入队：指令挂在本机行上，"下一轮结束"送达（ADR-0008）。
-		instruction, err := s.instructions.CreateWithDelivery(ctx, userID, local.ID, trimmed,
-			model.InstructionViaWeb, true, false)
+		// 票 69 立即送达：代理过门后可能已把正文写进电脑上该会话的收件箱。
+		// 只有 inbox 这一个取值建已送达的指令；其他非空值按空处理（照票 67
+		// 排队）并记 Warn；老代理不带新字段时与现状逐字节一致。
+		deliveredVia := frame.DeliveredVia
+		if deliveredVia != "" && deliveredVia != InterjectDeliveredViaInbox {
+			s.log.Warn("interject result with unknown delivered_via treated as fallback",
+				"row_id", local.ID, "delivered_via", deliveredVia)
+			deliveredVia = ""
+		}
+		var instruction *model.Instruction
+		if deliveredVia == InterjectDeliveredViaInbox {
+			instruction, err = s.instructions.CreateDeliveredViaInbox(ctx, userID, local.ID, trimmed)
+		} else {
+			// 应答通过后才入队：指令挂在本机行上，"下一轮结束"送达（ADR-0008）。
+			instruction, err = s.instructions.CreateWithDelivery(ctx, userID, local.ID, trimmed,
+				model.InstructionViaWeb, true, false)
+		}
 		if err != nil {
 			return nil, err
 		}
-		s.recordInterjectAudit(ctx, userID, in.AgentID, local.ID)
+		s.recordInterjectAudit(ctx, userID, in.AgentID, local.ID, deliveredVia, frame.FallbackReason)
 		return instruction, nil
 	case <-timer.C:
 		return nil, services.NewError(504, model.CodeAgentOffline, "电脑没有回应，请稍后再试")
@@ -204,8 +225,21 @@ func (s *Service) interjectLocalRow(ctx context.Context, userID, sessionID strin
 
 // recordInterjectAudit 尽力而为地写一条 instruction.created（票 67）：审计
 // 失败只记日志，不影响已入队的指令；正文不进审计。TargetType 用
-// claude_session；Meta 记 via=interject、代理公开 ID 与本机行 ID。
-func (s *Service) recordInterjectAudit(ctx context.Context, userID, agentID, localRowID string) {
+// claude_session；Meta 记 via=interject、代理公开 ID 与本机行 ID。票 69 起：
+// 立即送达时加 delivered_via=inbox；代理给了退回原因时加 fallback_reason
+// （封闭词汇原样记录，服务器不解释语义——网页按指令的 status/delivered_via
+// 渲染气泡，退回就是票 67 的"排队中"）。
+func (s *Service) recordInterjectAudit(ctx context.Context, userID, agentID, localRowID, deliveredVia, fallbackReason string) {
+	meta := map[string]any{
+		"via":            "interject",
+		"agent_id":       agentID,
+		"session_row_id": localRowID,
+	}
+	if deliveredVia == InterjectDeliveredViaInbox {
+		meta["delivered_via"] = deliveredVia
+	} else if fallbackReason != "" {
+		meta["fallback_reason"] = fallbackReason
+	}
 	entry := &model.AuditEntry{
 		ID:         uuid.NewString(),
 		UserID:     userID,
@@ -213,12 +247,8 @@ func (s *Service) recordInterjectAudit(ctx context.Context, userID, agentID, loc
 		Action:     model.AuditInstructionCreated,
 		TargetType: model.AuditTargetClaudeSession,
 		TargetID:   localRowID,
-		Meta: map[string]any{
-			"via":            "interject",
-			"agent_id":       agentID,
-			"session_row_id": localRowID,
-		},
-		CreatedAt: s.clock.Now(),
+		Meta:       meta,
+		CreatedAt:  s.clock.Now(),
 	}
 	if err := s.audit.Create(ctx, entry); err != nil {
 		s.log.Warn("failed to record instruction.created audit",

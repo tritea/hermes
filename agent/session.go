@@ -92,6 +92,16 @@ type SessionConfig struct {
 	// false→true 或 true→false 时调用一次（锁外）。main 用它立即重发
 	// whitelist.announce（paused 字段），网页据此显示/解除“已暂停”。
 	OnPauseChange func(paused bool)
+	// InboxAccept 是收件箱快路的自动接收开关（票 69）：main 按
+	// versionAtLeast(versionLine, MinInboxClaudeVersion) 算；真时给自家进程
+	// 的 --settings 并入 crossSessionInbound=accept（只影响那份临时文件）。
+	InboxAccept bool
+	// InboxDir 是会话收件箱索引目录（票 69）：空用缺省 ~/.hermes-agent/inbox；
+	// 测试注入临时目录，绝不读写真实 HOME。
+	InboxDir string
+	// DialInbox 是收件箱连接的测试缝（票 69）：nil 用真管道/域套接字
+	// （pipeOrUnixDialer）；单测用内存桩。
+	DialInbox inboxDialer
 }
 
 // sessionState 是代理侧会话状态（agentserver 的封闭词汇）。
@@ -536,8 +546,9 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 	}
 	// 票 23 最小权限：工具面收窄（MCP 隔离 / settings ask/deny / observe
 	// 只读工具 / deny 裸名移除）+ 环境净化（env_allow 白名单）。临时 JSON
-	// 文件随进程退出删除。
-	sec, err := buildSecuritySpawn(m.cfg.Security)
+	// 文件随进程退出删除。票 69：InboxAccept 为真时这份只对该进程生效的
+	// --settings 并入 crossSessionInbound=accept（收件箱快路的自动接收）。
+	sec, err := buildSecuritySpawn(m.cfg.Security, m.cfg.InboxAccept)
 	if err != nil {
 		m.releaseSlot(frame.SessionRowID)
 		m.cfg.Log.Warn("failed to build security spawn args", "row_id", frame.SessionRowID, "err", err)

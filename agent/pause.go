@@ -116,3 +116,25 @@ func DefaultHooksBackupDir() string {
 	}
 	return filepath.Join(home, agentConfigDirName, "backups")
 }
+
+// DefaultRunLockDir 是运行锁目录的缺省路径（票 69，0700）：远程助手主进程
+// 持有 `locks/<配置路径哈希>.lock`，转发 hook 与 --hooks status 探测它判断
+// 远程助手是否在运行。
+func DefaultRunLockDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".hermes-agent", "locks")
+	}
+	return filepath.Join(home, agentConfigDirName, "locks")
+}
+
+// DefaultInboxDir 是会话收件箱索引目录的缺省路径（票 69，0700）：转发 hook
+// 把每个会话的收件箱地址与令牌写进 `inbox/<会话键>.json`（0600），远程助手
+// 主进程投递插话时读。地址与令牌不出这台电脑。
+func DefaultInboxDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".hermes-agent", "inbox")
+	}
+	return filepath.Join(home, agentConfigDirName, "inbox")
+}

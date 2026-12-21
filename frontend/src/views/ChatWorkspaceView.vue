@@ -468,6 +468,7 @@ watch(
                    → 在网页上继续（同一个 ChatComposer，占位与发送文案换掉）。 -->
               <template v-if="composerMode === 'interject'">
                 <ChatInterjectComposer v-if="interjectable" :note-key="interjectNoteKey"
+                  hint-key="chatInterject.noteNoApproval"
                   :disabled="interjectDisabled || !driverAgentOnline" :sending="interjectSending"
                   :clear-signal="interjectSentSeq" @send="sendInterjection"
                 />

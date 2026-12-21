@@ -58,6 +58,11 @@ const (
 	InstructionDeliveredViaTurnEnd = "turn_end"
 	// InstructionDeliveredViaPromptSubmit 下次本地提交提示词时附带（票 10）。
 	InstructionDeliveredViaPromptSubmit = "prompt_submit"
+	// InstructionDeliveredViaInbox 经会话收件箱立即送达（票 69）：代理把正文
+	// 写进电脑上该会话的收件箱后，服务器直接以已送达建行——它不是事件认领
+	// 的途径，AcceptsDelivery 不认它；认领只动 status='queued' 的行，已送达
+	// 的行不会再被事件二次带走。
+	InstructionDeliveredViaInbox = "inbox"
 )
 
 // 指令正文与合并上限（system-design 第 6 节）：正文最多 9000 个字符，

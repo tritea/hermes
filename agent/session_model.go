@@ -140,7 +140,7 @@ func (m *SessionManager) relaunchSession(sess *managedSession, plan *relaunchPla
 	}
 	m.mu.Unlock()
 
-	sec, err := buildSecuritySpawn(m.cfg.Security)
+	sec, err := buildSecuritySpawn(m.cfg.Security, m.cfg.InboxAccept)
 	if err != nil {
 		m.cfg.Log.Warn("failed to build security spawn args for relaunch", "row_id", rowID, "err", err)
 		m.failRelaunch(sess, "spawn_failed", relaunchAuditAction(plan))

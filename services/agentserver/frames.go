@@ -267,6 +267,18 @@ type Frame struct {
 	ProxyProof         string             `json:"proxy_proof,omitempty"`
 	PairOK             bool               `json:"ok,omitempty"`
 	Devices            []PairedDeviceView `json:"devices,omitempty"`
+	// 以下为票 69 的插话立即送达字段（只增不改，线上形态见 api.md 7.1/7.2）。
+	// HookOnly 只在 instruction.interject（服务器→代理）出现：真 = 本机行值守
+	// 挂起中，代理只走 hook 通道、不试收件箱；缺省假（老服务器下发不带它，
+	// 新代理照常可试收件箱）。DeliveredVia / FallbackReason 只在
+	// instruction.result（代理→服务器）出现：DeliveredVia=inbox 表示代理已把
+	// 正文写进电脑上该会话的收件箱（票 69 立即送达），空表示没走收件箱、
+	// 服务器照票 67 排队；FallbackReason 是退回原因的封闭词汇
+	// （InterjectFallbackReasons），只给服务器日志与审计 Meta，语义由前端按
+	// 指令状态解释。收件箱地址与令牌永远不进任何帧。
+	HookOnly       bool   `json:"hook_only,omitempty"`
+	DeliveredVia   string `json:"delivered_via,omitempty"`
+	FallbackReason string `json:"fallback_reason,omitempty"`
 }
 
 // ResumableSession 是一条本地 transcript 的只读元数据（票 05b、ADR-0014）：

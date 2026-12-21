@@ -29,11 +29,14 @@ type instructionCall struct {
 	onPrompt  bool
 }
 
-// fakeInstructions 是指令入队的记录型假实现（InstructionCreator）。
+// fakeInstructions 是指令入队的记录型假实现（InstructionCreator）：calls 记
+// 排队建行（票 67 的 CreateWithDelivery），delivered 记已送达建行（票 69 的
+// CreateDeliveredViaInbox）。
 type fakeInstructions struct {
-	mu    sync.Mutex
-	calls []instructionCall
-	seq   int
+	mu        sync.Mutex
+	calls     []instructionCall
+	delivered []instructionCall
+	seq       int
 }
 
 func (f *fakeInstructions) CreateWithDelivery(_ context.Context, userID, sessionID, body, via string, onStop, onPrompt bool) (*model.Instruction, error) {
@@ -52,6 +55,25 @@ func (f *fakeInstructions) CreateWithDelivery(_ context.Context, userID, session
 	}, nil
 }
 
+// CreateDeliveredViaInbox（票 69）：记录一次已送达建行并返回 delivered 形态
+// 的指令（status=delivered、delivered_via=inbox）。
+func (f *fakeInstructions) CreateDeliveredViaInbox(_ context.Context, userID, sessionID, body string) (*model.Instruction, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seq++
+	f.delivered = append(f.delivered, instructionCall{
+		userID: userID, sessionID: sessionID, body: body,
+		via: model.InstructionViaWeb, onStop: true,
+	})
+	return &model.Instruction{
+		ID: "ins-" + strconv.Itoa(f.seq), UserID: userID,
+		ClaudeSessionID: sessionID, Body: []byte(body),
+		Status: model.InstructionStatusDelivered, CreatedVia: model.InstructionViaWeb,
+		OnStop: true, OnPrompt: false,
+		DeliveredVia: model.InstructionDeliveredViaInbox,
+	}, nil
+}
+
 func (f *fakeInstructions) callCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -62,6 +84,19 @@ func (f *fakeInstructions) lastCall() instructionCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls[len(f.calls)-1]
+}
+
+// deliveredCount 与 lastDelivered 取已送达建行的记录。
+func (f *fakeInstructions) deliveredCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.delivered)
+}
+
+func (f *fakeInstructions) lastDelivered() instructionCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.delivered[len(f.delivered)-1]
 }
 
 // fakeAudit 是审计写入的记录型假实现（AuditWriter）。
@@ -153,6 +188,18 @@ func seedFollowRow(h *interjectHarness, id, sessionKey string) model.ClaudeSessi
 		ViewOnly: true, FirstSeenAt: now, CreatedAt: now,
 	}
 	h.repo.seed(row, model.APITokenPurposeAgent)
+	return row
+}
+
+// seedHoldLocalRow 播种一条值守挂起中的本机行：followup_until 晚于当前时刻
+// （假时钟 2026-01-01，until 由用例给）。票 69：挂起中帧带 hook_only=true。
+func seedHoldLocalRow(h *interjectHarness, id, sessionKey string, until time.Time) model.ClaudeSession {
+	row := model.ClaudeSession{
+		ID: id, UserID: agentToken.UserID, APITokenID: "tok-hooks",
+		SessionKey: sessionKey, CWD: `C:/work/demo`, ProjectName: "demo",
+		State: model.ClaudeSessionStateRunning, FollowupUntil: &until,
+	}
+	h.repo.seed(row, model.APITokenPurposeHooks)
 	return row
 }
 
@@ -259,6 +306,21 @@ func replyError(t *testing.T, h *interjectHarness, rowID, code string) {
 	h.conn.push(agentserver.Frame{
 		Type: agentserver.FrameError, Seq: 2, Error: code,
 		Received: agentserver.FrameInstructionInterject, SessionRowID: rowID,
+	})
+}
+
+// replyResultWith 以指定 seq 回一帧 instruction.result，带送达途径与退回原因
+// （票 69 的新字段；空串按 omitempty 不上线，即老代理的应答形态）。seq 由用
+// 例给（announce 占 1，应答从 2 起，被丢弃的应答也占号）。
+func replyResultWith(t *testing.T, h *interjectHarness, seq int64, rowID, deliveredVia, fallbackReason string) {
+	t.Helper()
+	frames := interjectFramesOf(h)
+	require.NotEmpty(t, frames, "应已下发 instruction.interject")
+	h.conn.push(agentserver.Frame{
+		Type: agentserver.FrameInstructionResult, Seq: seq, SessionRowID: rowID,
+		RequestID:      frames[len(frames)-1].RequestID,
+		DeliveredVia:   deliveredVia,
+		FallbackReason: fallbackReason,
 	})
 }
 
@@ -678,4 +740,129 @@ func TestInterject_DeletedHookToken409(t *testing.T) {
 	assert.Zero(t, h.instructions.callCount(), "不入队")
 	assert.Zero(t, h.audit.count(), "不写审计")
 	assert.Empty(t, interjectFramesOf(h), "不发帧")
+}
+
+// TestInterject_InboxResultCreatesDelivered 票 69 的立即送达：代理应答带
+// delivered_via=inbox 时走新的已送达建行（CreateWithDelivery 零调用），返回
+// 的指令就是已送达形态；审计 Meta 记 delivered_via=inbox。对不上编号的
+// inbox 应答照样丢弃（三元匹配零改动）。
+func TestInterject_InboxResultCreatesDelivered(t *testing.T) {
+	h := newInterjectHarness(t)
+	local := seedInterjectLocalRow(h, "local-inbox", "sess-inbox", `C:/work/demo`)
+	h.connect(t)
+	h.announce(t, `C:/work/demo`)
+
+	done := interjectCall(h, local.ID, "马上继续", nil)
+	awaitInterjectFrame(t, h)
+
+	// 对不上编号的 inbox 应答：丢弃，不建已送达指令（请求编号机制零改动）。
+	h.conn.push(agentserver.Frame{
+		Type: agentserver.FrameInstructionResult, Seq: 2, SessionRowID: local.ID,
+		RequestID: "stale-inbox-id", DeliveredVia: "inbox",
+	})
+	select {
+	case got := <-done:
+		t.Fatalf("错配的 inbox 应答不应结束本条请求，实际收到 %+v", got)
+	case <-time.After(150 * time.Millisecond):
+	}
+	assert.Equal(t, 0, h.instructions.deliveredCount(), "错配的 inbox 应答不建行")
+	assert.Equal(t, 0, h.instructions.callCount())
+
+	replyResultWith(t, h, 3, local.ID, "inbox", "")
+	out := <-done
+	require.NoError(t, out.err)
+	require.NotNil(t, out.instruction)
+	assert.Equal(t, model.InstructionStatusDelivered, out.instruction.Status, "201 直接是已送达形态")
+	assert.Equal(t, model.InstructionDeliveredViaInbox, out.instruction.DeliveredVia)
+
+	require.Eventually(t, func() bool { return h.instructions.deliveredCount() == 1 }, time.Second, 5*time.Millisecond)
+	call := h.instructions.lastDelivered()
+	assert.Equal(t, agentToken.UserID, call.userID)
+	assert.Equal(t, local.ID, call.sessionID, "已送达指令仍挂本机行")
+	assert.Equal(t, "马上继续", call.body)
+	assert.Equal(t, 0, h.instructions.callCount(), "排队建行（CreateWithDelivery）零调用")
+
+	require.Equal(t, 1, h.audit.count())
+	entry := h.audit.last()
+	assert.Equal(t, "inbox", entry.Meta["delivered_via"])
+	_, hasReason := entry.Meta["fallback_reason"]
+	assert.False(t, hasReason, "成功路径不带退回原因")
+}
+
+// TestInterject_UnknownDeliveredViaFallsBack 未知 delivered_via（非空、非
+// inbox）：按空处理，照票 67 排队建行，行为与老代理一致。
+func TestInterject_UnknownDeliveredViaFallsBack(t *testing.T) {
+	h := newInterjectHarness(t)
+	local := seedInterjectLocalRow(h, "local-unknownvia", "sess-unknownvia", `C:/work/demo`)
+	h.connect(t)
+	h.announce(t, `C:/work/demo`)
+
+	done := interjectCall(h, local.ID, "照旧排队", nil)
+	awaitInterjectFrame(t, h)
+	replyResultWith(t, h, 2, local.ID, "hook", "")
+
+	out := <-done
+	require.NoError(t, out.err)
+	require.NotNil(t, out.instruction)
+	assert.Equal(t, model.InstructionStatusQueued, out.instruction.Status)
+	assert.Equal(t, 1, h.instructions.callCount(), "未知取值按空处理：照票 67 照旧排队")
+	assert.Equal(t, 0, h.instructions.deliveredCount())
+}
+
+// TestInterject_HookOnlyDuringHold 票 69 的 hook_only 计算：本机行值守挂起
+// 中（followup_until 晚于当前时刻）帧带 hook_only=true，代理只走 hook 通道；
+// 到期后缺省假。挂起中的回退（代理回空 delivered_via + hook_only 原因）照
+// 票 67 建排队指令。
+func TestInterject_HookOnlyDuringHold(t *testing.T) {
+	h := newInterjectHarness(t)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	held := seedHoldLocalRow(h, "local-hold", "sess-hold", now.Add(10*time.Minute))
+	h.connect(t)
+	h.announce(t, `C:/work/demo`)
+
+	done := interjectCall(h, held.ID, "挂起中的留话", nil)
+	frame := awaitInterjectFrame(t, h)
+	assert.True(t, frame.HookOnly, "值守挂起中：帧带 hook_only=true")
+	replyResultWith(t, h, 2, held.ID, "", "hook_only")
+	out := <-done
+	require.NoError(t, out.err)
+	require.NotNil(t, out.instruction)
+	assert.Equal(t, model.InstructionStatusQueued, out.instruction.Status, "hook_only 的回退照票 67 排队")
+	assert.Equal(t, 1, h.instructions.callCount())
+	assert.Equal(t, 0, h.instructions.deliveredCount())
+	assert.Equal(t, "hook_only", h.audit.last().Meta["fallback_reason"])
+
+	// followup_until 已到期：hook_only 缺省假，回空应答照旧排队。第二次交换
+	// 的应答用 seq 3；帧取快照里最新的一帧（awaitInterjectFrame 返回第一帧）。
+	expired := seedHoldLocalRow(h, "local-hold-expired", "sess-hold-expired", now.Add(-time.Minute))
+	done = interjectCall(h, expired.ID, "挂起已过", nil)
+	require.Eventually(t, func() bool { return len(interjectFramesOf(h)) == 2 }, 2*time.Second, 5*time.Millisecond)
+	frame = interjectFramesOf(h)[1]
+	assert.False(t, frame.HookOnly, "followup_until 已到期：hook_only 缺省假")
+	replyResultWith(t, h, 3, expired.ID, "", "")
+	out = <-done
+	require.NoError(t, out.err)
+	assert.Equal(t, model.InstructionStatusQueued, out.instruction.Status)
+}
+
+// TestInterject_FallbackReasonInAuditMeta 代理给了退回原因时原样进审计 Meta
+// （服务器不校验、不解释语义）；成功路径不带这个键。
+func TestInterject_FallbackReasonInAuditMeta(t *testing.T) {
+	h := newInterjectHarness(t)
+	local := seedInterjectLocalRow(h, "local-reason", "sess-reason", `C:/work/demo`)
+	h.connect(t)
+	h.announce(t, `C:/work/demo`)
+
+	done := interjectCall(h, local.ID, "退回排队", nil)
+	awaitInterjectFrame(t, h)
+	replyResultWith(t, h, 2, local.ID, "", "no_inbox")
+
+	out := <-done
+	require.NoError(t, out.err)
+	require.Equal(t, 1, h.audit.count())
+	entry := h.audit.last()
+	assert.Equal(t, "no_inbox", entry.Meta["fallback_reason"], "退回原因原样进审计 Meta")
+	_, hasVia := entry.Meta["delivered_via"]
+	assert.False(t, hasVia, "退回路径不带 delivered_via 键")
+	assert.Equal(t, 1, h.instructions.callCount())
 }

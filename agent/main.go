@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -104,6 +105,22 @@ func run() int {
 		return 2
 	}
 
+	// 票 69 运行锁：配置加载成功后独占持有到进程退出（defer 释放；defer 的
+	// LIFO 让它在 audit.Close 之后才释放——正常退出的撤除期间转发 hook 仍
+	// 能看到"在运行"）。同一配置的第二个实例拿不到锁 → 退出码 1（顺带补上
+	// 防重复启动）。拿锁失败（目录建不了等）同样退出：锁是转发 hook 判活
+	// 的依据，没有锁的实例会让 hook 误判"没在运行"而漏转发。
+	runLock, err := AcquireRunLock(*flagConfig, DefaultRunLockDir())
+	if err != nil {
+		if errors.Is(err, errLockBusy) {
+			fmt.Fprintln(os.Stderr, "已有同配置的远程助手在运行，本次启动退出。")
+		} else {
+			fmt.Fprintln(os.Stderr, "运行锁获取失败："+err.Error())
+		}
+		return 1
+	}
+	defer runLock.Release()
+
 	// 启动打印版本与白名单（票 02 验收）：排障时第一时间对得上代理与
 	// CLI 的版本、代理认得的目录。
 	fmt.Printf("hermes-agent %s\n", agentVersion)
@@ -120,6 +137,11 @@ func run() int {
 		return 1
 	}
 	fmt.Printf("claude version: %s\n", versionLine)
+
+	// 票 69：收件箱快路按版本门禁（≥ 2.1.234 原生 Windows；不够的 claude
+	// 既不导出收件箱地址也不认识 crossSessionInbound）。不够时条目自然不会
+	// 被 hook 记下，投递照旧退回 hook 通道。
+	inboxAccept := versionAtLeast(versionLine, MinInboxClaudeVersion)
 
 	// 票 66：第一次启动问一次要不要把 Hermes 的 hook 加进 Claude Code。
 	exe, _ := os.Executable()
@@ -174,6 +196,11 @@ func run() int {
 		pairSessPath = DefaultPairSessionFile()
 	}
 
+	// 票 69：按意愿把本配置的 hook 加回（锁已持有；此后到连接循环之间没有
+	// return 1 的启动失败路径——加回之后再退出不会留下"条目在、远程助手
+	// 不在"的窗口）。已经是最新就不写、不备份；失败只写一行、照常启动。
+	restoreHooksOnStart(hooksLifecycleInput{ConfigPath: *flagConfig, Config: cfg, Exe: exe, Getenv: os.Getenv}, os.Stdout, os.Stderr)
+
 	// 急停轮询（票 23）：哨兵出现即打断会话并进入拒绝态。
 	manager := NewSessionManager(SessionConfig{
 		Folders:     cfg.Folders,
@@ -189,6 +216,8 @@ func run() int {
 		Pairing:     &PairSessionFile{path: pairSessPath},
 		// 票 58：可选模型与推理强度清单（本机权威；升级/新增条目重启生效）。
 		Models: cfg.Models,
+		// 票 69：收件箱快路。InboxDir 留空用缺省 ~/.hermes-agent/inbox。
+		InboxAccept: inboxAccept,
 	})
 	manager.cfg.Security.PauseFile = pauseFile
 
@@ -253,6 +282,10 @@ func run() int {
 	case <-time.After(shutdownGrace):
 	}
 	manager.Shutdown(shutdownGrace)
+	// 票 69：正常退出撤掉本配置的 hook 条目（先停子进程再撤；锁仍持有——
+	// 撤除期间转发 hook 仍能看到"在运行"，最后随 run 返回释放锁）。撤不掉
+	// 只写一行 stderr、退出码不变，留下的条目由转发 hook 的探测兜住。
+	removeHooksOnExit(hooksLifecycleInput{ConfigPath: *flagConfig, Config: cfg, Exe: exe, Getenv: os.Getenv}, os.Stderr)
 	return 0
 }
 

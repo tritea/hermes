@@ -117,22 +117,31 @@ security:
 
 **只读跟随（票 65）**：本机对话与可续开列表里电脑上的条目不必接管也能只读跟随（`POST /agent/sessions/follow`；票 68 起点开电脑上的条目或“在网页上继续”时调用，界面不再有单独的“看进展”按钮），内容落在只读跟随行上；清理规则：关联了本机行的跟随行与原本机行同寿（本机行到期时一并删除），没有关联的跟随行按普通已结束会话的规则到期删除（重新打开电脑上的条目时重建行并重新同步尾部），已接管的行回归普通规则。
 
-### 接入 hook（推荐，票 66）
+### 接入 hook（推荐，票 66；hook 随远程助手启停，票 69）
 
-让这台电脑上的 Claude Code 会话把 hook 事件报给 Hermes，同时不让范围外的对话离开电脑：不再需要手工把模板合并进 Claude Code 的设置，由 `hermes-agent --hooks add` 把四条命令型 hook（`UserPromptSubmit`、`PermissionRequest`、`Stop`、`SessionEnd`）合并进用户级设置文件，命令指向本机 `hermes-agent` 可执行文件的绝对路径，经 `hermes-agent --config <agent.yaml> hook <event>` 判断后再转发到 `/api/v1/hooks/{event}`。
+让这台电脑上的 Claude Code 会话把 hook 事件报给 Hermes，同时不让范围外的对话离开电脑：不再需要手工把模板合并进 Claude Code 的设置，由 `hermes-agent --hooks add` 把四条命令型 hook（`UserPromptSubmit`、`PermissionRequest`、`Stop`、`SessionEnd`）合并进用户级设置文件，命令指向本机 `hermes-agent` 可执行文件的绝对路径（带本份 `--config`），经 `hermes-agent --config <agent.yaml> hook <event>` 判断后再转发到 `/api/v1/hooks/{event}`。
 
 1. 在网页创建一把 **hooks 用途**的接入码。
 2. 配置接入码：写进 `agent.yaml` 的 `hooks.token`，或运行 `--hooks add` 时按提示粘贴（写进 `hooks.token_file`，缺省 `~/.hermes-agent/hooks_token`，0600）。两处都不打印、不进日志、不进审计，也不会写进 Claude Code 的设置文件。
-3. 运行 `hermes-agent --config <agent.yaml> --hooks add`：交互终端先打印目标文件、备份位置与要加的条目，等一行 `y`/`yes` 确认后才写；stdin 不是终端时须加 `--yes`，否则只打印计划并退出码 2。目标文件是 `CLAUDE_CONFIG_DIR` 非空时的 `<CLAUDE_CONFIG_DIR>/settings.json`，否则 `~/.claude/settings.json`（不存在则新建）。只增删自己那几段（`command` 指向 `hermes-agent` 且 `args` 含 `hook` 的条目），其余键原样保留——整份文件按规范格式重排，原件先备份到 `~/.hermes-agent/backups/claude-settings.<YYYYMMDD-HHMMSS>.json`（0600，目录 0700），再以同目录临时文件 + rename 原子写入。
-4. `hermes-agent --config <agent.yaml> --hooks status` 看状态：已加/未加（每个事件的条目数）、条目指向的可执行文件在不在（路径变了会提示重跑 `add`）、接入码是否已配置及其来源、允许的文件夹清单。`--hooks remove` 只删自己的条目（交互确认，非交互加 `--yes`）。`--hooks add/remove/status` 不需要代理 Token、不连服务器。
+3. 运行 `hermes-agent --config <agent.yaml> --hooks add`：交互终端先打印目标文件、备份位置与要加的条目，等一行 `y`/`yes` 确认后才写；stdin 不是终端时须加 `--yes`，否则只打印计划并退出码 2。目标文件是 `CLAUDE_CONFIG_DIR` 非空时的 `<CLAUDE_CONFIG_DIR>/settings.json`，否则 `~/.claude/settings.json`（不存在则新建）。只增删自己的四条（命令串指向本机 `hermes-agent` 且 `--config` 与本次配置相同；票 69 起按配置区分，其他配置或其他工具的条目一概不碰），其余键原样保留——整份文件按规范格式重排，原件先备份到 `~/.hermes-agent/backups/claude-settings.<YYYYMMDD-HHMMSS>.json`（0600，目录 0700），再以同目录临时文件 + rename 原子写入；备份目录只保留最近 10 份。真的写入了设置文件就记录用户意愿（`~/.hermes-agent/hooks_setup.json`，票 69 起按配置路径分键）：`--hooks add` 记“同意”，`--hooks remove` 记“不同意”，首次启动的询问也记。
+4. `hermes-agent --config <agent.yaml> --hooks status` 看状态：已加/未加（每个事件的条目数，只数本配置的）、条目指向的可执行文件在不在（路径变了会提示重跑 `add`）、接入码是否已配置及其来源、允许的文件夹清单；末尾两行是运行状态（`运行状态: 运行中` / `运行状态: 未运行`，运行锁探测，帮用户分清“条目在但没上报”是远程助手没在运行）与其他配置的 Hermes 条目计数。`--hooks remove` 只删本配置的条目（交互确认，非交互加 `--yes`）。`--hooks add/remove/status` 不需要代理 Token、不连服务器。
 5. 没有接入码时 `--hooks add` 不写条目（否则每个事件都会转发出一次失败）：交互时提示粘贴并校验 `hermes_` 前缀，非交互时退出码 2 并说明去网页创建。设置文件带注释、尾逗号等不是严格 JSON 的内容时不硬改：退出码 2，打印四条配置让用户手工粘贴。
+
+**hook 随远程助手启停（票 69，ADR-0019）**：
+
+- **正常退出撤掉，启动按意愿加回**：远程助手正常退出（Ctrl+C、被系统正常结束）时，先停掉自己起的对话，再把本配置的四条条目从设置文件里撤掉（其他 hook 不动）；下次启动时按意愿记录加回——记录说“同意”且接入码在才加，条目已是最新就不写、不产生备份。票 66 时期手工 `--hooks add` 留下的条目视同已同意，补记意愿、不再询问。
+- **异常退出由运行锁兜住**：崩溃、被任务管理器强制结束、断电、Windows 关窗口/注销/关机都来不及撤除，条目会留在设置文件里。转发 hook 被拉起时先探测运行锁（`~/.hermes-agent/locks/<配置路径哈希>.lock`，运行中的远程助手独占持有，进程一消失由操作系统释放）：锁没被持有就是没在运行——不上报、不连服务器，stderr 一行说明后直接放行（退出码 0）；判断不出照常转发。下次启动加回时命中“已是最新”，不写设置文件。
+- **撤掉之后受影响的是什么**：远程助手自己起的对话不受影响（先在 3 秒内停掉，且带标记不上报）。用户自己开的对话在远程助手退出后不再经过 Hermes——审批卡回到 Claude Code 自己的弹窗、值守不再挂起、已排队的留话等远程助手下次启动后那个会话再结束一轮才送达；进行中的转发请求由独立的转发进程完成、不打断。
+- **同一配置防重复启动**：锁按配置路径算，同配置再起一个会打印“已有同配置的远程助手在运行”并退出；不同配置可以各跑各的——条目与锁都按配置分，一份退出只撤自己配置的条目，碰不到另一份的。
 
 规矩：
 
 - **只对允许的文件夹生效**：转发 hook 按 hook 输入的 `cwd`（缺失用 `CLAUDE_PROJECT_DIR`）与 `agent.yaml` 的 `folders` 比对（与服务器、代理同一把尺子），范围外不联网、不落审计，本机照常弹窗。远程助手自己起的会话带 `HERMES_AGENT_SESSION=1` 标记，转发时直接放行、不重复上报。
 - 转发失败（Hermes 不可达、超时、非 2xx、回应不是 JSON 对象）一律放行、不重试，记本机审计 `hook.relay_failed` 与 stderr 一行；退出码恒为 0，不会拦住 Claude Code 的调用。
-- 第一次启动时如果没有加过 hook 也没有记录过选择，交互终端会问一次要不要接入（选择记在 `~/.hermes-agent/hooks_setup.json`）；stdin 不是终端时只打印一句提示，不写记录。
+- **远程助手没在运行时不上报**（票 69）：见上面的运行锁。审批卡、值守挂起、留话的送达都只在远程助手运行时可用；范围外的对话不受影响，本机照常弹窗。
+- 第一次启动时如果没有加过 hook 也没有记录过选择，交互终端会问一次要不要接入（选择记在 `~/.hermes-agent/hooks_setup.json`，票 69 起按配置路径分键）；stdin 不是终端时只打印一句提示，不写记录。
 - 范围内的会话一经上报，服务器会自动为它建/复用只读跟随行（票 66 方案 E），不用在网页上点“看进展”。
+- **已知限制（票 69）**：两台远程助手的允许的文件夹重叠时，同一条对话的同一事件会被各转发一次、服务器按接入码各记一行（不去重）：入口记录、提醒、审批卡都可能出现两份。部署时不要让两台远程助手的允许的文件夹重叠；要真正解决（服务器去重）另立票。
 
 `agent.yaml` 的 `hooks` 段：
 
@@ -144,6 +153,8 @@ hooks:
 security:
   server_fingerprint: ""      # 可选：私有 CA/自签证书时填 SHA-256 指纹做钉扎
 ```
+
+**立即送达与自动接收（票 69）**：插话经 Claude Code 的会话收件箱立即送达，要求电脑上的 Claude Code ≥ 2.1.234（原生 Windows 的门槛；macOS/Linux 是 2.1.224）。版本不够或拿不到收件箱地址时自动退回“一轮结束时送达”，界面如实显示；要启用就在电脑上跑 `claude --version` 核对，不够由用户自己升级（Hermes 不代劳）。“自动接收”只对远程助手自己起的对话生效：并进它起进程时那份只对该进程生效的临时设置，不写这台电脑的任何设置文件；用户自己开的窗口不带这份设置。无论哪边，收件箱消息都不能替用户批准权限，该弹的权限确认照常弹。
 
 ### 通道：TLS 与证书指纹
 
@@ -163,7 +174,7 @@ hermes-agent --pause    # 一键急停：运行中的代理立即拒绝远程指
 hermes-agent --resume   # 解除急停
 ```
 
-急停不需要 `--server`/`--token`，代理没在跑也能预先布防；代理以入口门 + 1 秒轮询察觉哨兵文件。每次远程发起的动作（建会话/发消息——票 68 起也可落在只读跟随行上/续开/打断/停止/权限请求与决策/本机策略拒绝/急停/插话的入口门 `instruction.interject`，票 67）与跟随动作（本机窗口批次 `watch.foreign_write`、尾部同步 `follow.sync`、上下文旧了的重启 `follow.relaunch`、转发 hook 把带指令的 Stop 回应交给 Claude Code `hook.instruction_delivered`，票 67）都追加写入本机审计文件 `~/.hermes-agent/audit.jsonl`（仅追加、0600），来源 IP 由服务器透传。
+急停不需要 `--server`/`--token`，代理没在跑也能预先布防；代理以入口门 + 1 秒轮询察觉哨兵文件。每次远程发起的动作（建会话/发消息——票 68 起也可落在只读跟随行上/续开/打断/停止/权限请求与决策/本机策略拒绝/急停/插话的入口门 `instruction.interject`，票 67）与跟随动作（本机窗口批次 `watch.foreign_write`、尾部同步 `follow.sync`、上下文旧了的重启 `follow.relaunch`、转发 hook 把带指令的 Stop 回应交给 Claude Code `hook.instruction_delivered`，票 67；插话的收件箱投递尝试 `instruction.deliver`——记走了收件箱还是退回 hook 通道及原因，不含地址、令牌与正文，票 69）都追加写入本机审计文件 `~/.hermes-agent/audit.jsonl`（仅追加、0600），来源 IP 由服务器透传。
 
 ### 设备配对与签名门禁（票 24）
 

@@ -398,7 +398,15 @@ func (s *securitySpawn) cleanup() {
 //     收缩为只读集合）
 //   - deny 里的裸工具名 → --disallowedTools（模型侧不可见，不会生成 tool_use；
 //     命令模式规则留在 settings deny——disallowedTools 只认裸名）
-func buildSecuritySpawn(sec SecurityConfig) (*securitySpawn, error) {
+//
+// 票 69：inboxAccept 为真时给这份只对该进程生效的 --settings 并入
+// "crossSessionInbound": "accept"——远程助手自己起的对话自动接收网页插话的
+// 收件箱消息（官方文档对无人值守的 -p 会话的要求），只影响这份临时文件，
+// 不写用户级/项目级设置，用户自己开的窗口不受影响。并键的理由按版本门：
+// 低于 MinInboxClaudeVersion 的 claude 二进制里没有这个键，遇到不认识的
+// 设置项会怎样未核实，main 按 versionAtLeast(versionLine, MinInboxClaudeVersion)
+// 算好才传真。
+func buildSecuritySpawn(sec SecurityConfig, inboxAccept bool) (*securitySpawn, error) {
 	sec = sec.Resolved()
 	mcpIsolated := len(sec.MCP) == 0
 	spawn := &securitySpawn{}
@@ -410,10 +418,15 @@ func buildSecuritySpawn(sec SecurityConfig) (*securitySpawn, error) {
 		spawn.args = append(spawn.args, "--strict-mcp-config")
 	}
 
-	needSettings := len(sec.AlwaysAsk) > 0 || len(sec.Deny) > 0 || mcpIsolated
+	// 票 69：inboxAccept 单独成立也要生成设置文件（否则 MCP 显式清单且没有
+	// ask/deny 时 sec.args 为空，收件箱的 accept 就没地方放）。
+	needSettings := len(sec.AlwaysAsk) > 0 || len(sec.Deny) > 0 || mcpIsolated || inboxAccept
 	if needSettings {
 		settings := map[string]any{
 			"disableClaudeAiConnectors": true,
+		}
+		if inboxAccept {
+			settings["crossSessionInbound"] = "accept"
 		}
 		perms := map[string]any{}
 		if len(sec.AlwaysAsk) > 0 {

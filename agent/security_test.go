@@ -256,7 +256,7 @@ func TestDenyHit(t *testing.T) {
 // observe 只留只读工具；deny 裸名走 --disallowedTools。cleanup 删临时目录。
 func TestBuildSecuritySpawn(t *testing.T) {
 	t.Run("默认配置：MCP 隔离 + settings ask", func(t *testing.T) {
-		spawn, err := buildSecuritySpawn(SecurityConfig{}.Resolved())
+		spawn, err := buildSecuritySpawn(SecurityConfig{}.Resolved(), false)
 		require.NoError(t, err)
 		require.NotNil(t, spawn)
 		defer spawn.cleanup()
@@ -289,7 +289,7 @@ func TestBuildSecuritySpawn(t *testing.T) {
 	})
 
 	t.Run("observe 模式收窄到只读工具", func(t *testing.T) {
-		spawn, err := buildSecuritySpawn(SecurityConfig{Mode: SecurityModeObserve}.Resolved())
+		spawn, err := buildSecuritySpawn(SecurityConfig{Mode: SecurityModeObserve}.Resolved(), false)
 		require.NoError(t, err)
 		defer spawn.cleanup()
 		idx := indexOf(spawn.args, "--tools")
@@ -300,7 +300,7 @@ func TestBuildSecuritySpawn(t *testing.T) {
 	t.Run("deny 裸名进 disallowedTools，模式规则不进", func(t *testing.T) {
 		spawn, err := buildSecuritySpawn(SecurityConfig{
 			Deny: []string{"Bash", "Bash(git push)", "Tool(WebFetch)"},
-		}.Resolved())
+		}.Resolved(), false)
 		require.NoError(t, err)
 		defer spawn.cleanup()
 		idx := indexOf(spawn.args, "--disallowedTools")
@@ -309,7 +309,7 @@ func TestBuildSecuritySpawn(t *testing.T) {
 	})
 
 	t.Run("MCP 显式清单不隔离", func(t *testing.T) {
-		spawn, err := buildSecuritySpawn(SecurityConfig{MCP: []string{"docs"}}.Resolved())
+		spawn, err := buildSecuritySpawn(SecurityConfig{MCP: []string{"docs"}}.Resolved(), false)
 		require.NoError(t, err)
 		defer spawn.cleanup()
 		assert.NotContains(t, spawn.args, "--strict-mcp-config")
@@ -504,4 +504,53 @@ func joinColons(hexStr string) string {
 		parts = append(parts, hexStr[i:i+2])
 	}
 	return strings.Join(parts, ":")
+}
+
+// TestBuildSecuritySpawn_InboxSettingsKey 票 69：inboxAccept 真 → 这份只对
+// 该进程生效的 --settings 含 crossSessionInbound=accept，且 MCP 显式清单
+// （本来不生成设置文件）时也生成；假 → 不含该键、MCP 显式清单时仍不生成。
+func TestBuildSecuritySpawn_InboxSettingsKey(t *testing.T) {
+	t.Run("真：默认配置并入 accept", func(t *testing.T) {
+		spawn, err := buildSecuritySpawn(SecurityConfig{}.Resolved(), true)
+		require.NoError(t, err)
+		require.NotNil(t, spawn)
+		defer spawn.cleanup()
+		idx := indexOf(spawn.args, "--settings")
+		require.GreaterOrEqual(t, idx, 0)
+		raw, err := os.ReadFile(spawn.args[idx+1])
+		require.NoError(t, err)
+		var settings map[string]any
+		require.NoError(t, json.Unmarshal(raw, &settings))
+		assert.Equal(t, "accept", settings["crossSessionInbound"])
+		assert.Equal(t, true, settings["disableClaudeAiConnectors"])
+	})
+
+	t.Run("真：MCP 显式清单也生成设置文件", func(t *testing.T) {
+		spawn, err := buildSecuritySpawn(SecurityConfig{MCP: []string{"docs"}}.Resolved(), true)
+		require.NoError(t, err)
+		require.NotNil(t, spawn)
+		defer spawn.cleanup()
+		assert.NotContains(t, spawn.args, "--strict-mcp-config", "显式清单不隔离")
+		idx := indexOf(spawn.args, "--settings")
+		require.GreaterOrEqual(t, idx, 0, "只为并 accept 键也生成设置文件")
+		raw, err := os.ReadFile(spawn.args[idx+1])
+		require.NoError(t, err)
+		var settings map[string]any
+		require.NoError(t, json.Unmarshal(raw, &settings))
+		assert.Equal(t, "accept", settings["crossSessionInbound"])
+	})
+
+	t.Run("假：不含该键", func(t *testing.T) {
+		spawn, err := buildSecuritySpawn(SecurityConfig{}.Resolved(), false)
+		require.NoError(t, err)
+		defer spawn.cleanup()
+		idx := indexOf(spawn.args, "--settings")
+		require.GreaterOrEqual(t, idx, 0)
+		raw, err := os.ReadFile(spawn.args[idx+1])
+		require.NoError(t, err)
+		var settings map[string]any
+		require.NoError(t, json.Unmarshal(raw, &settings))
+		_, has := settings["crossSessionInbound"]
+		assert.False(t, has, "版本不够不加键")
+	})
 }

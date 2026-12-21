@@ -47,7 +47,7 @@ describe('ChatTimelineRow 的插话气泡四态（票 67）', () => {
     expect(wrapper.emitted('revoke')).toEqual([['ins-1']])
   })
 
-  it('已送达按途径分两句：turn_end 与 followup；终态没有撤销', () => {
+  it('已送达按途径分句：inbox（票 69）/turn_end/followup；终态没有撤销', () => {
     const turnEnd = mountRow(interjectItem({ status: 'delivered', delivered_via: 'turn_end', delivered_at: '2026-12-20T10:05:00Z' }).item)
     expect(turnEnd.find('[data-testid="chat-interject-status"]').text()).toBe('已送达：电脑上的对话接着做了')
     expect(turnEnd.find('[data-testid="chat-interject-revoke"]').exists()).toBe(false)
@@ -55,6 +55,10 @@ describe('ChatTimelineRow 的插话气泡四态（票 67）', () => {
     const followup = mountRow(interjectItem({ status: 'delivered', delivered_via: 'followup', delivered_at: '2026-12-20T10:05:00Z' }).item)
     expect(followup.find('[data-testid="chat-interject-status"]').text()).toBe('已送达：电脑上的对话按这句话继续了')
     expect(followup.find('[data-testid="chat-interject-revoke"]').exists()).toBe(false)
+
+    const inbox = mountRow(interjectItem({ status: 'delivered', delivered_via: 'inbox', delivered_at: '2026-12-20T10:05:00Z' }).item)
+    expect(inbox.find('[data-testid="chat-interject-status"]').text()).toBe('已立即送达：电脑上的对话马上就会看到')
+    expect(inbox.find('[data-testid="chat-interject-revoke"]').exists()).toBe(false)
   })
 
   it('已撤销与已过期各自成键；未知状态回退“排队中”文案但不给撤销', () => {

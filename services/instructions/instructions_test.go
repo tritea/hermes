@@ -100,6 +100,56 @@ func TestCreateExpiresAtFromSettings(t *testing.T) {
 	assert.True(t, row.ExpiresAt.Equal(h.Clock.Now().Add(72*time.Hour)))
 }
 
+// TestCreateDeliveredViaInbox 票 69 的立即送达建行：行跳过排队直接以已送达
+// 插入（status=delivered、delivered_via=inbox、delivered_event_id 为空、
+// on_stop=true、来源 web），同一事务恰发一条 instruction.updated 且载荷就是
+// 已送达（气泡不先"排队中"再跳）；已送达的行不再被事件认领带走（
+// queued ──▶ delivered(via=inbox) 不经过 ClaimForDelivery）；归属与正文校验
+// 同 CreateWithDelivery。
+func TestCreateDeliveredViaInbox(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+
+	row, err := h.Svc.CreateDeliveredViaInbox(ctx, h.UserID, h.SessionID, "电脑上马上继续")
+	require.NoError(t, err)
+	assert.Equal(t, model.InstructionStatusDelivered, row.Status)
+	assert.Equal(t, model.InstructionDeliveredViaInbox, row.DeliveredVia)
+	require.NotNil(t, row.DeliveredAt)
+	assert.True(t, row.DeliveredAt.Equal(h.Clock.Now()), "送达时机记收件箱路径的当下")
+	assert.Empty(t, row.DeliveredEventID, "没有入口事件")
+	assert.True(t, row.OnStop, "与插话的排队建行同形：on_stop=true")
+	assert.False(t, row.OnPrompt)
+	assert.Equal(t, model.InstructionViaWeb, row.CreatedVia)
+	assert.Equal(t, h.UserID, row.UserID)
+	assert.Equal(t, h.SessionID, row.ClaudeSessionID)
+	assert.Equal(t, "电脑上马上继续", string(row.Body))
+
+	// 事件流恰一条 instruction.updated，载荷状态就是已送达。
+	events := h.instructionEvents(t, h.UserID)
+	require.Len(t, events, 1)
+	assert.Equal(t, row.ID, events[0].RefID)
+	assert.Equal(t, model.InstructionStatusDelivered, events[0].Payload["status"])
+	assert.Equal(t, model.InstructionDeliveredViaInbox, events[0].Payload["delivered_via"])
+
+	// 之后的 Stop 认领带不走它：它不在排队，AcceptsDelivery 也不认 inbox。
+	res, err := h.Svc.ClaimForDelivery(ctx, h.UserID, h.SessionID,
+		model.InstructionDeliveredViaTurnEnd, "stop-evt-1")
+	require.NoError(t, err)
+	assert.Empty(t, res.Delivered, "已送达的指令不会被事件二次带走")
+
+	// 归属与正文校验同 CreateWithDelivery：404 与 400。
+	_, err = h.Svc.CreateDeliveredViaInbox(ctx, h.OtherID, h.SessionID, "x")
+	requireError404(t, err, "非属主的会话按不存在处理")
+	_, err = h.Svc.CreateDeliveredViaInbox(ctx, h.UserID, "missing-session", "x")
+	requireError404(t, err)
+	_, err = h.Svc.CreateDeliveredViaInbox(ctx, h.UserID, h.SessionID, "  ")
+	require.Error(t, err)
+	var e *services.Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, 400, e.Status)
+	assert.Equal(t, model.CodeValidationFailed, e.Code)
+}
+
 // TestList FIFO 与懒惰过期：读路径顺带把超过有效期的排队指令登记为 expired。
 func TestList(t *testing.T) {
 	h := start(t)

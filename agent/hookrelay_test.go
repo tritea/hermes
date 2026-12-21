@@ -167,11 +167,12 @@ func TestHookRelay_ForwardsVerbatim(t *testing.T) {
 			cfgPath, _ := writeRelayTestConfig(t, srv.URL, []string{inside}, "hermes_x")
 			var stdout, stderr strings.Builder
 			code := runHookRelay(relayInput{
-				Args:   relayArgs(cfgPath, tc.arg),
-				Stdin:  strings.NewReader(body),
-				Stdout: &stdout,
-				Stderr: &stderr,
-				Getenv: envLookup(nil),
+				Args:      relayArgs(cfgPath, tc.arg),
+				Stdin:     strings.NewReader(body),
+				Stdout:    &stdout,
+				Stderr:    &stderr,
+				Getenv:    envLookup(nil),
+				ProbeLock: heldStub,
 			})
 			assert.Equal(t, 0, code)
 			assert.Equal(t, http.MethodPost, gotMethod)
@@ -197,7 +198,7 @@ func TestHookRelay_FailureIsEmptyAndAudited(t *testing.T) {
 		var stdout, stderr strings.Builder
 		code := runHookRelay(relayInput{
 			Args: relayArgs(cfgPath, "stop"), Stdin: strings.NewReader(input),
-			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil),
+			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil), ProbeLock: heldStub,
 		})
 		assert.Equal(t, 0, code)
 		assert.Empty(t, stdout.String())
@@ -220,7 +221,7 @@ func TestHookRelay_FailureIsEmptyAndAudited(t *testing.T) {
 		var stdout, stderr strings.Builder
 		code := runHookRelay(relayInput{
 			Args: relayArgs(cfgPath, "stop"), Stdin: strings.NewReader(input),
-			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil),
+			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil), ProbeLock: heldStub,
 			Timeout: 50 * time.Millisecond,
 		})
 		assert.Equal(t, 0, code)
@@ -240,7 +241,7 @@ func TestHookRelay_FailureIsEmptyAndAudited(t *testing.T) {
 		var stdout, stderr strings.Builder
 		code := runHookRelay(relayInput{
 			Args: relayArgs(cfgPath, "stop"), Stdin: strings.NewReader(input),
-			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil),
+			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil), ProbeLock: heldStub,
 		})
 		assert.Equal(t, 0, code)
 		assert.Empty(t, stdout.String())
@@ -259,7 +260,7 @@ func TestHookRelay_FailureIsEmptyAndAudited(t *testing.T) {
 			var stdout, stderr strings.Builder
 			code := runHookRelay(relayInput{
 				Args: relayArgs(cfgPath, "stop"), Stdin: strings.NewReader(input),
-				Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil),
+				Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil), ProbeLock: heldStub,
 			})
 			assert.Equal(t, 0, code)
 			assert.Empty(t, stdout.String())
@@ -296,7 +297,7 @@ func TestHookRelay_CWDFallbackToProjectDir(t *testing.T) {
 			var stdout, stderr strings.Builder
 			code := runHookRelay(relayInput{
 				Args: relayArgs(cfgPath, "user-prompt-submit"), Stdin: strings.NewReader(noCWD),
-				Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(tc.env),
+				Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(tc.env), ProbeLock: heldStub,
 			})
 			assert.Equal(t, 0, code)
 			assert.Equal(t, tc.want, hits.Load())
@@ -334,11 +335,12 @@ func TestHookRelay_ServerURLOrths(t *testing.T) {
 	cfgPath, auditPath := writeRelayTestConfig(t, "http://example.com", []string{inside}, "hermes_x")
 	var stdout, stderr strings.Builder
 	code := runHookRelay(relayInput{
-		Args:   relayArgs(cfgPath, "stop"),
-		Stdin:  strings.NewReader(hookInputJSON(t, map[string]any{"cwd": inside})),
-		Stdout: &stdout,
-		Stderr: &stderr,
-		Getenv: envLookup(nil),
+		Args:      relayArgs(cfgPath, "stop"),
+		Stdin:     strings.NewReader(hookInputJSON(t, map[string]any{"cwd": inside})),
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+		Getenv:    envLookup(nil),
+		ProbeLock: heldStub,
 	})
 	assert.Equal(t, 0, code)
 	assert.Empty(t, stdout.String())
@@ -370,7 +372,7 @@ func TestHookRelay_AlwaysExitZero(t *testing.T) {
 			var stdout, stderr strings.Builder
 			code := runHookRelay(relayInput{
 				Args: tc.args, Stdin: strings.NewReader(tc.stdin),
-				Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil),
+				Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil), ProbeLock: heldStub,
 			})
 			assert.Equal(t, 0, code)
 			assert.Empty(t, stdout.String())
@@ -417,7 +419,7 @@ func subtestRelayDelivery(t *testing.T, inside, input, event, response string, w
 		var stdout, stderr strings.Builder
 		code := runHookRelay(relayInput{
 			Args: relayArgs(cfgPath, event), Stdin: strings.NewReader(input),
-			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil),
+			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil), ProbeLock: heldStub,
 		})
 		assert.Equal(t, 0, code)
 		assert.Equal(t, response, stdout.String(), "回应照常原样写 stdout")
@@ -456,7 +458,9 @@ func TestHookRelay_DeliveredAuditDoesNotDelayStdout(t *testing.T) {
 		go func() {
 			done <- runHookRelayGuarded(relayInput{
 				Args: relayArgs(cfgPath, "stop"), Stdin: strings.NewReader(input),
-				Stdout: &out, Stderr: &stderr, Getenv: envLookup(nil),
+				Stdout: &out, Stderr: &stderr, Getenv: envLookup(nil), ProbeLock: heldStub,
+				// 票 69 审查修复 2：guarded 入口会填真实缺省目录，测试显式隔离。
+				InboxDir: t.TempDir(), LockDir: t.TempDir(),
 				Audit: func(cfg relayConfig, action, detail, reason string) error {
 					close(entered)
 					<-release
@@ -488,7 +492,8 @@ func TestHookRelay_DeliveredAuditDoesNotDelayStdout(t *testing.T) {
 		var stdout, stderr strings.Builder
 		code := runHookRelayGuarded(relayInput{
 			Args: relayArgs(cfgPath, "stop"), Stdin: strings.NewReader(input),
-			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil),
+			Stdout: &stdout, Stderr: &stderr, Getenv: envLookup(nil), ProbeLock: heldStub,
+			InboxDir: t.TempDir(), LockDir: t.TempDir(),
 			Audit: func(cfg relayConfig, action, detail, reason string) error {
 				return errors.New("审计盘已满")
 			},
@@ -532,6 +537,8 @@ func TestHookRelay_PanicRecovered(t *testing.T) {
 		Stdout: &stdout,
 		Stderr: &stderr,
 		Getenv: func(string) string { panic("boom") },
+		// 票 69 审查修复 2：guarded 入口会填真实缺省目录，测试显式隔离。
+		InboxDir: t.TempDir(), LockDir: t.TempDir(),
 	})
 	assert.Equal(t, 0, code)
 	assert.Empty(t, stdout.String(), "panic 时不写 stdout")
@@ -556,11 +563,12 @@ func TestHookRelay_RedirectIsFailure(t *testing.T) {
 	cfgPath, auditPath := writeRelayTestConfig(t, redirector.URL, []string{inside}, "hermes_x")
 	var stdout, stderr strings.Builder
 	code := runHookRelay(relayInput{
-		Args:   relayArgs(cfgPath, "stop"),
-		Stdin:  strings.NewReader(hookInputJSON(t, map[string]any{"cwd": inside})),
-		Stdout: &stdout,
-		Stderr: &stderr,
-		Getenv: envLookup(nil),
+		Args:      relayArgs(cfgPath, "stop"),
+		Stdin:     strings.NewReader(hookInputJSON(t, map[string]any{"cwd": inside})),
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+		Getenv:    envLookup(nil),
+		ProbeLock: heldStub,
 	})
 	assert.Equal(t, 0, code)
 	assert.Empty(t, stdout.String())
@@ -602,11 +610,12 @@ func TestHookRelay_RelativePathsResolveAgainstConfigDir(t *testing.T) {
 
 	var stdout, stderr strings.Builder
 	code := runHookRelay(relayInput{
-		Args:   relayArgs(cfgPath, "stop"),
-		Stdin:  strings.NewReader(hookInputJSON(t, map[string]any{"cwd": inside})),
-		Stdout: &stdout,
-		Stderr: &stderr,
-		Getenv: envLookup(nil),
+		Args:      relayArgs(cfgPath, "stop"),
+		Stdin:     strings.NewReader(hookInputJSON(t, map[string]any{"cwd": inside})),
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+		Getenv:    envLookup(nil),
+		ProbeLock: heldStub,
 	})
 	assert.Equal(t, 0, code)
 	assert.Equal(t, int32(1), hits.Load(), "相对 token_file 按配置目录读到接入码")
@@ -637,11 +646,12 @@ func TestHookRelay_RelativeAuditWithInlineToken(t *testing.T) {
 
 	var stdout, stderr strings.Builder
 	code := runHookRelay(relayInput{
-		Args:   relayArgs(cfgPath, "stop"),
-		Stdin:  strings.NewReader(hookInputJSON(t, map[string]any{"cwd": inside})),
-		Stdout: &stdout,
-		Stderr: &stderr,
-		Getenv: envLookup(nil),
+		Args:      relayArgs(cfgPath, "stop"),
+		Stdin:     strings.NewReader(hookInputJSON(t, map[string]any{"cwd": inside})),
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+		Getenv:    envLookup(nil),
+		ProbeLock: heldStub,
 	})
 	assert.Equal(t, 0, code)
 	entries := readAuditLog(t, filepath.Join(cfgDir, "rel-audit-inline.jsonl"))

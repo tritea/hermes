@@ -14,9 +14,21 @@ describe('ChatInterjectComposer（票 67）', () => {
     expect(wrapper.find('[data-testid="interject-input"] textarea').attributes('placeholder')).toBe('留一句话给电脑上的对话')
     const note = wrapper.find('[data-testid="interject-note"]')
     expect(note.exists()).toBe(true)
-    expect(note.text()).toBe('电脑上这一轮正在跑，结束时带给它；进行中的一轮插不进')
+    // 票 69：说明改成对两条通道（立即送达 / 一轮结束）都成立的说法。
+    expect(note.text()).toBe('电脑上这一轮正在跑：能立即送到的会在它下一步动作前收到，送不到的结束时带给它')
     expect(note.attributes('id')).toBe('interject-note')
     expect(wrapper.find('[data-testid="interject-input"]').attributes('aria-describedby')).toBe('interject-note')
+  })
+
+  // 票 69：次要说明行（留的话不能替你批准权限）按 hintKey 渲染，空串不渲染。
+  it('hintKey 渲染次要说明行；为空串不渲染', () => {
+    const wrapper = mountComposer({ noteKey: 'chatInterject.noteRunning', hintKey: 'chatInterject.noteNoApproval' })
+    const hint = wrapper.find('[data-testid="interject-hint"]')
+    expect(hint.exists()).toBe(true)
+    expect(hint.text()).toBe('留的话不能替你批准电脑上的权限确认；该弹的确认照常弹')
+
+    const withoutHint = mountComposer({ noteKey: 'chatInterject.noteRunning' })
+    expect(withoutHint.find('[data-testid="interject-hint"]').exists()).toBe(false)
   })
 
   it('noteKey 为空串不渲染说明行，也不关联 aria-describedby', () => {

@@ -25,6 +25,9 @@ func newInterjectManager(t *testing.T, mutate func(*SessionConfig)) (*SessionMan
 	t.Cleanup(func() { _ = audit.Close() })
 	m, up := newTestManager(t, func(c *SessionConfig) {
 		c.Audit = audit
+		// 票 69：收件箱索引目录也钉在临时目录——既有用例的帧带会话键，不
+		// 读真实 HOME 下的 ~/.hermes-agent/inbox（那里没有条目，行为不变）。
+		c.InboxDir = t.TempDir()
 		if mutate != nil {
 			mutate(c)
 		}

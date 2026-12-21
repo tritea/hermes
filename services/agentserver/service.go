@@ -80,9 +80,13 @@ type Config struct {
 
 // InstructionCreator 是指令的入队能力（票 67，接口定义在使用方），由
 // services/instructions.Service 实现。插话固定 on_stop=true、on_prompt=false
-// （ADR-0008 的"下一轮结束"送达）。
+// （ADR-0008 的"下一轮结束"送达）；票 69 起代理回 delivered_via=inbox 时改调
+// CreateDeliveredViaInbox 直接建已送达的指令（立即送达，见 interject.go）。
 type InstructionCreator interface {
 	CreateWithDelivery(ctx context.Context, userID, sessionID, body, via string, onStop, onPrompt bool) (*model.Instruction, error)
+	// CreateDeliveredViaInbox 立即送达的建行（票 69）：status=delivered、
+	// delivered_via=inbox、delivered_event_id 为空、on_stop=true；来源 web。
+	CreateDeliveredViaInbox(ctx context.Context, userID, sessionID, body string) (*model.Instruction, error)
 }
 
 // AuditWriter 是审计日志的写入能力（票 67，接口定义在使用方），由

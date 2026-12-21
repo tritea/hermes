@@ -40,7 +40,27 @@ const (
 	// AgentRejectModelNotAllowed 是代理拒绝词汇里新增的唯一一键：取值不在
 	// 本机清单里（含清单显式关闭“默认”时的 default）。
 	AgentRejectModelNotAllowed = "model_not_allowed"
+	// InterjectDeliveredViaInbox 是 instruction.result 里"已写进收件箱"的
+	// 唯一非空取值（票 69）：服务器按它直接建已送达的指令；其他非空值按空
+	// 处理（照票 67 排队）并记 Warn。与 model.InstructionDeliveredViaInbox
+	// 同值——帧词汇与指令列词汇各归各的文件，两侧对拍用例钉住。
+	InterjectDeliveredViaInbox = "inbox"
 )
+
+// InterjectFallbackReasons 是 instruction.result 里 fallback_reason 的封闭
+// 词汇（票 69，只增不改）：服务器只把它原样记进日志与审计 Meta，不校验、
+// 不解释语义——网页按指令的 status/delivered_via 渲染气泡，退回就是票 67
+// 的"排队中"。不含地址、令牌、错误原文。
+var InterjectFallbackReasons = []string{
+	"hook_only",      // 服务器要求只走 hook 通道（本机行值守挂起中）
+	"no_inbox",       // 这台电脑上没有该会话的收件箱条目（含文件损坏/被删）
+	"folder",         // 条目的 cwd 不在本代理允许的文件夹
+	"owned",          // 本代理对该会话键有存活进程（单写者，票 64 决策 73）
+	"connect_failed", // 连接收件箱管道失败
+	"write_failed",   // 写接收件箱失败
+	"timeout",        // 投递等待超时（总预算 3 秒内没写完）
+	"internal",       // 本机内部错误
+}
 
 // EffortLevels 是推理强度的封闭词汇（顺序即展示顺序）。
 var EffortLevels = []string{"low", "medium", "high", "max"}

@@ -13,6 +13,8 @@ const props = withDefaults(
   defineProps<{
     // 说明行的文案键（chatInterject 命名空间；空串不渲染说明行）。
     noteKey?: string
+    // 次要说明行的文案键（票 69：如“留的话不能替你批准权限”；空串不渲染）。
+    hintKey?: string
     disabled?: boolean
     sending?: boolean
     // 上次成功留话的序号（父层在接口成功后才 +1）：变化即清空草稿。
@@ -20,6 +22,7 @@ const props = withDefaults(
   }>(),
   {
     noteKey: '',
+    hintKey: '',
     disabled: false,
     sending: false,
     clearSignal: 0,
@@ -74,6 +77,10 @@ function send(): void {
     </div>
     <p v-if="props.noteKey !== ''" id="interject-note" class="chat-interject__note" data-testid="interject-note">
       {{ t(props.noteKey) }}
+    </p>
+    <!-- 票 69：次要说明（不能替用户批准权限），跟在状态说明之后。 -->
+    <p v-if="props.hintKey !== ''" class="chat-interject__note" data-testid="interject-hint">
+      {{ t(props.hintKey) }}
     </p>
   </div>
 </template>

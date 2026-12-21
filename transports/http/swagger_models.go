@@ -285,7 +285,7 @@ type InstructionItem struct {
 	OnPrompt     bool    `json:"on_prompt" example:"false"`
 	CreatedAt    string  `json:"created_at"`
 	DeliveredAt  *string `json:"delivered_at"`
-	DeliveredVia string  `json:"delivered_via" example:"prompt_submit" enums:",followup,turn_end,prompt_submit"`
+	DeliveredVia string  `json:"delivered_via" example:"prompt_submit" enums:",followup,turn_end,prompt_submit,inbox"`
 }
 
 // NoticesListDoc 是提醒列表的回应壳（分页 meta 见包络）。

@@ -263,11 +263,12 @@ func TestHooksStatus_ReportsState(t *testing.T) {
 		code := runHooksSwitch(env.switchInput("status", false, false), strings.NewReader(""), &stdout, &stderr)
 		require.Equal(t, 0, code)
 		lines := strings.Split(strings.TrimRight(stdout.String(), "\n"), "\n")
-		require.Len(t, lines, 4, "status 输出四行：%s", stdout.String())
+		require.Len(t, lines, 5, "status 输出五行（票 69 起多一行运行状态）：%s", stdout.String())
 		assert.Contains(t, lines[0], "未加")
 		assert.Contains(t, lines[1], "未配置")
 		assert.Contains(t, lines[2], "接入码: 未配置")
 		assert.Contains(t, lines[3], env.workdir)
+		assert.Contains(t, lines[4], "运行状态: 未运行")
 	})
 
 	t.Run("已加且一致", func(t *testing.T) {
@@ -347,9 +348,11 @@ func TestPromptHooksSetup_AsksOnce(t *testing.T) {
 		assert.Contains(t, stdout.String(), "要不要")
 		raw, err := os.ReadFile(env.choiceFile)
 		require.NoError(t, err)
-		var choice hooksChoice
-		require.NoError(t, json.Unmarshal(raw, &choice))
-		assert.Equal(t, "declined", choice.Choice)
+		var file struct {
+			Configs map[string]hooksChoice `json:"configs"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &file))
+		assert.Equal(t, "declined", file.Configs[normalizeConfigPath(env.cfgPath)].Choice, "declined 按配置分键")
 		_, err = os.Stat(env.settings)
 		assert.True(t, os.IsNotExist(err), "答 N 不写设置")
 
@@ -366,6 +369,8 @@ func TestPromptHooksSetup_AsksOnce(t *testing.T) {
 	t.Run("设置里已有条目不问", func(t *testing.T) {
 		env := newHooksTestEnv(t, "hermes_hooks_secret")
 		var addOut, addErr strings.Builder
+		// 票 69：--hooks add 真写了就记 added（按配置分键）——启动据此知道
+		// 该加回，不再问。
 		require.Equal(t, 0, runHooksSwitch(env.switchInput("add", false, true), strings.NewReader(""), &addOut, &addErr))
 		in := hooksSetupInput{
 			ConfigPath: env.cfgPath, Config: mustRelayConfig(t, env.cfgPath),
@@ -376,7 +381,7 @@ func TestPromptHooksSetup_AsksOnce(t *testing.T) {
 		assert.False(t, asked)
 		assert.NotContains(t, stdout.String(), "要不要")
 		_, err := os.Stat(env.choiceFile)
-		assert.True(t, os.IsNotExist(err))
+		assert.NoError(t, err, "add 已按配置记录 added")
 	})
 
 	t.Run("答 y 后确认写入并记 added", func(t *testing.T) {
@@ -392,9 +397,11 @@ func TestPromptHooksSetup_AsksOnce(t *testing.T) {
 		assert.Len(t, eventHookEntries(t, hooksOf(t, doc), "Stop"), 1)
 		raw, err := os.ReadFile(env.choiceFile)
 		require.NoError(t, err)
-		var choice hooksChoice
-		require.NoError(t, json.Unmarshal(raw, &choice))
-		assert.Equal(t, "added", choice.Choice)
+		var file struct {
+			Configs map[string]hooksChoice `json:"configs"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &file))
+		assert.Equal(t, "added", file.Configs[normalizeConfigPath(env.cfgPath)].Choice, "added 按配置分键")
 	})
 
 	t.Run("取消不写记录下次再问", func(t *testing.T) {
