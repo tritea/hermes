@@ -12,6 +12,17 @@ function read(rel: string): string {
 }
 
 describe('票 55 审查样式契约', () => {
+describe('票 74 侧栏第二层头部不重复安全区', () => {
+  it('窄屏下第二层头部去掉顶部安全区（叠在第一层头部下面）', () => {
+    const src = read('components/ChatSidebar.vue')
+    const block = src.match(/&__level\s*\{([\s\S]*?)\n  \}/)?.[1] ?? ''
+    expect(block).toContain('@media (max-width: 899.98px)')
+    const mq = block.match(/@media \(max-width: 899\.98px\)\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(mq).toContain('height: 52px')
+    expect(mq).toContain('padding-top: 0')
+  })
+})
+
   it('票 55 修订：桌面是单列两级钻取（固定 300px），不再有三栏 grid', () => {
     const src = read('components/ChatSidebar.vue')
     expect(src).not.toContain('chat-sidebar--columns')

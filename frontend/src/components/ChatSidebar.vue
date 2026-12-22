@@ -553,11 +553,17 @@ onMounted(() => {
     display: flex;
     align-items: center;
     gap: var(--sp-1);
-    // 与标题栏同口径：第二层头部出现在列表顶层时同样要避开刘海。
+    // 与标题栏同口径；但窄屏下第二层头部叠在第一层头部下面（票 74）：
+    // 全屏/刘海屏时安全区已由第一层让出，这里不再重复加顶部安全区。
     height: calc(52px + env(safe-area-inset-top, 0px));
     flex: none;
     padding: env(safe-area-inset-top, 0px) var(--sp-2) 0;
     border-bottom: 1px solid var(--border);
+
+    @media (max-width: 899.98px) {
+      height: 52px;
+      padding-top: 0;
+    }
   }
 
   &__back {
