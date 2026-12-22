@@ -1,7 +1,7 @@
-// 统一对话页的工作台用例（票 68 改写票 48 A / 65 / 67 的 hook 只读、看进展、
-// 插话用例）：输入框按“谁在驱动”三选一（留话 / 直接发 / 在网页上继续）、
-// 输入框下方的动作区（在电脑上继续、复制一份继续、离线说明）、看进展与
-// 留话、挂起横幅与结束等待、守卫拒绝文案。共享造数在 test-utils。
+// 统一对话页的插话工作台用例（票 68/73）：所有驱动状态同一个统一输入框，
+// 电脑上在跑/值守挂起时发送走服务器的统一 say 端点，回应带指令即并入
+// 气泡；挂起倒计时与“结束等待”在输入框上方一行（不在消息流顶部）；没有
+// 留话输入框、长说明与底部动作区。共享造数在 test-utils。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount } from '@vue/test-utils'
@@ -10,22 +10,18 @@ import { createPinia, setActivePinia } from 'pinia'
 import ChatWorkspaceView from '@/views/ChatWorkspaceView.vue'
 import { resetChatSidebarCache } from '@/components/chatSidebarCache'
 import { resetOpenGroupCache } from '@/components/useChatOpenGroup'
-import { dispatchEvent } from '@/realtime/wiring'
 import { ApiError } from '@/api/client'
-import { StreamEventType } from '@/api/schema'
 import type { SessionDetail } from '@/api/schema'
 import type { Conversation } from '@/api/conversationSchema'
 import * as endpoints from '@/api/endpoints'
 import { followLocalSession } from '@/api/agentFollow'
 import { interject as interjectApi } from '@/api/agentInterject'
+import { sayConversation } from '@/api/say'
 import { listConversations } from '@/api/agentConversations'
 import {
-  agentMessageEvent,
   detailRow as baseDetailRow,
   flush,
   mountWorkspace,
-  proxyRow,
-  sessionRow,
   stubWide,
 } from '@/test-utils/chatWorkspaceHarness'
 
@@ -55,6 +51,7 @@ vi.mock('@/api/endpoints', () => ({
 
 vi.mock('@/api/agentFollow', () => ({ followLocalSession: vi.fn() }))
 vi.mock('@/api/agentInterject', () => ({ interject: vi.fn() }))
+vi.mock('@/api/say', () => ({ sayConversation: vi.fn() }))
 vi.mock('@/api/agentConversations', () => ({ listConversations: vi.fn() }))
 
 const showToastMock = vi.hoisted(() => vi.fn())
@@ -64,11 +61,11 @@ vi.mock('vant', async () => {
   return { ...actual, showToast: showToastMock, showConfirmDialog: showConfirmDialogMock }
 })
 
+const commandAuthMock = vi.hoisted(() => vi.fn(() => Promise.resolve(undefined)))
 vi.mock('@/security/sessionSigning', async () => {
   const actual = await vi.importActual<typeof import('@/security/sessionSigning')>('@/security/sessionSigning')
   return { ...actual, commandAuth: commandAuthMock }
 })
-const commandAuthMock = vi.hoisted(() => vi.fn(() => Promise.resolve(undefined)))
 vi.mock('@/security/pairing', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/security/pairing')>()
   return {
@@ -119,7 +116,7 @@ function conversationFor(detail: SessionDetail, overrides: Partial<Conversation>
     },
     created_at: detail.created_at ?? '2026-01-01T00:00:00Z',
     agent_id: 'agent-1',
-    row_ids: hook ? [detail.id] : [detail.id],
+    row_ids: [detail.id],
     ...overrides,
   }
 }
@@ -130,24 +127,12 @@ function detailRow(overrides: Partial<SessionDetail> = {}): SessionDetail {
   return { ...base, conversation: conversationFor(base) }
 }
 
-const listClaudeSessions = vi.mocked(endpoints.listClaudeSessions)
-const getClaudeSession = vi.mocked(endpoints.getClaudeSession)
 const listSessionMessages = vi.mocked(endpoints.listSessionMessages)
-const sendSessionMessage = vi.mocked(endpoints.sendSessionMessage)
-const getSettings = vi.mocked(endpoints.getSettings)
-const listRequestsHistory = vi.mocked(endpoints.listRequestsHistory)
-const getRequestDetail = vi.mocked(endpoints.getRequestDetail)
-const submitDecision = vi.mocked(endpoints.submitDecision)
-const listAgentProxies = vi.mocked(endpoints.listAgentProxies)
-const resumeAgentSession = vi.mocked(endpoints.resumeAgentSession)
-const listAgentFolders = vi.mocked(endpoints.listAgentFolders)
-const listResumableSessions = vi.mocked(endpoints.listResumableSessions)
-const listAgentDirs = vi.mocked(endpoints.listAgentDirs)
-const stopAllAgentSessions = vi.mocked(endpoints.stopAllAgentSessions)
-const followLocalSessionMock = vi.mocked(followLocalSession)
+const getClaudeSession = vi.mocked(endpoints.getClaudeSession)
 const listInstructionsMock = vi.mocked(endpoints.listInstructions)
 const endNoticeHoldMock = vi.mocked(endpoints.endNoticeHold)
-const interjectApiMock = vi.mocked(interjectApi)
+const followLocalSessionMock = vi.mocked(followLocalSession)
+const sayConversationMock = vi.mocked(sayConversation)
 const listConversationsMock = vi.mocked(listConversations)
 
 enableAutoUnmount(afterEach)
@@ -160,45 +145,50 @@ beforeEach(() => {
   listConversationsMock.mockResolvedValue({ items: [], total: 0, page: 1, limit: 50 })
   routeParams.value = { id: 'sess-a' }
   routeQuery.value = { agent: 'agent-1' }
-  for (const fn of [listClaudeSessions, getClaudeSession, listSessionMessages, sendSessionMessage, getSettings, listRequestsHistory, getRequestDetail, submitDecision, listAgentProxies, resumeAgentSession, listAgentFolders, listResumableSessions, listAgentDirs, stopAllAgentSessions]) {
-    fn.mockReset()
-  }
-  pushMock.mockReset()
-  replaceMock.mockReset()
+  getClaudeSession.mockReset()
+  listSessionMessages.mockReset()
+  listInstructionsMock.mockReset()
+  endNoticeHoldMock.mockReset()
   showToastMock.mockReset()
   commandAuthMock.mockReset()
   commandAuthMock.mockResolvedValue(undefined)
-  listClaudeSessions.mockResolvedValue([sessionRow()])
-  getClaudeSession.mockImplementation(async (id: string) => detailRow({ id }))
   listSessionMessages.mockResolvedValue({ messages: [], has_more: false })
-  getSettings.mockResolvedValue({ instruction_templates: [], deny_on_timeout: true } as never)
-  listRequestsHistory.mockResolvedValue({ items: [], total: 0 })
-  getRequestDetail.mockRejectedValue(new Error('no detail in this test'))
-  submitDecision.mockResolvedValue({ status: 'approved', response_status: 'sent' })
-  listAgentProxies.mockResolvedValue([proxyRow()])
-  resumeAgentSession.mockResolvedValue({ claude_session_id: 'sess-forked' })
-  listAgentFolders.mockResolvedValue([])
-  listResumableSessions.mockResolvedValue({ items: [], total: 0, offset: 0, limit: 50 })
-  listAgentDirs.mockResolvedValue({ items: [], total: 0, offset: 0, limit: 50 })
-  stopAllAgentSessions.mockResolvedValue({ stopped: 0 })
+  listInstructionsMock.mockResolvedValue([])
+  endNoticeHoldMock.mockResolvedValue(undefined)
   followLocalSessionMock.mockReset()
   followLocalSessionMock.mockResolvedValue({ follow_session_id: 'follow-row-1', online: true })
-  listInstructionsMock.mockReset()
-  listInstructionsMock.mockResolvedValue([])
-  endNoticeHoldMock.mockReset()
-  endNoticeHoldMock.mockResolvedValue(undefined)
-  interjectApiMock.mockReset()
-  interjectApiMock.mockImplementation(async ({ text }: { text: string }) => ({
-    id: 'ins-new-1',
-    body: text,
-    status: 'queued',
-    created_via: 'web',
-    on_stop: true,
-    on_prompt: false,
-    created_at: '2026-01-02T00:00:00Z',
-    delivered_at: null,
-    delivered_via: '',
-  }))
+  sayConversationMock.mockReset()
+  sayConversationMock.mockResolvedValue({ route: 'web_direct', instruction: null })
+  vi.mocked(endpoints.getSettings).mockResolvedValue({ instruction_templates: [], deny_on_timeout: true } as never)
+  vi.mocked(endpoints.listRequestsHistory).mockResolvedValue({ items: [], total: 0 })
+  vi.mocked(endpoints.getRequestDetail).mockRejectedValue(new Error('no detail in this test'))
+  vi.mocked(endpoints.submitDecision).mockResolvedValue({ status: 'approved', response_status: 'sent' })
+  vi.mocked(endpoints.listAgentProxies).mockResolvedValue([
+    { agent_id: 'agent-1', name: '工作机', online: true, folders: ['C:/work'], running_sessions: 0 },
+  ])
+  vi.mocked(endpoints.listAgentFolders).mockResolvedValue([])
+  vi.mocked(endpoints.listResumableSessions).mockResolvedValue({ items: [], total: 0, offset: 0, limit: 50 })
+  vi.mocked(endpoints.listAgentDirs).mockResolvedValue({ items: [], total: 0, offset: 0, limit: 50 })
+  vi.mocked(endpoints.listClaudeSessions).mockResolvedValue([
+    {
+      id: 'sess-a',
+      state: 'running',
+      project_name: 'hermes',
+      display_name: 'hermes',
+      short_key: 'c3d4',
+      sub_agent: false,
+      pending_requests: 0,
+      source: 'agent',
+      token_name: '工作机',
+      last_event_at: '2026-01-02T00:00:00Z',
+      created_at: '2026-01-01T00:00:00Z',
+    },
+  ])
+  vi.mocked(endpoints.stopAllAgentSessions).mockResolvedValue({ stopped: 0 })
+  vi.mocked(endpoints.resumeAgentSession).mockResolvedValue({ claude_session_id: 'sess-forked' })
+  vi.mocked(endpoints.stopSession).mockResolvedValue(undefined)
+  pushMock.mockReset()
+  replaceMock.mockReset()
 })
 
 afterEach(() => {
@@ -227,62 +217,74 @@ function localConversation(overrides: Partial<Conversation> = {}): Conversation 
   })
 }
 
-
-describe('插话（票 67）', () => {
-  it('hook 行可插话：出输入框、chat-composer 仍无；不留“看进展”入口；留话成功清空输入框', async () => {
+describe('插话（票 67/73 统一输入）', () => {
+  it('电脑上在跑：统一输入框发话走统一 say，回应带指令即并入气泡；不留“看进展”入口', async () => {
     stubWide(true)
     getClaudeSession.mockResolvedValue(hookDetail({
       state: 'running',
       interject: interjectBlock() as never,
       conversation: localConversation(),
     }))
+    const instruction = {
+      id: 'ins-new-1',
+      body: '记得跑一遍测试',
+      status: 'queued',
+      created_via: 'web',
+      on_stop: true,
+      on_prompt: false,
+      created_at: '2026-01-02T00:00:00Z',
+      delivered_at: null,
+      delivered_via: '',
+    }
+    sayConversationMock.mockResolvedValueOnce({ route: 'queued', instruction })
     const wrapper = mountWorkspace()
     await flush()
 
-    expect(wrapper.find('[data-testid="interject-input"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="interject-note"]').text()).toContain('这一轮正在跑')
-    expect(wrapper.find('[data-testid="conversation-fork"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="interject-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-input"]').exists(), '统一输入框').toBe(true)
+    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="interject-note"]').exists(), '不再有长说明行').toBe(false)
+    expect(wrapper.find('[data-testid="composer-line"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="chat-header-menu"]').trigger('click')
+    expect(wrapper.find('[data-testid="menu-fork"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="conversation-actions"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="interject-view"]').exists()).toBe(false)
     expect(wrapper.findAll('button').filter((node) => node.text() === '看进展')).toHaveLength(0)
 
-    await wrapper.find('[data-testid="interject-input"] textarea').setValue('记得跑一遍测试')
-    await wrapper.find('[data-testid="interject-send"]').trigger('click')
+    const textarea = wrapper.find('[data-testid="chat-input"] textarea')
+    await textarea.setValue('记得跑一遍测试')
+    await wrapper.find('[data-testid="chat-send"]').trigger('click')
     await flush()
 
-    expect(interjectApiMock).toHaveBeenCalledWith({
-      session_id: 'sess-a',
-      agent_id: 'agent-1',
-      text: '记得跑一遍测试',
-    })
-    expect(commandAuthMock).toHaveBeenCalledWith(expect.anything(), 'instruction.interject', {
-      session_row_id: 'sess-a',
-      text: '记得跑一遍测试',
-    })
+    expect(sayConversationMock).toHaveBeenCalledWith(
+      'sess-a',
+      expect.objectContaining({ text: '记得跑一遍测试', local_session_id: 'sess-a' }),
+    )
     expect(wrapper.find('[data-testid="chat-interject"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chat-interject-status"]').text()).toBe('留给电脑上的对话，一轮结束时送达')
+    expect(wrapper.findAll('[data-testid="chat-echo"]'), '指令路径撤掉乐观回显').toHaveLength(0)
     expect(listInstructionsMock).toHaveBeenCalledWith('sess-a')
-    expect((wrapper.find('[data-testid="interject-input"] textarea').element as HTMLTextAreaElement).value).toBe('')
+    expect((wrapper.find('[data-testid="chat-input"] textarea').element as HTMLTextAreaElement).value).toBe('')
   })
 
-  it('留话失败：输入框保留草稿可重试，toast 服务端白话', async () => {
+  it('留话失败：统一输入框保留草稿可重试，toast 服务端白话', async () => {
     stubWide(true)
     getClaudeSession.mockResolvedValue(hookDetail({
       state: 'running',
       interject: interjectBlock() as never,
       conversation: localConversation(),
     }))
-    interjectApiMock.mockRejectedValueOnce(new ApiError(409, 'agent_offline', '电脑上的远程助手不在线'))
+    sayConversationMock.mockRejectedValueOnce(new ApiError(409, 'agent_offline', '电脑上的远程助手不在线'))
     const wrapper = mountWorkspace()
     await flush()
 
-    await wrapper.find('[data-testid="interject-input"] textarea').setValue('再试一次')
-    await wrapper.find('[data-testid="interject-send"]').trigger('click')
+    const textarea = wrapper.find('[data-testid="chat-input"] textarea')
+    await textarea.setValue('再试一次')
+    await wrapper.find('[data-testid="chat-send"]').trigger('click')
     await flush()
 
     expect(showToastMock).toHaveBeenCalledWith('电脑上的远程助手不在线')
-    expect((wrapper.find('[data-testid="interject-input"] textarea').element as HTMLTextAreaElement).value).toBe('再试一次')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('再试一次')
   })
 
   it('已有跟随行：不再有“看进展”入口，消息从跟随行拉取', async () => {
@@ -300,15 +302,16 @@ describe('插话（票 67）', () => {
     const wrapper = mountWorkspace()
     await flush()
 
-    expect(wrapper.find('[data-testid="interject-input"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="interject-view"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('看进展')
     expect(wrapper.findAll('button').filter((node) => node.text() === '看进展')).toHaveLength(0)
-    expect(wrapper.find('[data-testid="conversation-fork"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="chat-header-menu"]').trigger('click')
+    expect(wrapper.find('[data-testid="menu-fork"]').exists()).toBe(true)
     expect(listSessionMessages).toHaveBeenCalledWith('follow-row-9', 0, 100)
   })
 
-  it('no_hook 跟随行：没有留话输入框，改成“在网页上继续”输入框', async () => {
+  it('no_hook 跟随行：统一输入框（同一占位），不再有留话输入框', async () => {
     stubWide(true)
     getClaudeSession.mockResolvedValue(detailRow({
       id: 'follow-1',
@@ -329,11 +332,15 @@ describe('插话（票 67）', () => {
 
     expect(wrapper.find('[data-testid="interject-input"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('placeholder')).toBe('在网页上继续这条对话')
+    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('placeholder')).toBe('输入消息，随时发送')
   })
 
-  it('值守挂起：横幅出倒计时，“结束等待”调 POST /notices/{id}/end', async () => {
+  it('值守挂起：倒计时与“结束等待”在输入框上方一行，消息流顶部无横幅，“结束等待”调 POST /notices/{id}/end', async () => {
     stubWide(true)
+    listSessionMessages.mockResolvedValueOnce({
+      messages: [{ seq: 1, role: 'user', content_type: 'text', text: '第一条消息', created_at: '2026-01-02T00:00:00Z' }],
+      has_more: false,
+    })
     getClaudeSession.mockResolvedValue(hookDetail({
       state: 'running',
       interject: interjectBlock({
@@ -348,9 +355,19 @@ describe('插话（票 67）', () => {
     const wrapper = mountWorkspace()
     await flush()
 
-    const banner = wrapper.find('[data-testid="stop-hold-banner"]')
-    expect(banner.exists()).toBe(true)
-    expect(banner.text()).toMatch(/还剩 \d+ 秒/)
+    // 不再在消息流顶部渲染横幅；消息列表第一个子元素仍是第一条消息。
+    expect(wrapper.find('[data-testid="stop-hold-banner"]').exists()).toBe(false)
+    const body = wrapper.find('[data-testid="chat-body"]')
+    expect(body.element.firstElementChild?.getAttribute('data-testid')).toBe('chat-stream')
+    const col = wrapper.find('.session-chat__col')
+    expect(col.element.firstElementChild?.getAttribute('data-testid')).toBe('chat-message')
+    // 倒计时与“结束等待”在输入框上方那一行（输入框仍压在这行之后）。
+    const composer = wrapper.find('.session-chat__composer')
+    const line = composer.find('[data-testid="composer-line"]')
+    expect(line.exists()).toBe(true)
+    expect(line.find('[data-testid="stop-hold-countdown"]').text()).toMatch(/电脑上的对话在等你回话，还剩 \d+ 秒/)
+    const children = [...composer.element.children]
+    expect(children[children.length - 1]!.classList.contains('chat-composer')).toBe(true)
     expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('电脑上在等你回话')
     await wrapper.find('[data-testid="stop-hold-end"]').trigger('click')
     await flush()

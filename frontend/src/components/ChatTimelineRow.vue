@@ -13,7 +13,8 @@ import type { DecisionBody } from '@/api/endpoints'
 import type { AgentMessage } from '@/api/schema'
 import { traceLabelKey } from '@/components/chatPermissions'
 import { rejectionReasonKey } from '@/components/agentRejections'
-import { interjectionPending, interjectionStatusKey } from '@/components/chatInterjectModel'
+import { interjectionPending } from '@/components/chatInterjectModel'
+import { instructionNoteKey, sayRouteNoteKey } from '@/components/chatSayRoute'
 import { isStoppedMarker, turnEndOf } from '@/components/chatTimeline'
 import type { TimelineItem } from '@/components/chatTimeline'
 import { isImageMessage } from '@/api/images'
@@ -56,12 +57,18 @@ function rejectReasonText(code: string): string {
   return t(rejectionReasonKey(code))
 }
 
-// echoStatus 回显状态小字的文案（四态 + 未送达原因，票 10/27/32）。
+// echoStatus 回显状态小字的文案（票 10/27/32/73）：失败先给未送达原因/
+// 发送失败；未失败且回应 route 非空时优先用统一发话的路由标注（网页路径）；
+// 回应未到/旧服务端（route 空串）沿用既有“发送中/已送达/并入当前轮”。
 const echoStatus = computed(() => {
   if (props.item.kind !== 'echo') return ''
   const { echo } = props.item
   if (echo.status === 'failed' && echo.rejectCode !== undefined) {
     return t('sessions.chatEchoRejected', { reason: rejectReasonText(echo.rejectCode) })
+  }
+  if (echo.status !== 'failed') {
+    const noteKey = sayRouteNoteKey(echo.route ?? '')
+    if (noteKey !== '') return t(noteKey)
   }
   if (echo.status === 'sent' && echo.wasRunning) return t('sessions.chatEcho_sentSteered')
   return t(`sessions.chatEcho_${echo.status}`)
@@ -88,9 +95,10 @@ function onDecide(body: DecisionBody): void {
   if (props.item.kind === 'card') emit('decide', props.item, body)
 }
 
-// interjectStatus 插话气泡的状态行文案键；onRevoke 收窄判别联合再发事件。
+// interjectStatus 插话气泡的状态行文案键（委托 chatSayRoute 的统一映射）；
+// onRevoke 收窄判别联合再发事件。
 const interjectStatus = computed(() =>
-  props.item.kind === 'interject' ? interjectionStatusKey(props.item.item) : '',
+  props.item.kind === 'interject' ? instructionNoteKey(props.item.item) : '',
 )
 
 function onRevoke(): void {
@@ -126,7 +134,7 @@ function onRevoke(): void {
     </div>
     <!-- 送达状态在气泡外下方（票 55）。 -->
     <span class="session-chat__echo-meta">
-      <span class="session-chat__echo-status" data-testid="chat-echo-status">{{ echoStatus }}</span>
+      <span class="session-chat__echo-status" data-testid="chat-echo-status" :title="echoStatus">{{ echoStatus }}</span>
       <template v-if="props.item.echo.status === 'failed'">
         <button type="button" class="session-chat__echo-action" data-testid="chat-echo-resend" @click="emit('resend', props.item)">
           {{ t('sessions.chatEchoResend') }}
@@ -156,7 +164,7 @@ function onRevoke(): void {
       <span class="session-chat__echo-text">{{ props.item.item.text }}</span>
     </div>
     <span class="session-chat__echo-meta">
-      <span class="session-chat__echo-status" data-testid="chat-interject-status">{{ t(interjectStatus) }}</span>
+      <span class="session-chat__echo-status" data-testid="chat-interject-status" :title="t(interjectStatus)">{{ t(interjectStatus) }}</span>
       <button
         v-if="interjectionPending(props.item.item)"
         type="button"
@@ -368,14 +376,18 @@ function onRevoke(): void {
 
 // 流式中的气泡（票 08）的打字光标挂在面板的行包装上；这里只管终稿。
 
-// 回显状态小字（票 55：气泡外下方）与就地操作。
+// 回显状态小字（票 55：气泡外下方）与就地操作。票 73：路线标注属于这条
+// 消息自身，单行显示，过长省略（title 给全文）。
 .session-chat__echo-meta {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
+  max-width: 82%;
   padding-right: 2px;
   font-size: var(--fs-12);
   color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .session-chat__echo-text {
@@ -384,6 +396,9 @@ function onRevoke(): void {
 }
 
 .session-chat__echo-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
 

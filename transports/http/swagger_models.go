@@ -505,6 +505,26 @@ type AgentInterjectRequestDoc struct {
 	Auth      *CommandAuthDoc `json:"auth"`
 }
 
+// AgentSayRequestDoc 是 POST /agent/conversations/{id}/say 的请求体（票 73）：
+// 路径 {id} 是对话任一成员行 ID；send_auth 与 interject_auth 是两份独立
+// 签名信封（都可省略，服务器按选路只用其中一份；形状同 CommandAuth）。
+type AgentSayRequestDoc struct {
+	Text           string          `json:"text" example:"帮我把测试跑绿" minLength:"1" maxLength:"9000"`
+	Model          string          `json:"model,omitempty" example:"sonnet"`
+	Effort         string          `json:"effort,omitempty" example:"high" enums:"low,medium,high,max"`
+	LocalSessionID string          `json:"local_session_id,omitempty" example:"3f1c2a9e-7d4b-4e2a-9f00-1a2b3c4d5e6f"`
+	SendAuth       *CommandAuthDoc `json:"send_auth,omitempty"`
+	InterjectAuth  *CommandAuthDoc `json:"interject_auth,omitempty"`
+}
+
+// AgentSayResultDoc 是统一发话 200 回应的 data（票 73）：route 是事后结果
+// （封闭词汇只增不改，以 model/say.go 为准）；instruction 只在指令路径
+// （inbox/queued）非空，网页路径（web_direct/web_resume）为 null。
+type AgentSayResultDoc struct {
+	Route       string           `json:"route" example:"web_direct" enums:"web_direct,web_resume,inbox,queued"`
+	Instruction *InstructionItem `json:"instruction"`
+}
+
 // SessionEventDoc 是事件时间线条目：只含元数据（api.md 第 8 节）。
 type SessionEventDoc struct {
 	ID         string    `json:"id"`

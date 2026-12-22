@@ -20,6 +20,7 @@ import type { SessionDetail, StreamEvent } from '@/api/schema'
 import type { Conversation } from '@/api/conversationSchema'
 import * as endpoints from '@/api/endpoints'
 import { followLocalSession } from '@/api/agentFollow'
+import { sayConversation } from '@/api/say'
 import { listConversations } from '@/api/agentConversations'
 import {
   agentMessageEvent,
@@ -107,6 +108,7 @@ vi.mock('@/api/endpoints', () => ({
   stopAllAgentSessions: vi.fn(),
 }))
 vi.mock('@/api/agentFollow', () => ({ followLocalSession: vi.fn() }))
+vi.mock('@/api/say', () => ({ sayConversation: vi.fn() }))
 vi.mock('@/api/agentConversations', () => ({ listConversations: vi.fn() }))
 
 // vant 只替身 showToast 与 showConfirmDialog（jsdom 里两者都异步挂载，节点
@@ -126,6 +128,7 @@ const listSessionMessages = vi.mocked(endpoints.listSessionMessages)
 const sendSessionMessage = vi.mocked(endpoints.sendSessionMessage)
 const stopSession = vi.mocked(endpoints.stopSession)
 const followLocalSessionMock = vi.mocked(followLocalSession)
+const sayConversationMock = vi.mocked(sayConversation)
 const listConversationsMock = vi.mocked(listConversations)
 const getSettings = vi.mocked(endpoints.getSettings)
 const listRequestsHistory = vi.mocked(endpoints.listRequestsHistory)
@@ -235,6 +238,8 @@ beforeEach(() => {
   stopSession.mockResolvedValue(undefined)
   followLocalSessionMock.mockReset()
   followLocalSessionMock.mockResolvedValue({ follow_session_id: 'follow-1', online: true })
+  sayConversationMock.mockReset()
+  sayConversationMock.mockResolvedValue({ route: 'web_direct', instruction: null })
   getSettings.mockReset()
   listRequestsHistory.mockReset()
   getRequestDetail.mockReset()
@@ -342,13 +347,13 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
     expect(wrapper.find('[data-testid="chat-agent-offline"]').exists(), 'ChatComposerNotes 的离线行不再重复').toBe(false)
     // 下方不再有大说明行。
     expect(wrapper.find('[data-testid="conversation-offline"]').exists()).toBe(false)
-    // 输入框禁用照旧；“在网页上继续”占位不变。
+    // 输入框禁用照旧；统一占位不随形态变化（票 73）。
     expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeDefined()
-    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('placeholder')).toBe('在网页上继续这条对话')
+    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('placeholder')).toBe('输入消息，随时发送')
     expect(wrapper.find('[data-testid="chat-ended"]').exists()).toBe(false)
   })
 
-  it('本机行电脑上在跑（留话形态，没装 hook）：没有输入框，上方一行 noHook 小提示', async () => {
+  it('本机行电脑上在跑：统一输入框在场且可用，不再有插话输入框；新服务端不禁用 noHook', async () => {
     stubWide(true)
     getClaudeSession.mockResolvedValue(detailRow({
       state: 'running',
@@ -363,9 +368,13 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
     const wrapper = mountWorkspace()
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="interject-input"]').exists(), '没有 interject 块时不渲染留话输入').toBe(false)
-    expect(wrapper.find('[data-testid="composer-hint"]').text()).toContain('还没装 Hermes 的 hook')
+    expect(wrapper.find('[data-testid="chat-input"]').exists(), '所有状态同一个输入框').toBe(true)
+    expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeUndefined()
+    expect(wrapper.find('[data-testid="interject-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="interject-composer"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="composer-hint"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="conversation-actions"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('电脑上在跑')
   })
 
@@ -519,7 +528,7 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
     expect(replaceMock).toHaveBeenCalledWith({ path: '/chat/web-a', query: { agent: 'agent-1' } })
   })
 
-  it('都没在跑：输入框是“在网页上继续”（占位与发送键文案），可复制一份继续', async () => {
+  it('都没在跑：统一占位与发送键文案，复制一份继续在头部“⋯”菜单；发送走统一 say', async () => {
     stubWide(true)
     getClaudeSession.mockResolvedValue(detailRow({
       state: 'idle',
@@ -532,22 +541,29 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
 
     const textarea = wrapper.find('[data-testid="chat-input"] textarea')
     expect(textarea.exists()).toBe(true)
-    expect(textarea.attributes('placeholder')).toBe('在网页上继续这条对话')
+    expect(textarea.attributes('placeholder')).toBe('输入消息，随时发送')
     const send = wrapper.find('[data-testid="chat-send"]')
-    expect(send.attributes('aria-label')).toBe('在网页上继续')
-    expect(send.attributes('title')).toBe('在网页上继续')
-    expect(wrapper.find('[data-testid="conversation-continue-computer"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="conversation-fork"]').text()).toBe('复制一份继续')
-    // 票 71 B：能发送的形态不给小提示（提示收敛只针对发不了的形态）。
+    expect(send.attributes('aria-label')).toBe('发送')
+    expect(send.attributes('title')).toBe('发送')
+    // 底部动作区退场；复制一份继续在页头菜单里。
+    expect(wrapper.find('[data-testid="conversation-actions"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="conversation-fork"]').exists()).toBe(false)
+    const menu = wrapper.find('[data-testid="chat-header-menu"]')
+    expect(menu.exists(), '页头“⋯”菜单在场').toBe(true)
+    await menu.trigger('click')
+    expect(wrapper.find('[data-testid="menu-fork"]').text()).toBe('复制一份继续')
+    expect(wrapper.find('[data-testid="menu-continue-computer"]').exists()).toBe(false)
+    await menu.trigger('click')
+    // 能发送的形态不给小提示。
     expect(wrapper.find('[data-testid="composer-hint"]').exists()).toBe(false)
 
     await textarea.setValue('接着聊')
     await wrapper.find('[data-testid="chat-send"]').trigger('click')
     await flush()
-    expect(sendSessionMessage).toHaveBeenCalledWith('sess-a', '接着聊')
+    expect(sayConversationMock).toHaveBeenCalledWith('sess-a', expect.objectContaining({ text: '接着聊' }))
   })
 
-  it('在网页上继续且没有网页行：先建跟随行再往新建网页行发消息', async () => {
+  it('都没有网页行：先建跟随行再由统一 say 发往跟随行', async () => {
     stubWide(true)
     routeParams.value = { id: 'local-a' }
     getClaudeSession.mockResolvedValue(detailRow({
@@ -570,10 +586,14 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
     await flush()
 
     expect(followLocalSessionMock).toHaveBeenCalledWith({ agent_id: 'agent-1', local_session_id: 'local-a' })
-    expect(sendSessionMessage).toHaveBeenCalledWith('follow-1', '从网页接着聊')
+    expect(sayConversationMock).toHaveBeenCalledWith(
+      'local-a',
+      expect.objectContaining({ text: '从网页接着聊', local_session_id: 'local-a' }),
+    )
+    expect(sendSessionMessage).not.toHaveBeenCalled()
   })
 
-  it('没有可用助手（noAgent）：不渲染输入框，上方一行小提示，下方无大说明（票 71 B）', async () => {
+  it('没有可用助手（noAgent）：统一输入框禁用 + 上方一行小提示，下方无动作区', async () => {
     stubWide(true)
     getClaudeSession.mockResolvedValue(detailRow({
       state: 'idle',
@@ -589,27 +609,74 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
     const wrapper = mountWorkspace()
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-input"]').exists(), '统一输入框仍在').toBe(true)
+    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="chat-send"]').attributes('disabled')).toBeDefined()
     expect(wrapper.find('[data-testid="interject-input"]').exists()).toBe(false)
-    // 下方动作区整块退场；说明收敛成上方一行小提示（复用 noAgent 文案键）。
     expect(wrapper.find('[data-testid="conversation-actions"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="composer-hint"]').text()).toContain('不能在网页上继续')
+    expect(wrapper.find('[data-testid="composer-line"]').exists(), '提示在输入框上方一行内').toBe(true)
   })
 
-  it('网页上在跑：输入框直接发消息，“在电脑上继续”确认后结束网页进程并提示', async () => {
+  it('网页上在跑：统一输入框发话走 say，“在电脑上继续”在头部菜单里确认后结束网页进程并提示', async () => {
     stubWide(true)
     showConfirmDialogMock.mockResolvedValue('confirm')
     const wrapper = mountWorkspace()
     await flush()
 
     expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('placeholder')).toBe('输入消息，随时发送')
-    const button = wrapper.find('[data-testid="conversation-continue-computer"]')
+    // 底部没有动作区；“在电脑上继续”在头部“⋯”菜单。
+    expect(wrapper.find('[data-testid="conversation-actions"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="conversation-continue-computer"]').exists()).toBe(false)
+    const menu = wrapper.find('[data-testid="chat-header-menu"]')
+    await menu.trigger('click')
+    const button = wrapper.find('[data-testid="menu-continue-computer"]')
     expect(button.text()).toBe('在电脑上继续')
     await button.trigger('click')
     await flush()
 
     expect(stopSession).toHaveBeenCalledWith('sess-a')
     expect(showToastMock).toHaveBeenCalledWith('网页这边已结束；在电脑上重新打开这条对话即可继续')
+
+    await wrapper.find('[data-testid="chat-input"] textarea').setValue('继续干活')
+    await wrapper.find('[data-testid="chat-send"]').trigger('click')
+    await flush()
+    expect(sayConversationMock).toHaveBeenCalledWith('sess-a', expect.objectContaining({ text: '继续干活' }))
+  })
+
+  it('所有驱动状态同一个 chat-input/chat-send；没有 interject-composer 与底部动作区', async () => {
+    stubWide(true)
+    const states: Conversation['driver']['state'][] = ['local_running', 'local_waiting', 'web_running', 'none']
+    for (const state of states) {
+      getClaudeSession.mockResolvedValue(detailRow({
+        conversation: conversationFor(detailRow(), {
+          driver: { state, agent_online: true, updated_at: '' },
+        }),
+      }))
+      const wrapper = mountWorkspace()
+      await flush()
+      expect(wrapper.find('[data-testid="chat-input"]').exists(), `${state}: 统一输入框`).toBe(true)
+      expect(wrapper.find('[data-testid="chat-send"]').exists(), `${state}: 同发送键`).toBe(true)
+      expect(wrapper.find('[data-testid="interject-composer"]').exists(), `${state}: 无插话输入框`).toBe(false)
+      expect(wrapper.find('[data-testid="conversation-actions"]').exists(), `${state}: 无底部动作区`).toBe(false)
+      expect(wrapper.find('[data-testid="composer-hint"]').exists(), `${state}: 可发时无原因行`).toBe(false)
+      wrapper.unmount()
+    }
+  })
+
+  it('布局约束：输入框是输入区最后一个元素，下面没有动作区/提示行兄弟节点', async () => {
+    stubWide(true)
+    const wrapper = mountWorkspace()
+    await flush()
+    const composer = wrapper.find('.session-chat__composer')
+    const children = [...composer.element.children]
+    expect(children.length).toBeGreaterThan(0)
+    expect(children[children.length - 1]!.classList.contains('chat-composer')).toBe(true)
+    const input = wrapper.find('[data-testid="chat-input"]')
+    expect(input.exists()).toBe(true)
+    const after = [...composer.element.children].slice(composer.element.children.length - 1)
+    expect(after).toHaveLength(1)
+    expect(wrapper.find('[data-testid="conversation-actions"]').exists()).toBe(false)
   })
 
   })

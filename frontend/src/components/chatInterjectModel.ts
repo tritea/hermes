@@ -1,4 +1,4 @@
-// 插话的纯函数模型（票 67）：本机行上的指令列表 → 插话气泡、说明文案键、
+// 插话的纯函数模型（票 67）：本机行上的指令列表 → 插话气泡、状态行文案键、
 // 回显去重与挂起倒计时。纯函数：输入数组与对象全程不被改动（不可变约定），
 // 单测直连（组件层集成在 SessionChatPanel.spec 与 ChatTimelineRow.spec）。
 import type { AgentMessage, Instruction } from '@/api/schema'
@@ -34,16 +34,8 @@ export function interjectionItemsOf(instructions: readonly Instruction[]): Inter
   }))
 }
 
-// interjectNoteKey 是插话输入框说明行的文案键（规划 §1.6）：按本机行状态
-// 变——running/waiting 一轮正在跑、idle 空闲要等下次动作、ended 已关。
-// offline（代理离线 → noteOffline）与 no-hook（noteNoFollow/noHook）由
-// 调用方按详情与远程助手快照另行判定，不进本函数。
-export function interjectNoteKey(interject: { state?: string | null } | null | undefined): string {
-  if (interject === null || interject === undefined) return ''
-  if (interject.state === 'idle') return 'chatInterject.noteIdle'
-  if (interject.state === 'ended') return 'chatInterject.noteEnded'
-  return 'chatInterject.noteRunning'
-}
+// 票 73：插话输入框说明行（interjectNoteKey）随统一输入删除；状态行映射
+// interjectionStatusKey 保留（chatSayRoute 的 instructionNoteKey 委托它）。
 
 // INTERJECTION_ECHO_WINDOW_MS 是回显去重的时间窗（2 分钟）：Stop 的 block
 // 回应里的 reason 若原样出现在记录文件里，跟随通道会把它当一条 user 行

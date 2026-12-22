@@ -6,6 +6,8 @@ import ChatTimelineRow from '@/components/ChatTimelineRow.vue'
 import { mountWithApp } from '@/test-utils/mount'
 import { interjectionItemsOf } from '@/components/chatInterjectModel'
 import type { InterjectionItem } from '@/components/chatInterjectModel'
+import { makeEcho } from '@/components/chatEchoModel'
+import type { ChatEcho } from '@/components/chatEchoModel'
 import type { Instruction } from '@/api/schema'
 import type { TimelineItem } from '@/components/chatTimeline'
 
@@ -69,5 +71,44 @@ describe('ChatTimelineRow 的插话气泡四态（票 67）', () => {
     const unknown = mountRow(interjectItem({ status: '某个新词' }).item)
     expect(unknown.find('[data-testid="chat-interject-status"]').text()).toBe('留给电脑上的对话，一轮结束时送达')
     expect(unknown.find('[data-testid="chat-interject-revoke"]').exists()).toBe(false)
+  })
+})
+
+describe('ChatTimelineRow 的路线标注（票 73）', () => {
+  function echoItem(overrides: Partial<ChatEcho> = {}): TimelineItem {
+    const echo: ChatEcho = { ...makeEcho('e-1', '路线消息', 1, false, false), ...overrides }
+    return { kind: 'echo', key: `echo-${echo.id}`, echo }
+  }
+
+  it('网页路径 route 显示在消息气泡下面的一行小字（单行带 title），属于这条消息自身', () => {
+    const direct = mountRow(echoItem({ route: 'web_direct' }))
+    const row = direct.find('[data-testid="chat-echo"]')
+    const status = row.find('[data-testid="chat-echo-status"]')
+    expect(status.text()).toBe('网页这边正在跑，已发过去')
+    expect(status.attributes('title')).toBe('网页这边正在跑，已发过去')
+    // 标注在气泡外下方（echo-meta 是 row 的子元素，不在气泡里）。
+    expect(row.find('.session-chat__bubble [data-testid="chat-echo-status"]').exists()).toBe(false)
+    expect(row.find('.session-chat__echo-meta [data-testid="chat-echo-status"]').exists()).toBe(true)
+
+    const resume = mountRow(echoItem({ route: 'web_resume' }))
+    expect(resume.find('[data-testid="chat-echo-status"]').text()).toBe('网页这边接着跑了')
+  })
+
+  it('route 为空串（回应未到/旧服务端）：沿用既有发送中/已送达/已并入当前轮', () => {
+    expect(mountRow(echoItem({ route: '', status: 'sending' })).find('[data-testid="chat-echo-status"]').text()).toBe('发送中')
+    expect(mountRow(echoItem({ route: '', status: 'sent', matchedSeq: 2 })).find('[data-testid="chat-echo-status"]').text()).toBe('已送达')
+    expect(
+      mountRow(echoItem({ route: '', status: 'sent', matchedSeq: 2, wasRunning: true })).find('[data-testid="chat-echo-status"]').text(),
+    ).toBe('已并入当前轮')
+  })
+
+  it('失败：未送达原因/发送失败优先于 route；带重发与 ×', () => {
+    const rejected = mountRow(echoItem({ route: 'web_direct', status: 'failed', rejectCode: 'session_active_locally' }))
+    expect(rejected.find('[data-testid="chat-echo-status"]').text()).toContain('未送达：电脑上的窗口可能还在写')
+    expect(rejected.find('[data-testid="chat-echo-resend"]').exists()).toBe(true)
+    expect(rejected.find('[data-testid="chat-echo-dismiss"]').exists()).toBe(true)
+
+    const failed = mountRow(echoItem({ route: 'web_resume', status: 'failed' }))
+    expect(failed.find('[data-testid="chat-echo-status"]').text()).toBe('发送失败')
   })
 })

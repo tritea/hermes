@@ -369,19 +369,10 @@ export const hookConfigSchema = z.object({
 })
 
 // —— 指令（api.md 第 8 节，InstructionView 形态） ——
-
-export const instructionSchema = z.object({
-  id: z.string(),
-  body: z.string(),
-  status: z.string(),
-  created_via: z.string(),
-  // 送达时机（ADR-0008）：旧服务端缺键时按默认"下一轮结束"收。
-  on_stop: z.boolean().default(true),
-  on_prompt: z.boolean().default(false),
-  created_at: z.iso.datetime(),
-  delivered_at: z.iso.datetime().nullable(),
-  delivered_via: z.string(),
-})
+// 定义移到 instructionSchema.ts（票 73：conversationSchema 的 say 回应要
+// 引用它，避免 schema.ts ↔ conversationSchema.ts 循环依赖）；此处原样再导出。
+export { instructionSchema } from '@/api/instructionSchema'
+export type { Instruction } from '@/api/instructionSchema'
 
 // —— 插话详情块（票 67，api.md 第 8 节 InterjectView 形态）——
 
@@ -714,7 +705,6 @@ export function tokenPolicyOf(item: TokenItem): TokenPolicy {
   }
 }
 export type HookConfig = z.infer<typeof hookConfigSchema>
-export type Instruction = z.infer<typeof instructionSchema>
 export type InterjectGate = z.infer<typeof interjectSchema>
 export type SessionSummary = z.infer<typeof sessionSummarySchema>
 export type SessionDetail = z.infer<typeof sessionDetailSchema>

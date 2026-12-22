@@ -8,8 +8,7 @@
 // 对话页可拉出抽屉，票 53 的编排拆在 useChatDrawer）。
 //
 // 页内没有任何层级状态：列表与对话只由路由决定（agent 查询参数 + 会话 ID）。
-// 票 68 统一成一种对话：composer 按详情 conversation 块的“谁在驱动”三选一
-// （留话 / 直接发 / 在网页上继续），动作区在下方。
+// 票 73：统一输入——同一个 ChatComposer（输入框+发送键），服务器选路；辅助动作在页头“⋯”菜单。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -20,11 +19,9 @@ import type { SessionDetail } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import AppHeader from '@/components/AppHeader.vue'
 import ChatComposer from '@/components/ChatComposer.vue'
-import ChatComposerNotes from '@/components/ChatComposerNotes.vue'
-import ChatConversationActions from '@/components/ChatConversationActions.vue'
+import ChatComposerLine from '@/components/ChatComposerLine.vue'
 import ChatEmptyHint from '@/components/ChatEmptyHint.vue'
-import ChatInterjectComposer from '@/components/ChatInterjectComposer.vue'
-import ChatStopHoldBanner from '@/components/ChatStopHoldBanner.vue'
+import ChatHeaderMenu from '@/components/ChatHeaderMenu.vue'
 import ChatModelSwitch from '@/components/ChatModelSwitch.vue'
 import ChatSidebar from '@/components/ChatSidebar.vue'
 import { offersModels } from '@/components/chatModelModel'
@@ -33,9 +30,10 @@ import SessionChatPanel from '@/components/SessionChatPanel.vue'
 import { sessionDisplayName } from '@/components/chatWorkspaceModel'
 import { rejectionOf, rejectionReasonKey } from '@/components/agentRejections'
 import { useChatDrawer } from '@/views/useChatDrawer'
-import { composerDisabledOf, headerStateOf } from '@/views/useChatHeader'
+import { composerDisabledOf, composerHintOf, headerStateOf } from '@/views/useChatHeader'
 import { isListTurnSignal, touchesCurrentSession } from '@/views/chatTurnSignals'
 import { useChatComposerMode } from '@/views/useChatComposerMode'
+import type { SayOutcome } from '@/views/useChatComposerMode'
 import { useChatContinueOnComputer } from '@/views/useChatContinueOnComputer'
 import { useChatInterject } from '@/views/useChatInterject'
 import { useChatSessionProxy } from '@/views/useChatSessionProxy'
@@ -109,12 +107,25 @@ const { followSessionID, followTarget } = useChatViewFollow({
   detail: () => session.value, proxies: () => proxies.value ?? [], t, toast: showToast,
 })
 
-const chatPanel = ref<{ sendExternal: (text: string) => Promise<boolean> } | null>(null)
+const chatPanel = ref<{ sendExternal: (text: string) => Promise<SayOutcome> } | null>(null)
+const headerMenu = ref<{ close: () => void } | null>(null)
 
-// 票 68：输入框形态、网页行 ID、成员行集合与发送编排（composer 槽与事件
-// 匹配的唯一来源）；回显与异步拒绝由面板的 sendExternal 通道处理。
+// —— 插话（票 67/73）：气泡列表、合并统一发话回应里的指令、撤销、结束
+// 等待与事件收敛都在 useChatInterject；统一输入框不再按只读形态分叉。 ——
 const {
-  composerMode, webSessionID, permSessionIDs, rowIDs, isCurrentRow, sending: composerSending, draft, submit: onComposerSend, stop: onComposerStop, sendOrContinue,
+  items: interjections, ending: holdEnding, mergeInstruction,
+  revoke: revokeInterjection, endHold: endInterjectHold,
+  onStreamEvent: onInterjectEvent, touchesNotice: interjectTouchesNotice,
+} = useChatInterject({
+  detail: () => session.value, t, toast: showToast, refreshDetail: refreshSessionQuiet,
+})
+
+// 票 73：统一发话编排（输入框形态、网页行 ID、成员行集合与发送编排）；
+// 回显与异步拒绝由面板的 sendExternal 通道处理。指令路径回应里的指令并入
+// 气泡列表并静默重拉详情。
+const {
+  composerMode, webSessionID, permSessionIDs, rowIDs, isCurrentRow,
+  sending: composerSending, draft, submit: onComposerSend, stop: onComposerStop, say,
 } = useChatComposerMode({
   detail: () => session.value,
   sessionID: () => sessionID.value,
@@ -128,22 +139,12 @@ const {
     session.value = detail
     redirectCanonical(detail)
   },
+  onInstruction: mergeInstruction,
+  refreshDetail: refreshSessionQuiet,
   sendWithEcho: (text, send) => chatPanel.value?.sendExternal(text) ?? send(text),
 })
 
-// —— 插话（票 67）：只读形态且详情 interject.enabled 是唯一判据；出现与
-// 禁用判定、气泡、留话、撤销、结束等待与事件收敛都在 useChatInterject。 ——
-const {
-  items: interjections, sending: interjectSending, ending: holdEnding, noteKey: interjectNoteKey,
-  disabled: interjectDisabled, interjectable, sentSeq: interjectSentSeq,
-  send: sendInterjection, revoke: revokeInterjection,
-  endHold: endInterjectHold, onStreamEvent: onInterjectEvent, touchesNotice: interjectTouchesNotice,
-} = useChatInterject({
-  detail: () => session.value, followTarget: () => followTarget.value, proxies: () => proxies.value ?? [],
-  chatReadOnly: () => composerMode.value === 'interject', t, toast: showToast, refreshDetail: refreshSessionQuiet,
-})
-
-// —— 在电脑上继续 / 复制一份继续（票 68）——
+// —— 在电脑上继续 / 复制一份继续（票 68；票 73 移到页头“⋯”菜单）——
 const {
   busy: actionBusy, canFork, continueOnComputer, forkOnComputer,
 } = useChatContinueOnComputer({
@@ -207,24 +208,31 @@ const showModelSwitch = computed(
 // （避免用旧取值签名的消息与已更新的行对不上）。
 const modelSwitching = ref(false)
 
-// composerDisabled 输入区禁用条件（useChatHeader：与 ChatComposerNotes 的提示对应）。
-const composerDisabled = computed(() => composerDisabledOf(session.value, signingState.value.blocked, sessionPaused.value, modelSwitching.value, composerMode.value))
+// webRunning 网页这边的进程正在跑（统一输入框据此显示停止钮）。
+const webRunning = computed(
+  () => session.value?.source === 'agent' && session.value?.view_only !== true && session.value?.state === 'running',
+)
 
-// composerHintKey 发不了话形态的小提示键（票 71 B）：没有可用助手 →
-// noAgent；留话形态没装 hook → noHook；所属远程助手离线 → 离线说明。
-// 可正常发送的形态给空串——输入框上方的提示交给 ChatComposerNotes
-// （回显、未送达、暂停/未配对等语义不动）。
-const composerHintKey = computed<string>(() => {
-  if (composerMode.value === 'none') return 'chatConversation.noAgent'
-  if (composerMode.value === 'interject' && !interjectable.value) return 'chatInterject.noHook'
-  if (!driverAgentOnline.value) return 'chatConversation.stateOfflineNote'
-  return ''
+// composerDisabled 输入区禁用条件（票 73 重写：新服务端按 conversation
+// 条件，旧服务端走 legacy 形态判定；远程助手离线也禁用）。
+const composerDisabled = computed(() =>
+  composerDisabledOf(
+    session.value,
+    signingState.value.blocked,
+    sessionPaused.value,
+    modelSwitching.value,
+    composerMode.value,
+    driverAgentOnline.value,
+  ),
+)
+
+// composerNoticeKey 输入框上方临时一行的原因键（票 73）：未配对/HTTPS →
+// 已暂停 → 没有可用助手/离线/（旧服务端）没装 hook。空串不渲染这一行。
+const composerNoticeKey = computed<string>(() => {
+  if (signingState.value.blocked) return signingState.value.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing'
+  if (sessionPaused.value) return 'sessions.chatPaused'
+  return composerHintOf(session.value, driverAgentOnline.value, composerMode.value)
 })
-
-// notesAgentOffline 传给 ChatComposerNotes 的离线开关（票 71 B）：发不了
-// 话时离线说明已收敛成上方一行小提示，ChatComposerNotes 的同义离线行不再
-// 重复渲染；其余形态照旧透传。
-const notesAgentOffline = computed(() => agentOffline.value && composerHintKey.value === '')
 
 function onModelSwitching(value: boolean): void {
   modelSwitching.value = value
@@ -336,6 +344,7 @@ watch(isWide, (wide) => {
 // 路由参数变化（点行切换/返回列表）：清草稿并重拉选中会话的详情。
 watch(sessionID, () => {
   draft.value = ''
+  headerMenu.value?.close()
   void loadSession()
 })
 
@@ -428,6 +437,16 @@ watch(
             :class="`chat-workspace__state--${mainState.className}`"
             data-testid="chat-main-state"
           >{{ t(mainState.key) }}</span>
+          <!-- 票 73：“在电脑上继续”“复制一份继续”移到这里（不占输入区）。 -->
+          <ChatHeaderMenu
+            :key="sessionID"
+            ref="headerMenu"
+            :can-continue-computer="driverState === 'web_running'"
+            :can-fork="canFork"
+            :busy="actionBusy"
+            @continue-computer="continueOnComputer"
+            @fork="forkOnComputer"
+          />
         </template>
       </AppHeader>
       <div class="chat-workspace__body">
@@ -454,7 +473,8 @@ watch(
         </div>
         <template v-else-if="chatReady">
           <!-- 注意：prop 名带大写 I，绑定必须写 :sessionID（与详情页同一
-               约定）。票 68：composer 槽由工作台按“谁在驱动”三选一渲染。 -->
+               约定）。票 73：统一输入——所有状态同一个 ChatComposer，发送走
+               服务器的统一发话端点（say），回显与异步拒绝由面板处理。 -->
           <SessionChatPanel
             ref="chatPanel"
             :key="sessionID"
@@ -463,11 +483,10 @@ watch(
             :sessionID="sessionID"
             :messagesSessionID="messagesSessionID"
             :permSessionIDs="permSessionIDs"
-            :external-send="sendOrContinue"
+            :external-send="say"
             :running="session?.state === 'running'"
             :ended="session?.state === 'ended'"
             :remote="session?.source === 'agent'"
-            :read-only="composerMode !== 'send'"
             :agent-offline="agentOffline"
             :paused="sessionPaused"
             :signing="signingState"
@@ -479,49 +498,23 @@ watch(
             @pending-change="onPendingChange"
             @revoke-interject="revokeInterjection"
           >
-            <!-- 挂起横幅（票 67）：值守挂起倒计时与“结束等待”，不受消息流空态分支影响。 -->
-            <template #banner>
-              <ChatStopHoldBanner v-if="session?.interject?.hold_until" :until="session.interject.hold_until"
-                :ending="holdEnding" @end="endInterjectHold"
-              />
-            </template>
             <template #composer>
-              <!-- 票 71 B：发不了话的形态（没有可用助手、没装 hook、远程助手
-                   离线）收敛成输入框上方一行小提示——单行省略号截断，不再与
-                   下方的大段说明叠成一块；可正常发送的形态不渲染。 -->
-              <p v-if="composerHintKey !== ''" class="chat-workspace__hint" data-testid="composer-hint">{{ t(composerHintKey) }}</p>
-              <!-- 票 68：电脑上在跑/等你回话 → 留话；网页上在跑 → 直接发；都没在跑
-                   → 在网页上继续（同一个 ChatComposer，占位与发送文案换掉）。 -->
-              <template v-if="composerMode === 'interject'">
-                <ChatInterjectComposer v-if="interjectable" :note-key="interjectNoteKey"
-                  hint-key="chatInterject.noteNoApproval"
-                  :disabled="interjectDisabled || !driverAgentOnline" :sending="interjectSending"
-                  :clear-signal="interjectSentSeq" @send="sendInterjection"
-                />
-              </template>
-              <template v-if="composerMode === 'send' || composerMode === 'continue_web'">
-                <ChatComposerNotes :paused="sessionPaused" :signing="signingState"
-                  :ended="session?.state === 'ended' && !(composerMode === 'continue_web' && session?.source !== 'agent')"
-                  :remote="session?.source === 'agent'" :agent-offline="notesAgentOffline" :running="session?.state === 'running'" />
-                <ChatComposer
-                  v-model="draft"
-                  :disabled="composerDisabled"
-                  :running="session?.state === 'running'"
-                  :ended="session?.state === 'ended'"
-                  :sending="composerSending"
-                  :placeholder="composerMode === 'continue_web' ? t('chatConversation.continueOnWebPlaceholder') : ''"
-                  :send-label="composerMode === 'continue_web' ? t('chatConversation.continueOnWeb') : ''"
-                  @send="onComposerSend"
-                  @stop="onComposerStop"
-                />
-              </template>
-              <ChatConversationActions
-                :mode="composerMode"
-                :driver="driverState"
-                :can-fork="canFork"
-                :busy="actionBusy"
-                @continue-computer="continueOnComputer"
-                @fork="forkOnComputer"
+              <!-- 票 73 布局约束：输入框上方最多一行可横向滚动的临时行
+                   （不能发话的原因 + 值守挂起倒计时与“结束等待”），输入框
+                   是输入区最后一个元素、下面无物。 -->
+              <ChatComposerLine
+                :hint-key="composerNoticeKey"
+                :hold-until="session?.interject?.hold_until ?? ''"
+                :hold-ending="holdEnding"
+                @end-hold="endInterjectHold"
+              />
+              <ChatComposer
+                v-model="draft"
+                :disabled="composerDisabled"
+                :running="webRunning"
+                :sending="composerSending"
+                @send="onComposerSend"
+                @stop="onComposerStop"
               />
             </template>
           </SessionChatPanel>
@@ -666,17 +659,6 @@ watch(
     }
   }
 
-  // 发不了话的小提示（票 71 B）：输入框上方一行小字，超长省略号截断，
-  // 不再叠出大块说明；明暗口径与动作区说明一致（不浅于第三档灰）。
-  &__hint {
-    margin: 0 0 var(--sp-1);
-    font-size: var(--fs-12);
-    color: var(--ink-3);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   // 主区头部短编号 meta 小字（票 34）：安静等宽小字。
   &__key {
     flex-shrink: 0;
@@ -699,10 +681,6 @@ watch(
 
     &--waiting {
       color: var(--warning);
-    }
-
-    &--ended {
-      color: var(--ink-3);
     }
   }
 

@@ -66,7 +66,7 @@ Token 明文形态是 `hermes_<public_id>_<secret>`：`public_id` 有 12 个 bas
 | `status`、`created_via` | `queued`、`delivered`、`expired`、`cancelled`；`web` 或 `api` |
 | `expires_at` | 有效期 |
 | `delivered_at`、`delivered_via`、`delivered_event_id` | 送达时间，由追问窗口、工作结束还是提交提示词带走，以及是哪次入口记录 |
-插话（票 67）是 `on_stop` 指令的一种来源：网页经 `POST /agent/sessions/interject` 发起，经在线远程助手往返验签（ADR-0018）后才入队，`created_via=web`、服务器审计 Meta 记 `via=interject`；指令挂在 hook 接入码的本机行上，Stop 事件只认领本机行上的队列。票 69 起另有一条不经事件认领的送达边：代理过门后先把正文写进该会话的本机收件箱（地址与令牌只在那台电脑上，ADR-0018 补充），回执 `delivered_via=inbox` 时服务器直接以 `status=delivered` 建行、只发一条 `instruction.updated`；投不进去退回 hook 通道照旧排队。远程助手没在运行时转发 hook 不上报（运行锁判活，ADR-0019），指令只是排队等它下次运行。
+插话（票 67）是 `on_stop` 指令的一种来源：网页经 `POST /agent/sessions/interject` 发起，经在线远程助手往返验签（ADR-0018）后才入队，`created_via=web`、服务器审计 Meta 记 `via=interject`；指令挂在 hook 接入码的本机行上，Stop 事件只认领本机行上的队列。票 69 起另有一条不经事件认领的送达边：代理过门后先把正文写进该会话的本机收件箱（地址与令牌只在那台电脑上，ADR-0018 补充），回执 `delivered_via=inbox` 时服务器直接以 `status=delivered` 建行、只发一条 `instruction.updated`；投不进去退回 hook 通道照旧排队。远程助手没在运行时转发 hook 不上报（运行锁判活，ADR-0019），指令只是排队等它下次运行。票 73（统一发话，ADR-0020）起，对话页统一输入框发的话由服务器按**谁在驱动**选路：选到电脑路径（电脑上在跑或在等你回话、有本机行）时，也经同一段 `instruction.interject` 往返验签后入队/立即送达，指令挂在同一本机行上，审计沿用 `instruction.created`；选到网页路径（网页上在跑或没在跑）时走 `message.send`，不建指令。
 **hook_events**（入口记录，只存元数据）：`user_id`、`api_token_id`、`claude_session_id`、`event`、`outcome`（`received`（到达时先落库，结束时 finalize 为最终值）、`held`、`passed`、`rejected`、`unhandled`、`shed`、`failed`）、`http_status`、`latency_ms`、`request_id`。
 **user_events**（每个用户的事件流，供长轮询）：`user_id`、`seq`（每个用户各自递增）、`type`、`ref_id`、`payload`（JSON，不含敏感内容）、`created_at`。主键是 (`user_id`, `seq`)。
 ### 1.3 通知、审计与设置
@@ -195,7 +195,7 @@ queued ──▶ delivered   被某次事件带走
 - 用户：`user.register`、`user.verify_email`、`user.disabled`、`user.enabled`
 - 登录：`auth.login`、`auth.login_failed`、`auth.logout`、`auth.session_revoked`、`auth.password_changed`、`auth.password_reset_requested`、`auth.password_reset`、`auth.refresh_reuse`
 - Token：`token.created`、`token.revoked`
-- 请求与指令：`request.decided`、`request.timed_out`、`instruction.created`、`instruction.delivered`、`instruction.cancelled`。`instruction.created` 自票 67（插话）起写入：`target_type=claude_session`（插话是插话挂靠的会话行）、`target_id` 是本机行 ID、`meta` 记 `via=interject` 与代理公开 ID——服务器侧此前从没有代码写过这个动作。`claude_session` 也是 `target_type` 的取值之一（用户动作的目标是它名下的一条会话行）。电脑上的远程助手另有本机审计（不进这张表）：票 69 起记 `instruction.deliver`——插话的收件箱投递尝试，记走的是收件箱还是退回 hook 通道及原因，不含地址、令牌与正文。
+- 请求与指令：`request.decided`、`request.timed_out`、`instruction.created`、`instruction.delivered`、`instruction.cancelled`。`instruction.created` 自票 67（插话）起写入：`target_type=claude_session`（插话是插话挂靠的会话行）、`target_id` 是本机行 ID、`meta` 记 `via=interject` 与代理公开 ID——服务器侧此前从没有代码写过这个动作；票 73 统一发话选到指令路径时沿用这条审计，选到网页路径时指令不经过服务器，审计仍在代理的 `message.send`。`claude_session` 也是 `target_type` 的取值之一（用户动作的目标是它名下的一条会话行）。电脑上的远程助手另有本机审计（不进这张表）：票 69 起记 `instruction.deliver`——插话的收件箱投递尝试，记走的是收件箱还是退回 hook 通道及原因，不含地址、令牌与正文。
 - 设置与管理：`settings.updated`、`admin.registration_mode_changed`、`admin.quota_changed`、`admin.reset_email_sent`
 - 系统：`notification.suppressed`
 ## 5. 配置项
@@ -249,7 +249,7 @@ queued ──▶ delivered   被某次事件带走
 | `/tokens`、`/tokens/new`、`/tokens/:id/done` | Token 列表；创建；创建成功后的一次性页面 |
 | `/settings` | 通知渠道、等待参数、语言、修改密码、登录记录 |
 | `/admin` | 用户、注册方式、审计日志，仅管理员可见 |
-**对话列表与对话页（票 68）。** 侧栏取消“本机对话”页签，只有一个对话列表（按助手 → 文件夹成树），每条对话一行并显示**谁在驱动**的状态词；电脑上的条目与服务器行按 `conversation_id` 合并，不再另起第二行、也没有“已接管”标记。所有对话共用同一种对话页（`/chat/{行ID}`，任一成员行 ID 打开后跳到规范 ID），输入框按“谁在驱动”分三种：电脑上在跑或在等你回话时留话，网页上在跑时直接发（下方可“在电脑上继续”），都没在跑时“在网页上继续”；列表里的动作面板撤掉，“复制一份继续”移到对话页输入框下方，事件按对话的成员行集合匹配。
+**对话列表与对话页（票 68）。** 侧栏取消“本机对话”页签，只有一个对话列表（按助手 → 文件夹成树），每条对话一行并显示**谁在驱动**的状态词；电脑上的条目与服务器行按 `conversation_id` 合并，不再另起第二行、也没有“已接管”标记。所有对话共用同一种对话页（`/chat/{行ID}`，任一成员行 ID 打开后跳到规范 ID）。票 73（统一输入框 + 服务器选路 + 头部菜单）起输入区只有一个输入框、一个发送键（运行中保留停止图标钮），不能发时禁用并在上方给一行小提示，不再按“谁在驱动”换输入组件、占位文案、按钮或长说明；发送走 `POST /agent/conversations/{id}/say`，服务器按**谁在驱动**选路，回应 `route` 决定消息级标注（指令路径的标注随指令行持久，网页路径的标注写在本次回显上、刷新后不保留）。“在电脑上继续”（网页上在跑时）与“复制一份继续”移到对话页头部的“⋯”菜单；列表里的动作面板撤掉，事件按对话的成员行集合匹配。
 **请求详情。** 工具输入用等宽字体、纯文本、可折叠地完整显示，不截断。Bash 请求把命令和 Claude 给的描述分开显示，描述明确标注为模型所写。显示来源 Token 的名称、工作目录，以及请求已经等待了多久。命中高风险写法时红色提示。
 **决策操作。** 同意分两步：第一次点击让按钮变成“确认同意”，再次点击才提交，几秒不操作就复位。拒绝一键提交。拒绝并附言、拒绝并停止、交回本地是三个独立的按钮。同意不放在拒绝旁边，也不是默认焦点。提问类请求按问题和选项渲染，选中后提交答案。计划类请求显示计划全文。
 **登录态。** Access Token 和 refresh token 存在 localStorage，所有请求都带 Authorization 头。收到 401 时自动续期一次再重试，多个请求同时遇到 401 时只续期一次。

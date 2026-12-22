@@ -444,6 +444,9 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		Instructions:     instructionsSvc,
 		Audit:            auditRepo,
 		InterjectTimeout: cfg.Agent.InterjectTimeout,
+		// 票 73：统一发话按对话读取模型的“谁在驱动”选路（sessionsSvc 先于
+		// agentSvc 构造；接口 ConversationReader 定义在 agentserver 使用方）。
+		Conversations: sessionsSvc,
 		// 票 24：验签失败（invalid_signature / invalid_approval）发安全提醒
 		// ——尽力而为，未接线时只记日志。
 		SecurityAlerts: alertAdapter{svc: noticesSvc},

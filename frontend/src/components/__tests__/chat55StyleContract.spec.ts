@@ -188,12 +188,29 @@ describe('票 74 侧栏第二层头部不重复安全区', () => {
     const steps = read('components/ChatToolStepsBlock.vue')
     expect(steps).not.toContain('color: var(--ink-4)')
 
-    // 票 68 起动作面板与侧栏菜单分别由 ChatConversationActions.vue、ChatSidebarMenu.vue 承担。
-    for (const rel of ['components/ChatConversationActions.vue', 'components/ChatSidebarMenu.vue', 'components/ChatNewConversationPanel.vue']) {
+    // 票 73：动作区退场，页头菜单与侧栏菜单分别由 ChatHeaderMenu.vue、ChatSidebarMenu.vue 承担。
+    for (const rel of ['components/ChatHeaderMenu.vue', 'components/ChatSidebarMenu.vue', 'components/ChatNewConversationPanel.vue']) {
       const src = read(rel)
       expect(src, rel).not.toContain('var(--fs-11)')
       expect(src, rel).not.toContain('color: var(--ink-4)')
     }
+  })
+
+  it('票 73 布局约束：输入框上方临时行单行可横向滚动，输入框是输入区最后一个元素', () => {
+    const lineComp = read('components/ChatComposerLine.vue')
+    const line = lineComp.match(/\.chat-composer-line\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(line).toContain('white-space: nowrap')
+    expect(line).toContain('overflow-x: auto')
+    expect(lineComp).toContain('data-testid="composer-line"')
+
+    const ws = read('views/ChatWorkspaceView.vue')
+    // 输入区槽里 ChatComposer 在临时行组件之后且是最后一个元素。
+    const slot = ws.slice(ws.indexOf('<template #composer>'))
+    const lineAt = slot.indexOf('<ChatComposerLine')
+    const composerAt = slot.search(/<ChatComposer\s/)
+    expect(lineAt).toBeGreaterThan(-1)
+    expect(composerAt).toBeGreaterThan(lineAt)
+    expect(slot).not.toContain('ChatConversationActions')
   })
 
   it('审查⑭：工具名的连接符按语言取（中文顿号、英文逗号）', () => {

@@ -6,7 +6,6 @@ import {
   interjectionItemsOf,
   interjectionPending,
   interjectionStatusKey,
-  interjectNoteKey,
   isInterjectionEcho,
   secondsLeft,
 } from '@/components/chatInterjectModel'
@@ -57,20 +56,8 @@ describe('interjectionItemsOf（指令列表 → 气泡）', () => {
   })
 })
 
-describe('interjectNoteKey（说明键按本机行状态）', () => {
-  it('running/waiting → noteRunning；idle → noteIdle；ended → noteEnded', () => {
-    expect(interjectNoteKey({ state: 'running' })).toBe('chatInterject.noteRunning')
-    expect(interjectNoteKey({ state: 'waiting' })).toBe('chatInterject.noteRunning')
-    expect(interjectNoteKey({ state: 'idle' })).toBe('chatInterject.noteIdle')
-    expect(interjectNoteKey({ state: 'ended' })).toBe('chatInterject.noteEnded')
-  })
-
-  it('无块（null/undefined）与状态缺失回退 noteRunning 之外：无块给空串', () => {
-    expect(interjectNoteKey(null)).toBe('')
-    expect(interjectNoteKey(undefined)).toBe('')
-    expect(interjectNoteKey({ state: null })).toBe('chatInterject.noteRunning')
-  })
-})
+// 票 73：插话输入框说明行（interjectNoteKey）随统一输入删除；状态行映射
+// interjectionStatusKey 保留（chatSayRoute 的 instructionNoteKey 委托它）。
 
 // 票 67 审查修复 2：服务器把话交给 Claude Code 时，Stop 回应的 reason 是
 // “固定说明 + 换行 + 正文”（model/instruction.go 的 instructionDeliveryHead

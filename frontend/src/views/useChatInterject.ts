@@ -1,27 +1,22 @@
-// 插话的 IO 编排（票 67，规划 §2 C9）：气泡列表（本机行上的全部指令）、
-// 留话（签名信封 + POST /agent/sessions/interject）、撤销、结束等待、
-// instruction.updated 原地替换与挂起提醒触发的详情静默重拉。请求与事件
-// 载荷在这里收口；判定在 chatInterjectModel（纯函数，单测直连）。工作台
-// 挂载时调用本组合式函数（setup 上下文）。
+// 插话的 IO 编排（票 67，规划 §2 C9；票 73 统一输入后只留气泡与状态机）：
+// 气泡列表（本机行上的全部指令）、合并统一发话回应里的指令（mergeInstruction）、
+// 撤销、结束等待、instruction.updated 原地替换与挂起提醒触发的详情静默重拉。
+// 请求与事件载荷在这里收口；判定在 chatInterjectModel（纯函数，直连单测）。
+// 工作台挂载时调用本组合式函数（setup 上下文）。
 import { computed, ref, watch } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
 import { ApiError } from '@/api/client'
 import { cancelInstruction, endNoticeHold, listInstructions } from '@/api/endpoints'
 import { instructionSchema } from '@/api/schema'
-import type { AgentProxy, Instruction, SessionDetail, StreamEvent } from '@/api/schema'
+import type { Instruction } from '@/api/schema'
+import type { StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
-import { interjectionItemsOf, interjectNoteKey } from '@/components/chatInterjectModel'
+import { interjectionItemsOf } from '@/components/chatInterjectModel'
 import type { InterjectionItem } from '@/components/chatInterjectModel'
-import type { FollowTarget } from '@/components/chatViewModel'
-import { InterjectBlockedError, sendInterjection } from '@/components/interjectSend'
 import type { Translate } from '@/components/chatWorkspaceModel'
 
 export interface ChatInterjectDeps {
-  detail: () => SessionDetail | null
-  followTarget: () => FollowTarget
-  proxies: () => readonly AgentProxy[]
-  // chatReadOnly 页面是不是只读形态（工作台判定：非代理行或只读跟随行）。
-  chatReadOnly: () => boolean
+  detail: () => import('@/api/schema').SessionDetail | null
   t: Translate
   toast: (message: string) => void
   refreshDetail: () => Promise<void> | void
@@ -29,24 +24,11 @@ export interface ChatInterjectDeps {
 
 export interface ChatInterject {
   items: Ref<InterjectionItem[]>
-  sending: Ref<boolean>
   ending: Ref<boolean>
   localSessionID: ComputedRef<string>
-  // interjectable 页面行能不能插话：只读形态且详情 interject.enabled 是
-  // 唯一判据（规划 §2 C10）。
-  interjectable: ComputedRef<boolean>
-  // interjectReason 没装 hook 的说明开关：只读跟随行（view_only）且同会话
-  // 键没有 hook 本机行（enabled=false）→ 'no_hook'，其余 null。
-  interjectReason: ComputedRef<'no_hook' | null>
-  // noteKey 输入框说明行的文案键（空串不渲染说明行）：代理离线另算
-  // noteOffline，其余按本机行状态（规划 §1.6，纯映射在 chatInterjectModel）。
-  noteKey: ComputedRef<string>
-  // disabled 插话输入端的禁用条件：没有本机行、或目标远程助手选不到/离线
-  // （往返依赖在线的远程助手，ADR-0018；输入框保留，说明 noteOffline）。
-  disabled: ComputedRef<boolean>
-  // sentSeq 上次成功留话的序号（每次成功 +1）：输入框据此清空草稿，失败不动。
-  sentSeq: Ref<number>
-  send: (text: string) => Promise<void>
+  // mergeInstruction 把统一发话回应里的指令（或 instruction.updated）并入
+  // 气泡列表：认识的 id 原地替换，新 id 追加（全程新数组，不可变约定）。
+  mergeInstruction: (instruction: Instruction) => void
   revoke: (id: string) => Promise<void>
   endHold: () => Promise<void>
   onStreamEvent: (ev: StreamEvent) => void
@@ -58,30 +40,15 @@ export interface ChatInterject {
 
 export function useChatInterject(deps: ChatInterjectDeps): ChatInterject {
   const items = ref<InterjectionItem[]>([])
-  const sending = ref(false)
   const ending = ref(false)
-  const sentSeq = ref(0)
 
   // localSessionID 本机行 ID（指令挂在这里，见规划 §0 第 2 条）：详情的
-  // interject 块给出；enabled=false 或非只读形态（块为 null）时为空——
-  // 没有本机行就没有任何插话动作可做。
+  // interject 块给出；enabled=false 或块为 null 时为空——没有本机行就没有
+  // 指令列表可拉。
   const localSessionID = computed(() => {
     const gate = deps.detail()?.interject
     if (gate === null || gate === undefined || gate.enabled !== true) return ''
     return gate.local_session_id ?? ''
-  })
-
-  // interjectable / interjectReason：enabled 是唯一判据；enabled=false 只
-  // 会出现在只读跟随行上（服务器对非只读代理行回 null 块），此时说明换
-  // “没装 hook”。interjectable 同时供输入框的出现与动作块的紧凑形态用。
-  const interjectable = computed(() => deps.chatReadOnly() && deps.detail()?.interject?.enabled === true)
-
-  const interjectReason = computed<'no_hook' | null>(() => {
-    const detail = deps.detail()
-    const gate = detail?.interject
-    return detail?.view_only === true && gate !== null && gate !== undefined && gate.enabled === false
-      ? 'no_hook'
-      : null
   })
 
   // load 拉本机行上的全部指令（含收件箱下的）：挂载与 local_session_id
@@ -104,22 +71,6 @@ export function useChatInterject(deps: ChatInterjectDeps): ChatInterject {
     void load()
   }, { immediate: true })
 
-  // offline 目标远程助手是否选不到/离线：往返（ADR-0018）与跟随同一前提。
-  const offline = computed(() => {
-    const target = deps.followTarget()
-    if (target.state !== 'ready' || target.agentId === '') return true
-    const proxy = deps.proxies().find((item) => item.agent_id === target.agentId)
-    return proxy?.online !== true
-  })
-
-  const noteKey = computed(() => {
-    if (localSessionID.value === '') return ''
-    if (offline.value) return 'chatInterject.noteOffline'
-    return interjectNoteKey(deps.detail()?.interject ?? null)
-  })
-
-  const disabled = computed(() => localSessionID.value === '' || offline.value)
-
   // mergeItem 把一条指令并进气泡列表：认识的 id 原地替换，新 id 追加
   // （全程新数组，不可变约定）。
   function mergeItem(created: Instruction): void {
@@ -128,41 +79,6 @@ export function useChatInterject(deps: ChatInterjectDeps): ChatInterject {
     items.value = items.value.some((it) => it.id === next.id)
       ? items.value.map((it) => (it.id === next.id ? next : it))
       : [...items.value, next]
-  }
-
-  // send 留一句话：签名判定、签名与发请求都在共用函数 sendInterjection
-  // （票 70；签名载荷与请求体的行 ID 都出自传进去的本机行 ID——票 67 审查
-  // 修复 4：服务器对本机行直接采用，请求发页面行 ID 会在两次解析之间出现
-  // 更新的本机行时验签失败）。blocked → toast 配对提示，不发请求。正文先去
-  // 首尾空白——载荷与请求体的 text 是服务器收到的原文（规划 §1.3）。成功
-  // 把返回的指令并入气泡并推进 sentSeq（输入框据此清空）；失败 toast 服务端
-  // 白话、sentSeq 不动（草稿保留）。
-  async function send(rawText: string): Promise<void> {
-    if (sending.value) return
-    const text = rawText.trim()
-    const local = localSessionID.value
-    const detail = deps.detail()
-    const agentId = deps.followTarget().agentId
-    if (text === '' || local === '' || detail === null || agentId === '') return
-    sending.value = true
-    try {
-      const created = await sendInterjection({
-        localSessionID: local,
-        agentID: agentId,
-        proxies: deps.proxies(),
-        text,
-      })
-      mergeItem(created)
-      sentSeq.value += 1
-    } catch (err) {
-      if (err instanceof InterjectBlockedError) {
-        deps.toast(deps.t(err.needsHTTPS ? 'sessions.chatNeedsHTTPS' : 'sessions.chatNeedsPairing'))
-      } else {
-        deps.toast(err instanceof ApiError ? err.message : deps.t('chatInterject.failed'))
-      }
-    } finally {
-      sending.value = false
-    }
   }
 
   // revoke 撤销一条排队中的插话：成功先本地转已撤销（instruction.updated
@@ -177,8 +93,8 @@ export function useChatInterject(deps: ChatInterjectDeps): ChatInterject {
   }
 
   // endHold 结束这次等待（ADR-0011，零改动接口）：挂起提醒 ID 来自详情
-  // 的 interject.hold_notice_id；成功后静默重拉详情（横幅随 hold_until
-  // 消失）。
+  // 的 interject.hold_notice_id；成功后静默重拉详情（输入框上方临时行的
+  // 倒计时随 hold_until 消失）。
   async function endHold(): Promise<void> {
     const holdNoticeID = deps.detail()?.interject?.hold_notice_id ?? null
     if (holdNoticeID === null || holdNoticeID === '' || ending.value) return
@@ -237,7 +153,7 @@ export function useChatInterject(deps: ChatInterjectDeps): ChatInterject {
   }
 
   return {
-    items, sending, ending, localSessionID, interjectable, interjectReason, noteKey, disabled, sentSeq,
-    send, revoke, endHold, onStreamEvent, touchesNotice: noticeTouchesLocal,
+    items, ending, localSessionID,
+    mergeInstruction: mergeItem, revoke, endHold, onStreamEvent, touchesNotice: noticeTouchesLocal,
   }
 }

@@ -76,6 +76,10 @@ type Config struct {
 	Instructions     InstructionCreator
 	Audit            AuditWriter
 	InterjectTimeout time.Duration
+	// 票 73 的统一发话选路依赖：Conversations 读对话的“谁在驱动”（由
+	// services/sessions.Service 的 ConversationOf 实现，接口定义在 say.go）。
+	// 缺省（最小装配的单测）时 Say 报 internal，不影响其他业务。
+	Conversations ConversationReader
 }
 
 // InstructionCreator 是指令的入队能力（票 67，接口定义在使用方），由
@@ -221,6 +225,8 @@ type Service struct {
 	interjectTimeout  time.Duration
 	instructions      InstructionCreator
 	audit             AuditWriter
+	// 票 73：统一发话的对话读取依赖（缺省时 Say 报 internal）。
+	conversations ConversationReader
 }
 
 // New 按配置构造服务。AuthTimeout/MaxUnauthPerIP 非正数时取默认值。
@@ -290,6 +296,7 @@ func New(cfg Config) *Service {
 		interjectTimeout:   interjectTimeout,
 		instructions:       cfg.Instructions,
 		audit:              cfg.Audit,
+		conversations:      cfg.Conversations,
 	}
 	if svc.imageFirstChunkTimeout = cfg.ImageFirstChunkTimeout; svc.imageFirstChunkTimeout <= 0 {
 		svc.imageFirstChunkTimeout = ImageFirstChunkTimeout

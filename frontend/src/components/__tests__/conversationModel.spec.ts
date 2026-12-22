@@ -82,11 +82,9 @@ describe('driverLabelKey（状态词四种 + 离线说明）', () => {
     expect(driverLabelKey('web_running', false)).toBe('chatConversation.state.none')
   })
 
-  it('离线说明与全部状态词在中英两套文案里都有值', () => {
+  it('离线说明与全部状态词在中英两套文案里都有值（票 73 删了输入形态占位/按钮文案）', () => {
     const keys = [
       'stateOfflineNote',
-      'continueOnWeb',
-      'continueOnWebPlaceholder',
       'continueOnComputer',
       'continueOnComputerDone',
       'fork',
@@ -94,9 +92,11 @@ describe('driverLabelKey（状态词四种 + 离线说明）', () => {
       'onlyComputer',
     ]
     const stateKeys = ['localRunning', 'localWaiting', 'webRunning', 'none'] as const
+    const routeKeys = ['webDirect', 'webResume'] as const
     for (const locale of ['zh-CN', 'en-US'] as const) {
       const words = localeMessages[locale]!.chatConversation as unknown as Record<string, string> & {
         state: Record<string, string>
+        route: Record<string, string>
       }
       expect(words, locale).toBeDefined()
       for (const key of keys) {
@@ -105,15 +105,22 @@ describe('driverLabelKey（状态词四种 + 离线说明）', () => {
       for (const key of stateKeys) {
         expect(words.state[key], `${locale}: state.${key}`).toBeTruthy()
       }
+      for (const key of routeKeys) {
+        expect(words.route[key], `${locale}: route.${key}`).toBeTruthy()
+      }
     }
     const zh = localeMessages['zh-CN']!.chatConversation as unknown as Record<string, string> & {
       state: Record<string, string>
+      route: Record<string, string>
     }
     expect(zh.state.localRunning).toBe('电脑上在跑')
     expect(zh.state.localWaiting).toBe('电脑上在等你回话')
     expect(zh.state.webRunning).toBe('网页上在跑')
     expect(zh.state.none).toBe('没在跑')
-    expect(zh.continueOnWeb).toBe('在网页上继续')
+    expect(zh.continueOnWeb).toBeUndefined()
+    expect(zh.continueOnWebPlaceholder).toBeUndefined()
+    expect(zh.route.webDirect).toBe('网页这边正在跑，已发过去')
+    expect(zh.route.webResume).toBe('网页这边接着跑了')
     expect(zh.continueOnComputer).toBe('在电脑上继续')
     expect(zh.fork).toBe('复制一份继续')
     expect(zh.onlyComputer).toBe('只在电脑上')

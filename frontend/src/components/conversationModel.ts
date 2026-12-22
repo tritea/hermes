@@ -31,10 +31,11 @@ export function driverLabelKey(driver: ConversationDriver, agentOnline: boolean)
 // （都没在跑且能接着跑）；none=没有可用助手，不能继续。
 export type ComposerMode = 'interject' | 'send' | 'continue_web' | 'none'
 
-// composerModeOf 按会话详情的 conversation 块取输入框形态：只看服务器算的
-// driver.state 与归属信息；代理离线时禁用按钮由页面按 driver.agent_online
-// 处理（形态不变）。没有 conversation 块（旧服务端）无法判定，返回 none。
-// none 的最后一种情形是既没有网页行也没有可用助手（规划 §3 C1.3）。
+// composerModeOf 仅留给旧服务端 legacy 分支的旧形态判定（票 73 统一输入
+// 后不再作为新服务端的输入框形态：新服务端始终是同一个 ChatComposer，由
+// 服务器选路）。只看服务器算的 driver.state 与归属信息；没有 conversation
+// 块（旧服务端）无法判定，返回 none。none 的最后一种情形是既没有网页行也
+// 没有可用助手（规划 §3 C1.3）。
 export function composerModeOf(detail: Pick<SessionDetail, 'conversation'>): ComposerMode {
   const conv = detail.conversation
   if (conv === null || conv === undefined) return 'none'

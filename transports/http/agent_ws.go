@@ -46,6 +46,8 @@ func registerAgentRoutes(api gin.IRouter, deps Deps) {
 	c.POST("/agent/sessions/follow", h.followSession)
 	// 票 67：插话是"发起动作"，与建会话/续开/看进展/发消息共享每用户桶。
 	c.POST("/agent/sessions/interject", h.interjectSession)
+	// 票 73：统一发话同样按“发起动作”计，与上面共享每用户桶。
+	c.POST("/agent/conversations/:id/say", h.sayConversation)
 }
 
 // stopAllSessions 处理 POST /agent/sessions/stop-all（票 23 C0“停止全部”）：

@@ -57,3 +57,27 @@ describe('ChatComposer 视口滚动复位接线', () => {
     expect(scrollToMock).not.toHaveBeenCalled()
   })
 })
+
+describe('ChatComposer 统一外观（票 73）', () => {
+  it('占位与发送键文案统一为 sessions.chatPlaceholder/chatSend，不随形态变化', async () => {
+    wrapper = mountWithApp(ChatComposer, { props: { running: true } })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('placeholder')).toBe('输入消息，随时发送')
+    const send = wrapper.find('[data-testid="chat-send"]')
+    expect(send.attributes('aria-label')).toBe('发送')
+    expect(send.attributes('title')).toBe('发送')
+    expect(wrapper.find('[data-testid="chat-stop"]').exists(), '运行中出现停止钮').toBe(true)
+  })
+
+  it('禁用：输入框与发送键禁用；ended 时运行中也不出现停止钮', async () => {
+    wrapper = mountWithApp(ChatComposer, { props: { disabled: true } })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="chat-send"]').attributes('disabled')).toBeDefined()
+
+    wrapper.unmount()
+    wrapper = mountWithApp(ChatComposer, { props: { running: true, ended: true } })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(false)
+  })
+})

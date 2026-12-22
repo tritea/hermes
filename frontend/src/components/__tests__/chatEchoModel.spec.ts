@@ -2,7 +2,7 @@
 // 服务端回放到达后按 role=user + 文本相同 + seq > 发送时刻水位 对账。
 // 全部用例直接钉纯函数行为，不挂组件（组件层集成在 SessionChatPanel.spec）。
 import { describe, expect, it } from 'vitest'
-import { failPendingEcho, makeEcho, reconcileEchoes } from '@/components/chatEchoModel'
+import { failPendingEcho, makeEcho, reconcileEchoes, setEchoRoute } from '@/components/chatEchoModel'
 import type { AgentMessage } from '@/api/schema'
 
 function row(seq: number, text: string, role = 'user'): AgentMessage {
@@ -10,7 +10,7 @@ function row(seq: number, text: string, role = 'user'): AgentMessage {
 }
 
 describe('makeEcho', () => {
-  it('记录发送时刻的 seq 水位、会话结束与轮次标记，初始状态 sending', () => {
+  it('记录发送时刻的 seq 水位、会话结束与轮次标记，初始状态 sending；route 缺省为空串', () => {
     const echo = makeEcho('e-1', '跑测试', 7, true, true)
     expect(echo).toEqual({
       id: 'e-1',
@@ -20,7 +20,43 @@ describe('makeEcho', () => {
       matchedSeq: null,
       wasEnded: true,
       wasRunning: true,
+      route: '',
     })
+  })
+
+  it('票 73：可选 route 写入回显副本（网页路径标注）', () => {
+    const echo = makeEcho('e-1', '跑测试', 7, false, false, 'web_direct')
+    expect(echo.route).toBe('web_direct')
+  })
+})
+
+describe('setEchoRoute（票 73：回应 route 写到回显上，不可变）', () => {
+  it('命中 id 的副本换成新对象并带 route；其余副本保持原引用；输入不被改动', () => {
+    const a = makeEcho('e-1', '第一条', 0, false, false)
+    const b = makeEcho('e-2', '第二条', 0, false, false)
+    const echoes = [a, b]
+    const next = setEchoRoute(echoes, 'e-2', 'web_resume')
+    expect(next).not.toBe(echoes)
+    expect(next[0]).toBe(a)
+    expect(next[1]).toEqual({ ...b, route: 'web_resume' })
+    expect(next[1]).not.toBe(b)
+    expect(b.route).toBe('')
+    expect(echoes).toHaveLength(2)
+  })
+
+  it('id 不存在或 route 未变时原样返回（幂等）', () => {
+    const a = makeEcho('e-1', '第一条', 0, false, false)
+    const echoes = [a]
+    expect(setEchoRoute(echoes, 'missing', 'inbox')).toBe(echoes)
+    expect(setEchoRoute(echoes, 'e-1', '')).toBe(echoes)
+  })
+
+  it('对账与拒绝保留 route 字段', () => {
+    const echo = makeEcho('e-1', '跑测试', 7, false, false, 'web_direct')
+    const matched = reconcileEchoes([echo], [row(8, '跑测试')])
+    expect(matched[0]).toMatchObject({ status: 'sent', route: 'web_direct' })
+    const failed = failPendingEcho([echo], 'agent_paused')
+    expect(failed[0]).toMatchObject({ status: 'failed', route: 'web_direct' })
   })
 })
 

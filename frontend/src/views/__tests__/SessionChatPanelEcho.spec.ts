@@ -283,25 +283,17 @@ describe('发送回显对账（票 10）', () => {
     expect(wrapper.find('[data-testid="chat-echo"]').exists()).toBe(false)
   })
 
-  it('运行中：输入区上方出现“正在生成…”指示；空闲时不出现', async () => {
+  it('运行中：输入区上方不再显示“正在生成/并入当前轮”说明行（票 73 统一输入）；停止钮仍在', async () => {
     listSessionMessages.mockResolvedValue(pageOf([]))
     const running = mountPanel(true)
     await flush()
-    expect(running.find('[data-testid="chat-generating"]').exists()).toBe(true)
-    expect(running.find('[data-testid="chat-generating"]').text()).toContain('正在生成')
+    expect(running.find('[data-testid="chat-generating"]').exists()).toBe(false)
+    expect(running.find('[data-testid="chat-steering"]').exists()).toBe(false)
+    expect(running.find('[data-testid="chat-stop"]').exists(), '运行中仍保留停止钮').toBe(true)
 
     const idle = mountPanel(false)
     await flush()
     expect(idle.find('[data-testid="chat-generating"]').exists()).toBe(false)
-  })
-
-  it('运行中“正在生成…”不依赖第一个 delta（不等流式片段就出现）', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const wrapper = mountPanel(true)
-    await flush()
-    // 未派发任何 delta：指示已在。
-    expect(wrapper.findAll('[data-testid="chat-streaming"]')).toHaveLength(0)
-    expect(wrapper.find('[data-testid="chat-generating"]').exists()).toBe(true)
   })
 
   // 票 48 A：hook 来源的对话在网页里只读——消息区照常，输入、发送、停止
@@ -344,6 +336,117 @@ describe('发送回显对账（票 10）', () => {
     expect(body).toEqual({ type: 'allow' })
     expect(body).not.toHaveProperty('approval')
     expect(wrapper.find('[data-testid="chat-permission-card"]').attributes('data-status')).toBe('approved')
+  })
+
+  // 票 73：外部发送通道返回 SayOutcome——指令路径撤掉乐观回显（由指令
+  // 气泡渲染），网页路径把 route 写到回显上作为路线标注。
+  it('外部发送返回路线：inbox 撤掉回显；web_direct 写到回显状态行', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const externalSend = vi.fn()
+      .mockResolvedValueOnce({ ok: true, route: 'inbox', instruction: null })
+      .mockResolvedValueOnce({ ok: true, route: 'web_direct', instruction: null })
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'sess-1', running: true, externalSend },
+    }) as VueWrapper
+    await flush()
+    const vm = wrapper.vm as unknown as { sendExternal: (text: string) => Promise<{ ok: boolean; route: string }> }
+
+    const inbox = await vm.sendExternal('留给电脑上')
+    await flush()
+    expect(inbox).toEqual({ ok: true, route: 'inbox', instruction: null })
+    expect(wrapper.findAll('[data-testid="chat-echo"]'), '指令路径撤掉乐观回显').toHaveLength(0)
+
+    const direct = await vm.sendExternal('网页直接发')
+    await flush()
+    expect(direct.route).toBe('web_direct')
+    const echo = wrapper.find('[data-testid="chat-echo"]')
+    expect(echo.exists()).toBe(true)
+    expect(echo.find('[data-testid="chat-echo-status"]').text()).toBe('网页这边正在跑，已发过去')
+  })
+
+  it('外部发送失败：回显转发送失败；重发按新回应的 route 标注', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const externalSend = vi.fn()
+      .mockResolvedValueOnce({ ok: false, route: '' })
+      .mockResolvedValueOnce({ ok: true, route: 'web_resume', instruction: null })
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'sess-1', running: false, externalSend },
+    }) as VueWrapper
+    await flush()
+    const vm = wrapper.vm as unknown as { sendExternal: (text: string) => Promise<{ ok: boolean; route: string }> }
+    await vm.sendExternal('再试一次')
+    await flush()
+
+    const failed = wrapper.find('[data-testid="chat-echo"]')
+    expect(failed.attributes('data-status')).toBe('failed')
+    expect(failed.find('[data-testid="chat-echo-status"]').text()).toBe('发送失败')
+
+    await failed.find('[data-testid="chat-echo-resend"]').trigger('click')
+    await flush()
+    const resent = wrapper.find('[data-testid="chat-echo"]')
+    expect(resent.attributes('data-status')).toBe('sending')
+    expect(resent.find('[data-testid="chat-echo-status"]').text()).toBe('网页这边接着跑了')
+  })
+
+  it('重发清掉旧 rejectCode 与旧 route：成功且无新 route 时不残留旧“未送达”或旧路线文案', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const externalSend = vi.fn()
+      .mockResolvedValueOnce({ ok: true, route: 'web_direct', instruction: null })
+      .mockResolvedValueOnce({ ok: true, route: '', instruction: null })
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'sess-1', running: true, externalSend },
+    }) as VueWrapper
+    await flush()
+    const vm = wrapper.vm as unknown as { sendExternal: (text: string) => Promise<{ ok: boolean; route: string }> }
+    await vm.sendExternal('先发一条')
+    await flush()
+    expect(wrapper.find('[data-testid="chat-echo-status"]').text()).toBe('网页这边正在跑，已发过去')
+
+    dispatchEvent({
+      seq: 1,
+      type: StreamEventType.AgentMessageRejected,
+      ref_id: 'sess-1',
+      payload: { claude_session_id: 'sess-1', code: 'agent_paused' },
+      created_at: '2026-01-02T00:00:00Z',
+    })
+    await flush()
+    expect(wrapper.find('[data-testid="chat-echo-status"]').text()).toContain('未送达：远程助手已在电脑上暂停')
+
+    await wrapper.find('[data-testid="chat-echo-resend"]').trigger('click')
+    await flush()
+    const echo = wrapper.find('[data-testid="chat-echo"]')
+    expect(echo.attributes('data-status')).toBe('sending')
+    expect(echo.find('[data-testid="chat-echo-status"]').text(), '旧 route 已清，回退“发送中”').toBe('发送中')
+    expect(echo.find('[data-testid="chat-echo-status"]').text()).not.toContain('未送达')
+  })
+
+  it('重发同步失败清掉旧 rejectCode：显示“发送失败”而不是旧“未送达”原因', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const externalSend = vi.fn()
+      .mockResolvedValueOnce({ ok: true, route: 'web_direct', instruction: null })
+      .mockResolvedValueOnce({ ok: false, route: '' })
+    const wrapper = mountWithApp(SessionChatPanel, {
+      props: { sessionID: 'sess-1', running: true, externalSend },
+    }) as VueWrapper
+    await flush()
+    const vm = wrapper.vm as unknown as { sendExternal: (text: string) => Promise<{ ok: boolean; route: string }> }
+    await vm.sendExternal('再发一条')
+    await flush()
+    dispatchEvent({
+      seq: 2,
+      type: StreamEventType.AgentMessageRejected,
+      ref_id: 'sess-1',
+      payload: { claude_session_id: 'sess-1', code: 'agent_paused' },
+      created_at: '2026-01-02T00:00:01Z',
+    })
+    await flush()
+    expect(wrapper.find('[data-testid="chat-echo-status"]').text()).toContain('未送达：远程助手已在电脑上暂停')
+
+    await wrapper.find('[data-testid="chat-echo-resend"]').trigger('click')
+    await flush()
+    const echo = wrapper.find('[data-testid="chat-echo"]')
+    expect(echo.attributes('data-status')).toBe('failed')
+    expect(echo.find('[data-testid="chat-echo-status"]').text()).toBe('发送失败')
   })
 
   // 票 51 ③：远程会话的审批与输入不受影响（回归：只读闸门不能扩大）。

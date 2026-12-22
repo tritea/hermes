@@ -124,7 +124,7 @@ describe('对话内停止键（票 21，spec 决策 33）', () => {
     expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeUndefined()
   })
 
-  it('运行态点发送：照常调 POST（steering），不触发停止流程', async () => {
+  it('运行态点发送：照常调 POST（steering），不触发停止流程；停止钮仍在', async () => {
     const wrapper = mountPanel(true)
     await flush()
     await wrapper.find('[data-testid="chat-input"] textarea').setValue('排队一条')
@@ -133,10 +133,9 @@ describe('对话内停止键（票 21，spec 决策 33）', () => {
 
     expect(sendSessionMessage).toHaveBeenCalledTimes(1)
     expect(sendSessionMessage).toHaveBeenCalledWith('sess-1', '排队一条')
-    // 两个按钮互不替代：发送不打断生成（interrupt 不被调），“正在生成”
-    // 指示也不因发送而消失。
+    // 两个按钮互不替代：发送不打断生成（interrupt 不被调），停止钮仍在。
     expect(interruptSession).not.toHaveBeenCalled()
-    expect(wrapper.find('[data-testid="chat-generating"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(true)
   })
 
   it('生成中发送的回显对账后标“已并入当前轮”（与普通“已送达”区分）', async () => {
@@ -180,18 +179,16 @@ describe('对话内停止键（票 21，spec 决策 33）', () => {
     expect(interruptSession).toHaveBeenCalledTimes(1)
   })
 
-  it('点击停止：调 POST interrupt，乐观清掉“正在生成”指示', async () => {
+  it('点击停止：调 POST interrupt（进程保留，只打断当前生成）', async () => {
     const wrapper = mountPanel(true)
     await flush()
-    expect(wrapper.find('[data-testid="chat-generating"]').exists()).toBe(true)
 
     await wrapper.find('[data-testid="chat-stop"]').trigger('click')
     await flush()
 
     expect(interruptSession).toHaveBeenCalledTimes(1)
     expect(interruptSession).toHaveBeenCalledWith('sess-1')
-    // 乐观收敛：不等状态事件，“正在生成”指示立刻消失。
-    expect(wrapper.find('[data-testid="chat-generating"]').exists()).toBe(false)
+    expect(showToastMock).not.toHaveBeenCalled()
   })
 
   it('在途防重复提交：stopping 门内再点不重复调用', async () => {
@@ -208,7 +205,7 @@ describe('对话内停止键（票 21，spec 决策 33）', () => {
     expect(interruptSession).toHaveBeenCalledTimes(1)
   })
 
-  it('停止失败：toast 提示，“正在生成”指示恢复，可再次点击', async () => {
+  it('停止失败：toast 提示，停止键仍在可重试', async () => {
     interruptSession.mockRejectedValueOnce(new ApiError(409, 'agent_offline', '代理不在线'))
     const wrapper = mountPanel(true)
     await flush()
@@ -217,15 +214,13 @@ describe('对话内停止键（票 21，spec 决策 33）', () => {
     await flush()
 
     expect(showToastMock).toHaveBeenCalledWith('代理不在线')
-    // 失败恢复：指示回到 running 的真实状态，停止键仍在（可重试）。
-    expect(wrapper.find('[data-testid="chat-generating"]').exists()).toBe(true)
+    // 失败恢复：停止键仍在（可重试）。
     expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(true)
 
     interruptSession.mockResolvedValueOnce(undefined)
     await wrapper.find('[data-testid="chat-stop"]').trigger('click')
     await flush()
     expect(interruptSession).toHaveBeenCalledTimes(2)
-    expect(wrapper.find('[data-testid="chat-generating"]').exists()).toBe(false)
   })
 
   it('停止失败且错误不带消息：回退通用失败文案', async () => {
@@ -243,7 +238,6 @@ describe('对话内停止键（票 21，spec 决策 33）', () => {
     const wrapper = mountPanel(true)
     await flush()
     expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-generating"]').exists()).toBe(true)
 
     // 轮次信号 → 父层详情刷新 → running prop 收敛（面板只看 prop）。
     await wrapper.setProps({ running: false })
@@ -251,15 +245,15 @@ describe('对话内停止键（票 21，spec 决策 33）', () => {
 
     expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-send"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="chat-generating"]').exists()).toBe(false)
   })
 
-  it('ended：维持既有禁用发送形态，不出现停止键', async () => {
+  it('ended：维持既有禁用发送形态，不出现停止键，也不再有“会话已结束”提示行', async () => {
     const wrapper = mountWithApp(SessionChatPanel, { props: { sessionID: 'sess-1', running: false, ended: true } }) as VueWrapper
     await flush()
 
     expect(wrapper.find('[data-testid="chat-stop"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="chat-ended"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="chat-ended"]').exists(), '票 73 输入区上方不再渲染 ended 说明行').toBe(false)
+    expect(wrapper.find('[data-testid="chat-send"]').attributes('disabled')).toBeDefined()
   })
 
   // —— 票 32 追加（用户实测痛点）：远程会话“已结束”只是这一轮的句点，
@@ -280,13 +274,12 @@ describe('对话内停止键（票 21，spec 决策 33）', () => {
     expect(sendSessionMessage).toHaveBeenCalledWith('sess-1', '唤醒它')
   })
 
-  it('远程会话已结束且助手离线：给“上线后自动继续”提示，输入仍可用', async () => {
+  it('远程会话已结束且助手离线：不再插入离线说明行，输入仍可用（票 73）', async () => {
     const wrapper = mountEndedPanel(true, true)
     await flush()
 
-    const hint = wrapper.find('[data-testid="chat-agent-offline"]')
-    expect(hint.exists()).toBe(true)
-    expect(hint.text()).toContain('不在线')
+    expect(wrapper.find('[data-testid="chat-agent-offline"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="chat-ended"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeUndefined()
   })
 

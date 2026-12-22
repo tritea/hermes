@@ -3,6 +3,7 @@
 // 驱动状态是封闭词汇，与 Go 的 model.ConversationDriver* 常量同一组字面量
 // （以 Go 为准，规划 §2.7）。
 import { z } from 'zod'
+import { instructionSchema } from '@/api/instructionSchema'
 
 // conversationDriverSchema 四种驱动状态的封闭词汇：local_running（电脑上
 // 在跑）、local_waiting（电脑上挂起等用户回话）、web_running（网页这边在
@@ -60,3 +61,25 @@ export const conversationPageSchema = z.object({
   limit: z.number().default(50),
 })
 export type ConversationPage = z.infer<typeof conversationPageSchema>
+
+// —— 票 73 统一发话（POST /agent/conversations/{id}/say） ——
+
+// sayRouteSchema 回应 route 的封闭词汇（只增不改，与 Go model/say.go 的
+// SayRoute* 常量同一组字面量）：web_direct（网页在跑直写）、web_resume
+// （没在跑 → 网页行自动续开）、inbox（电脑在跑且写进收件箱）、queued
+// （值守挂起或收件箱退回的排队）。
+export const sayRouteSchema = z.enum(['web_direct', 'web_resume', 'inbox', 'queued'])
+export type SayRoute = z.infer<typeof sayRouteSchema>
+
+// sayRouteSchemaLoose 解析回应里的 route：缺失/未知词降级为空串（不渲染
+// 标注、不抛错——旧服务端或服务端新增词汇时旧前端照常工作）。
+export const sayRouteSchemaLoose = sayRouteSchema.or(z.literal('')).catch('')
+
+// sayResultSchema 统一发话的 200 回应：{route, instruction}。instruction 仅
+// inbox/queued 时是指令对象（与指令列表条目同形），web_* 时为 null；旧服务端
+// 缺键按 null 收。
+export const sayResultSchema = z.object({
+  route: sayRouteSchemaLoose,
+  instruction: instructionSchema.nullable().default(null),
+})
+export type SayResult = z.infer<typeof sayResultSchema>

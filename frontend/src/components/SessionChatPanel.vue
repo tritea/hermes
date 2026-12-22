@@ -21,15 +21,14 @@ import type { AgentMessage, StreamEvent } from '@/api/schema'
 import { StreamEventType } from '@/api/schema'
 import ChatComposer from '@/components/ChatComposer.vue'
 import ChatComposerNotes from '@/components/ChatComposerNotes.vue'
-import ChatFollowStatus from '@/components/ChatFollowStatus.vue'
 import ChatImageLightbox from '@/components/ChatImageLightbox.vue'
 import ChatPermissionCard from '@/components/ChatPermissionCard.vue'
 import ChatTimelineRow from '@/components/ChatTimelineRow.vue'
 import ChatToolStepsBlock from '@/components/ChatToolStepsBlock.vue'
 import MarkdownBody from '@/components/MarkdownBody.vue'
-import { failPendingEcho, makeEcho, reconcileEchoes } from '@/components/chatEchoModel'
+import { failPendingEcho, makeEcho, reconcileEchoes, setEchoRoute } from '@/components/chatEchoModel'
 import type { ChatEcho } from '@/components/chatEchoModel'
-import { followStatusOf } from '@/components/chatFollowStatus'
+import { isInstructionRoute, isWebRoute } from '@/components/chatSayRoute'
 import { isInterjectionEcho } from '@/components/chatInterjectModel'
 import type { InterjectionItem } from '@/components/chatInterjectModel'
 import { rejectionOf, rejectionReasonKey } from '@/components/agentRejections'
@@ -42,6 +41,7 @@ import { modelForWire, sendPayload } from '@/security/commandPayload'
 import { commandAuth } from '@/security/sessionSigning'
 import { SIGN_ACTION_SEND } from '@/security/signing'
 import type { ProxySigningState } from '@/security/sessionSigning'
+import type { SayOutcome } from '@/views/useChatComposerMode'
 
 // ended 由会话详情按 session.state 传入：hooks 会话据此禁用输入（远程会话
 // 的 ended 是这一轮的句点，不禁）。fullHeight 是工作台形态（票 08）。
@@ -80,9 +80,10 @@ const props = withDefaults(
     // 票 68：这条对话的成员行 ID 集合（审批卡与拒绝事件按集合匹配；
     // 缺省只认 sessionID）。
     permSessionIDs?: string[]
-    // 工作台外部输入框的发送通道：面板创建回显、对账、异步拒绝与重发都
-    // 走这里；缺省用面板默认输入区自己的 POST。
-    externalSend?: (text: string) => Promise<boolean>
+    // 工作台外部输入框的发送通道（票 73 统一发话）：面板创建回显、按回应
+    // route 处理（指令路径撤掉回显、网页路径写到回显上）、异步拒绝与重发
+    // 都走这里；缺省用面板默认输入区自己的 POST。
+    externalSend?: (text: string) => Promise<SayOutcome>
   }>(),
   {
     ended: false,
@@ -158,16 +159,6 @@ const timelineMessages = computed(() => {
   const remarks = props.interjections ?? []
   return remarks.length === 0 ? sortedMessages.value : sortedMessages.value.filter((msg) => !isInterjectionEcho(msg, remarks))
 })
-
-// —— 跟随状态行（票 64，方案 E）——
-// 对话里有本机窗口写入的消息时，对话区顶部一行“电脑上的窗口：N 前有更新”
-// （GLOSSARY 的跟随）。相对时间每 FOLLOW_REFRESH_MS 走一格：nowTick 只是
-// 刷新节拍，档位计算在 chatFollowStatus 纯函数（只读现有消息，契约 C5）。
-const FOLLOW_REFRESH_MS = 30_000
-const nowTick = ref(Date.now())
-let followTimer: ReturnType<typeof setInterval> | null = null
-
-const followStatus = computed(() => followStatusOf(sortedMessages.value, nowTick.value))
 
 // —— 发送回显（remote-agent 票 10，spec 决策 14）——
 const echoes = ref<ChatEcho[]>([])
@@ -409,17 +400,10 @@ onMounted(() => {
   void loadPermCards()
   void loadPermTraces()
   void loadDenyPolicy()
-  followTimer = setInterval(() => {
-    nowTick.value = Date.now()
-  }, FOLLOW_REFRESH_MS)
 })
 
 onBeforeUnmount(() => {
   emit('pendingChange', 0)
-  if (followTimer !== null) {
-    clearInterval(followTimer)
-    followTimer = null
-  }
 })
 
 // 流式增量（票 08）：delta 专列按计数差取尾部新条目，并进本会话的气泡。
@@ -503,54 +487,79 @@ async function postMessage(text: string): Promise<void> {
   else await sendSessionMessage(props.sessionID, text, auth)
 }
 
-// sendViaExternal 走外部发送通道（工作台 composer 槽）：成功返回 true；
-// 失败已由工作台 toast，返回 false；未提供时回退面板自己的 postMessage。
-async function sendViaExternal(text: string): Promise<boolean> {
+// sendViaExternal 走外部发送通道（工作台 composer 槽，票 73 统一发话）：
+// 返回 SayOutcome；失败已由工作台 toast；未提供时回退面板自己的 postMessage
+// （route 空串，沿用既有回显文案）。
+async function sendViaExternal(text: string): Promise<SayOutcome> {
   if (props.externalSend !== undefined) return props.externalSend(text)
   await postMessage(text)
-  return true
+  return { ok: true, route: '' }
+}
+
+// withoutRejectCode 去掉旧拒绝原因码（新对象，不改原副本）：重发/同步失败
+// 时旧“未送达：原因”不能残留。
+function withoutRejectCode(echo: ChatEcho): ChatEcho {
+  const next = { ...echo }
+  delete next.rejectCode
+  return next
+}
+
+// applyOutcome 按统一发话回应处理回显副本（票 73）：失败转“发送失败”
+// （清掉旧 rejectCode）；指令路径（inbox/queued）撤掉乐观回显（由指令气泡
+// 渲染）；网页路径（web_direct/web_resume）把 route 写到回显上作标注。
+function applyOutcome(echoID: string, outcome: SayOutcome): void {
+  if (!outcome.ok) {
+    echoes.value = echoes.value.map((it) => (it.id === echoID ? { ...withoutRejectCode(it), status: 'failed' as const } : it))
+    return
+  }
+  if (isInstructionRoute(outcome.route)) {
+    echoes.value = echoes.value.filter((it) => it.id !== echoID)
+    return
+  }
+  if (isWebRoute(outcome.route)) {
+    echoes.value = setEchoRoute(echoes.value, echoID, outcome.route)
+  }
 }
 
 // sendExternal 工作台外部输入框的发送入口（defineExpose）：先上屏回显副本，
-// 再走 externalSend；HTTP 失败或发送被拒（返回 false）时副本转“发送失败”，
+// 再走 externalSend；HTTP 失败或发送被拒（ok=false）时副本转“发送失败”，
 // 异步拒绝事件由面板的 message.rejected 分支转“未送达”。
-async function sendExternal(rawText: string): Promise<boolean> {
+async function sendExternal(rawText: string): Promise<SayOutcome> {
   const text = rawText.trim()
-  if (text === '' || sending.value || props.switching) return false
+  if (text === '' || sending.value || props.switching) return { ok: false, route: '' }
   sending.value = true
   const echo = makeEcho(nextEchoID(), text, lastSeq.value, props.ended, props.running)
   echoes.value = [...echoes.value, echo]
-  let ok = false
+  let outcome: SayOutcome = { ok: false, route: '' }
   try {
-    ok = await sendViaExternal(text)
+    outcome = await sendViaExternal(text)
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : t('sessions.chatSendFailed'))
   }
-  if (!ok) {
-    echoes.value = echoes.value.map((it) => (it.id === echo.id && it.status === 'sending' ? { ...it, status: 'failed' as const } : it))
-  }
+  applyOutcome(echo.id, outcome)
   sending.value = false
   if (stickToBottom.value) {
     await nextTick()
     scrollStreamToBottom()
   }
-  return ok
+  return outcome
 }
 
 // resendEcho 重发一条失败的副本。
 async function resendEcho(echo: ChatEcho): Promise<void> {
   if (echo.status !== 'failed' || sending.value || props.switching) return
   sending.value = true
-  echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'sending' as const } : it))
+  echoes.value = echoes.value.map((it) =>
+    it.id === echo.id ? { ...withoutRejectCode(it), status: 'sending' as const, route: '' as const } : it,
+  )
+  let outcome: SayOutcome = { ok: false, route: '' }
   try {
-    const ok = await sendViaExternal(echo.text)
-    if (!ok) echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'failed' as const } : it))
+    outcome = await sendViaExternal(echo.text)
   } catch (err) {
-    echoes.value = echoes.value.map((it) => (it.id === echo.id ? { ...it, status: 'failed' as const } : it))
     showToast(err instanceof ApiError ? err.message : t('sessions.chatSendFailed'))
-  } finally {
-    sending.value = false
   }
+  applyOutcome(echo.id, outcome)
+  sending.value = false
 }
 
 // dismissEcho 撤下一条失败副本。
@@ -629,12 +638,6 @@ defineExpose({ sendExternal })
     <!-- 消息区容器恒存在（ui 评审修复 1）：fullHeight 形态 flex:1 撑开剩余
          高度，loading/错误/空态分支都渲染在这里——输入区恒钉底。 -->
     <div class="session-chat__body" data-testid="chat-body">
-      <!-- 挂起横幅槽（票 67）：值守挂起的倒计时与“结束等待”。独立于下方
-           各分支（错误/加载/空态/消息流都照常），恒在消息流之上。 -->
-      <template v-if="$slots.banner">
-        <slot name="banner" />
-      </template>
-
       <!-- 首拉失败：明确错误态 + 重试，替代会一直转圈的 loading。 -->
       <EmptyState
         v-if="loadFailed && !loaded"
@@ -654,11 +657,8 @@ defineExpose({ sendExternal })
 
       <EmptyState v-else-if="isEmpty" compact :text="t('sessions.chatEmpty')" data-testid="chat-empty" />
 
-      <!-- 跟随状态行（票 64）与消息流同属“已有内容”的分支：状态行钉在
-           对话区顶部，消息流接在其后。 -->
+      <!-- 消息流（票 64 的跟随状态行不再插在消息流顶部，避免顶动内容）。 -->
       <template v-else>
-        <ChatFollowStatus :status="followStatus" />
-
         <div ref="streamRef" class="session-chat__stream" data-testid="chat-stream" @scroll.passive="onStreamScroll">
           <!-- 限宽列（票 55）：消息流的最大宽度与放宽的行高都在这一层。 -->
           <div class="session-chat__col">
@@ -734,11 +734,6 @@ defineExpose({ sendExternal })
           <ChatComposerNotes
             :paused="paused"
             :signing="props.signing"
-            :ended="ended"
-            :remote="props.remote"
-            :agent-offline="props.agentOffline"
-            :running="running"
-            :stop-requested="stopRequested"
           />
           <ChatComposer
             v-model="draft"

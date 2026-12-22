@@ -142,7 +142,7 @@ describe('主流程文案术语清零（票 18，spec 决策 27）', () => {
 
   // 票 67 审查修复 5：英文撤销是祈使式、按钮名与实际一致、无未引用的词条。
   // 票 68：“看进展”入口与 noteNoFollow 已删。
-  it('插话文案（票 67/68）：英文用词与按钮一致，未引用词条已删', () => {
+  it('插话文案（票 67/68/73）：英文用词与按钮一致，已删的统一输入词条不存在', () => {
     const zh = (zhCNInterject as { chatInterject: Record<string, string> }).chatInterject
     const en = (enUSInterject as { chatInterject: Record<string, string> }).chatInterject
     expect(en.revoke).toBe('Revoke')
@@ -150,5 +150,22 @@ describe('主流程文案术语清零（票 18，spec 决策 27）', () => {
     expect('noteNoFollow' in en).toBe(false)
     expect('takenOver' in zh).toBe(false)
     expect('takenOver' in en).toBe(false)
+    for (const removed of ['placeholder', 'send', 'noteRunning', 'noteIdle', 'noteEnded', 'noteNoApproval']) {
+      expect(removed in zh, `zh: 已删插话输入词条 ${removed}`).toBe(false)
+      expect(removed in en, `en: 已删插话输入词条 ${removed}`).toBe(false)
+    }
+  })
+
+  it('票 73：统一输入的路线文案在白话命名空间；已删的输入形态文案不存在', () => {
+    const zhConv = (zhCNConversation as { chatConversation: Record<string, unknown> & { route: Record<string, string> } }).chatConversation
+    const enConv = (enUSConversation as { chatConversation: Record<string, unknown> & { route: Record<string, string> } }).chatConversation
+    expect('continueOnWeb' in zhConv).toBe(false)
+    expect('continueOnWebPlaceholder' in zhConv).toBe(false)
+    expect('continueOnWeb' in enConv).toBe(false)
+    expect('continueOnWebPlaceholder' in enConv).toBe(false)
+    expect(zhConv.route.webDirect).toBe('网页这边正在跑，已发过去')
+    expect(zhConv.route.webResume).toBe('网页这边接着跑了')
+    expect(enConv.route.webDirect).toBe('Sent to the running web conversation')
+    expect(enConv.route.webResume).toBe('Continued on the web')
   })
 })

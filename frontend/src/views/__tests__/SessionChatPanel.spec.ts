@@ -279,11 +279,12 @@ describe('SessionChatPanel 消息流（票 04）', () => {
     expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(0)
   })
 
-  it('steering 标注：会话 running 时输入框旁标注“将并入当前轮”，否则不显示', async () => {
+  it('运行中不再显示“将并入当前轮/正在生成”说明行（票 73 统一输入）', async () => {
     listSessionMessages.mockResolvedValue(pageOf([]))
     const running = mountPanel(true)
     await flush()
-    expect(running.find('[data-testid="chat-steering"]').text()).toBe('将并入当前轮')
+    expect(running.find('[data-testid="chat-steering"]').exists()).toBe(false)
+    expect(running.find('[data-testid="chat-generating"]').exists()).toBe(false)
 
     const idle = mountPanel(false)
     await flush()
@@ -478,12 +479,12 @@ describe('SessionChatPanel 消息流（票 04）', () => {
     expect(elScrollTo).not.toHaveBeenCalled()
   })
 
-  it('会话已结束：输入框与发送按钮禁用，并给出提示', async () => {
+  it('会话已结束：输入框与发送按钮禁用（票 73 不再渲染“会话已结束”说明行）', async () => {
     listSessionMessages.mockResolvedValue(pageOf([]))
     const wrapper = mountPanel(false, true)
     await flush()
 
-    expect(wrapper.find('[data-testid="chat-ended"]').text()).toBe('会话已结束')
+    expect(wrapper.find('[data-testid="chat-ended"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeDefined()
     expect(wrapper.find('[data-testid="chat-send"]').attributes('disabled')).toBeDefined()
   })
@@ -924,24 +925,33 @@ describe('SessionChatPanel 的插话（票 67）', () => {
     expect(rows[0]!.text()).toContain('继续')
   })
 
-  it('挂起横幅槽：不受空态分支影响，恒在消息流之上；没有槽内容时不占位', async () => {
-    listSessionMessages.mockResolvedValue(pageOf([]))
-    const withBanner = mountWithApp(SessionChatPanel, {
+  it('消息区顶部不插横幅/状态条；消息列表第一个子元素仍是第一条消息（票 73）', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([messageRow(1, { text: '第一条' }), messageRow(2, { text: '第二条' })]))
+    const wrapper = mountWithApp(SessionChatPanel, {
       props: { sessionID: 'sess-1', running: false, ended: false },
       slots: { banner: '<div data-testid="hold-banner-slot">电脑上的对话在等你回话</div>' },
     }) as VueWrapper
     await flush()
-    // 空态照常，横幅也在（不受 isEmpty 分支影响）。
-    expect(withBanner.find('[data-testid="chat-empty"]').exists()).toBe(true)
-    expect(withBanner.find('[data-testid="hold-banner-slot"]').exists()).toBe(true)
-    // 横幅在消息区容器之上（结构契约：chat-body 的第一个内容块）。
-    const body = withBanner.find('[data-testid="chat-body"]')
-    expect(body.element.firstElementChild?.contains(withBanner.find('[data-testid="hold-banner-slot"]').element)).toBe(true)
 
-    const withoutBanner = mountPanel()
+    // 面板不再渲染顶部横幅槽；消息流是消息区第一个子元素。
+    expect(wrapper.find('[data-testid="hold-banner-slot"]').exists()).toBe(false)
+    const body = wrapper.find('[data-testid="chat-body"]')
+    expect(body.element.firstElementChild?.getAttribute('data-testid')).toBe('chat-stream')
+    const col = wrapper.find('.session-chat__col')
+    expect(col.element.firstElementChild?.getAttribute('data-testid')).toBe('chat-message')
+    expect(wrapper.findAll('[data-testid="chat-message"]')).toHaveLength(2)
+  })
+
+  it('输入区容器最后一个子元素是输入框，后面没有动作区/提示行（票 73）', async () => {
+    listSessionMessages.mockResolvedValue(pageOf([]))
+    const wrapper = mountPanel()
     await flush()
-    expect(withoutBanner.find('[data-testid="hold-banner-slot"]').exists()).toBe(false)
-    expect(withoutBanner.find('[data-testid="chat-empty"]').exists()).toBe(true)
+
+    const composer = wrapper.find('.session-chat__composer')
+    const children = [...composer.element.children]
+    expect(children.length).toBeGreaterThan(0)
+    expect(children[children.length - 1]!.classList.contains('chat-composer')).toBe(true)
+    expect(wrapper.find('[data-testid="conversation-actions"]').exists()).toBe(false)
   })
 })
 
