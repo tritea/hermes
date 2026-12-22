@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -241,6 +242,49 @@ func (s *Store) LastUserMessageAt(ctx context.Context, userID, claudeSessionID s
 	}
 	at := row.CreatedAt
 	return &at, nil
+}
+
+// LastUserMessageText 取属主会话最近一条真实用户文本消息的明文（票 72：
+// 对话名 last_prompt 的来源）。只认 role=user、content_type=text；工具结果
+// （以 role=user、content_type=text 上传的“工具结果：/工具出错：”摘要）与
+// 空白正文不算，视为没有这条并继续按 seq 倒序往前找上一条。属主条件与
+// AppendMessages/LastUserMessageAt 相同：会话不存在或非属主按
+// model.ErrNotFound；没有用户文本消息返回空串。原文读后解密，规范化由
+// 服务层/模型层的 NormalizeLastPrompt 做。
+func (s *Store) LastUserMessageText(ctx context.Context, userID, claudeSessionID string) (string, error) {
+	var exists int64
+	if err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
+		Where("id = ? AND user_id = ?", claudeSessionID, userID).
+		Count(&exists).Error; err != nil {
+		return "", fmt.Errorf("failed to check agent session owner: %w", err)
+	}
+	if exists == 0 {
+		return "", fmt.Errorf("agent session %s 不存在或不属于该用户: %w", claudeSessionID, model.ErrNotFound)
+	}
+	var rows []model.AgentMessage
+	if err := dbtx.From(ctx, s.db).
+		Select("id", "text").
+		Where("claude_session_id = ? AND role = ? AND content_type = ?",
+			claudeSessionID, model.AgentMessageRoleUser, model.AgentMessageContentTypeText).
+		Order("seq DESC").
+		Find(&rows).Error; err != nil {
+		return "", fmt.Errorf("failed to read user messages: %w", err)
+	}
+	for _, row := range rows {
+		if len(row.Text) == 0 {
+			continue
+		}
+		text, err := s.codec.OpenAgentMessageText(userID, row.ID, row.Text)
+		if err != nil {
+			return "", fmt.Errorf("failed to open agent message text: %w", err)
+		}
+		plain := string(text)
+		if strings.TrimSpace(plain) == "" || model.IsAgentMessageToolResultText(plain) {
+			continue
+		}
+		return plain, nil
+	}
+	return "", nil
 }
 
 // LastLocalWindowAt 取属主会话最近一条 origin=local_window 消息的创建时刻

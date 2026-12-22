@@ -104,6 +104,7 @@ function conversationFor(detail: SessionDetail, overrides: Partial<Conversation>
     project_name: '',
     title: '',
     display_name: detail.display_name,
+    last_prompt: '',
     short_key: detail.short_key,
     sub_agent: detail.sub_agent,
     web_session_id: hook ? null : detail.id,

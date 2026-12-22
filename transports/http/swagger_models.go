@@ -775,6 +775,7 @@ type ConversationDoc struct {
 	ProjectName     string        `json:"project_name"`
 	Title           string        `json:"title"`
 	DisplayName     string        `json:"display_name"`
+	LastPrompt      string        `json:"last_prompt"`
 	ShortKey        string        `json:"short_key"`
 	SubAgent        bool          `json:"sub_agent"`
 	WebSessionID    *string       `json:"web_session_id"`
@@ -798,6 +799,7 @@ type ConversationDetailDoc struct {
 	AgentID        *string       `json:"agent_id"`
 	WebSessionID   *string       `json:"web_session_id"`
 	LocalSessionID *string       `json:"local_session_id"`
+	LastPrompt     string        `json:"last_prompt"`
 	RowIDs         []string      `json:"row_ids"`
 	Driver         DriverViewDoc `json:"driver"`
 }

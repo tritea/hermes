@@ -104,6 +104,7 @@ function conversationFor(detail: SessionDetail, overrides: Partial<Conversation>
     project_name: '',
     title: '',
     display_name: detail.display_name,
+    last_prompt: '',
     short_key: detail.short_key,
     sub_agent: detail.sub_agent,
     web_session_id: hook ? null : detail.id,
@@ -413,7 +414,7 @@ describe('统一对话页（票 68）', () => {
     expect(showToastMock).toHaveBeenCalledWith(expect.stringContaining('这条消息没能送到'))
   })
 
-  it('远程助手离线：留话输入框禁用并给离线说明', async () => {
+  it('远程助手离线：留话输入框禁用，上方一行小提示（票 71 B 收敛说明）', async () => {
     stubWide(true)
     listAgentProxies.mockResolvedValue([proxyRow({ online: false })])
     getClaudeSession.mockResolvedValue(hookDetail({
@@ -426,7 +427,8 @@ describe('统一对话页（票 68）', () => {
     const wrapper = mountWorkspace()
     await flush()
 
-    expect(wrapper.find('[data-testid="conversation-offline"]').text()).toContain('电脑上的远程助手不在线')
+    expect(wrapper.find('[data-testid="conversation-offline"]').exists(), '下方不再有大说明行').toBe(false)
+    expect(wrapper.find('[data-testid="composer-hint"]').text()).toContain('电脑上的远程助手不在线')
     expect(wrapper.find('[data-testid="interject-input"] textarea').attributes('disabled')).toBeDefined()
     expect(wrapper.find('[data-testid="interject-send"]').attributes('disabled')).toBeDefined()
   })
@@ -470,7 +472,7 @@ describe('统一对话页（票 68）', () => {
     expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeUndefined()
   })
 
-  it('电脑上在跑但 interject.enabled=false：没有输入框时在动作区给 noHook 说明', async () => {
+  it('电脑上在跑但 interject.enabled=false：没有输入框，上方一行 noHook 小提示（票 71 B）', async () => {
     stubWide(true)
     getClaudeSession.mockResolvedValue(hookDetail({
       state: 'running',
@@ -482,7 +484,8 @@ describe('统一对话页（票 68）', () => {
 
     expect(wrapper.find('[data-testid="interject-input"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="conversation-interject-unavailable"]').text()).toContain('还没装 Hermes 的 hook')
+    expect(wrapper.find('[data-testid="conversation-interject-unavailable"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="composer-hint"]').text()).toContain('还没装 Hermes 的 hook')
   })
 
   // 票 68 审查修复：工作台发送走面板回显通道——回显、对账、异步拒绝标

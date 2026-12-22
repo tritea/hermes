@@ -401,6 +401,7 @@ func BuildServices(cfg *config.Config, db *gorm.DB, deps Deps) (*Services, error
 		AgentTokens:   tokens,
 		AgentFolders:  sessionAgents,
 		LocalWindow:   agentMessageStore,
+		LastPrompt:    agentMessageStore,
 		Log:           deps.Log,
 	})
 	// 代理通道（票 01，ADR-0013）：WS 连接生命周期、注册表与消息落地。

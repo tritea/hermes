@@ -41,6 +41,7 @@ import { useChatInterject } from '@/views/useChatInterject'
 import { useChatSessionProxy } from '@/views/useChatSessionProxy'
 import { useChatViewFollow } from '@/views/useChatViewFollow'
 import { useChatWide } from '@/views/useChatWide'
+import { useFullscreenActive } from '@/utils/fullscreen'
 import { useRealtimeStore } from '@/stores/realtime'
 
 const { t } = useI18n({ useScope: 'global' })
@@ -86,6 +87,10 @@ const sessionLoadFailed = ref(false)
 
 // —— 宽窄断点（useChatWide：≥900 双栏，窄屏单栏两态）——
 const isWide = useChatWide()
+
+// —— 全屏状态（票 71 A）：模块级单例的响应式判定，根元素据此挂
+// chat-workspace--fullscreen（正文列在全屏下放宽，见样式）。 ——
+const fullscreenActive = useFullscreenActive()
 
 // 双栏/两态的显示条件：桌面两栏都在；窄屏按是否选中会话二选一。
 const showSide = computed(() => isWide.value || sessionID.value === '')
@@ -172,11 +177,12 @@ function onPendingChange(count: number): void {
 // mainState 主区头部状态词与着色键（useChatHeader；pending 权限优先给“等待审批”）。
 const mainState = computed(() => headerStateOf(session.value, pendingPerms.value))
 
-// mainTitle 主区标题（票 34 降级）：只留展示名；未选会话时用列表页标题。
+// mainTitle 主区标题（票 34 降级；票 72 统一名字规则）：显式标题 → 详情
+// conversation 块的 last_prompt → 展示名；未选会话时用列表页标题。
 const mainTitle = computed(() => {
   const detail = session.value
   if (sessionID.value === '' || detail === null) return t('sessions.title')
-  return sessionDisplayName(detail)
+  return sessionDisplayName(detail, detail.conversation?.last_prompt ?? '')
 })
 
 // mainShortKey 头部 meta 小字的短编号（票 34）：缺省不渲染。
@@ -203,6 +209,22 @@ const modelSwitching = ref(false)
 
 // composerDisabled 输入区禁用条件（useChatHeader：与 ChatComposerNotes 的提示对应）。
 const composerDisabled = computed(() => composerDisabledOf(session.value, signingState.value.blocked, sessionPaused.value, modelSwitching.value, composerMode.value))
+
+// composerHintKey 发不了话形态的小提示键（票 71 B）：没有可用助手 →
+// noAgent；留话形态没装 hook → noHook；所属远程助手离线 → 离线说明。
+// 可正常发送的形态给空串——输入框上方的提示交给 ChatComposerNotes
+// （回显、未送达、暂停/未配对等语义不动）。
+const composerHintKey = computed<string>(() => {
+  if (composerMode.value === 'none') return 'chatConversation.noAgent'
+  if (composerMode.value === 'interject' && !interjectable.value) return 'chatInterject.noHook'
+  if (!driverAgentOnline.value) return 'chatConversation.stateOfflineNote'
+  return ''
+})
+
+// notesAgentOffline 传给 ChatComposerNotes 的离线开关（票 71 B）：发不了
+// 话时离线说明已收敛成上方一行小提示，ChatComposerNotes 的同义离线行不再
+// 重复渲染；其余形态照旧透传。
+const notesAgentOffline = computed(() => agentOffline.value && composerHintKey.value === '')
 
 function onModelSwitching(value: boolean): void {
   modelSwitching.value = value
@@ -350,7 +372,7 @@ watch(
 <template>
   <div
     class="chat-workspace"
-    :class="{ 'chat-workspace--list': !isWide && sessionID === '' }"
+    :class="{ 'chat-workspace--list': !isWide && sessionID === '', 'chat-workspace--fullscreen': fullscreenActive }"
     data-testid="chat-workspace"
   >
     <!-- 左栏：聊天侧栏（票 45）。桌面常驻；窄屏只在未选中会话（列表态，
@@ -464,6 +486,10 @@ watch(
               />
             </template>
             <template #composer>
+              <!-- 票 71 B：发不了话的形态（没有可用助手、没装 hook、远程助手
+                   离线）收敛成输入框上方一行小提示——单行省略号截断，不再与
+                   下方的大段说明叠成一块；可正常发送的形态不渲染。 -->
+              <p v-if="composerHintKey !== ''" class="chat-workspace__hint" data-testid="composer-hint">{{ t(composerHintKey) }}</p>
               <!-- 票 68：电脑上在跑/等你回话 → 留话；网页上在跑 → 直接发；都没在跑
                    → 在网页上继续（同一个 ChatComposer，占位与发送文案换掉）。 -->
               <template v-if="composerMode === 'interject'">
@@ -476,7 +502,7 @@ watch(
               <template v-if="composerMode === 'send' || composerMode === 'continue_web'">
                 <ChatComposerNotes :paused="sessionPaused" :signing="signingState"
                   :ended="session?.state === 'ended' && !(composerMode === 'continue_web' && session?.source !== 'agent')"
-                  :remote="session?.source === 'agent'" :agent-offline="agentOffline" :running="session?.state === 'running'" />
+                  :remote="session?.source === 'agent'" :agent-offline="notesAgentOffline" :running="session?.state === 'running'" />
                 <ChatComposer
                   v-model="draft"
                   :disabled="composerDisabled"
@@ -492,10 +518,8 @@ watch(
               <ChatConversationActions
                 :mode="composerMode"
                 :driver="driverState"
-                :agent-online="driverAgentOnline"
                 :can-fork="canFork"
                 :busy="actionBusy"
-                :interject-unavailable="composerMode === 'interject' && !interjectable"
                 @continue-computer="continueOnComputer"
                 @fork="forkOnComputer"
               />
@@ -631,6 +655,26 @@ watch(
   &__chat {
     flex: 1;
     min-height: 0;
+  }
+
+  // 全屏（票 71 A）：整页全屏时正文列放宽到占满——屏幕变大后两侧不再大片
+  // 留白。列的 720px 居中限宽在面板 scoped 样式里（票 55 定稿），这里经
+  // :deep 下钻放开；内边距在列自身规则里保留，退出全屏即恢复限宽。
+  &--fullscreen {
+    :deep(.session-chat__col) {
+      max-width: none;
+    }
+  }
+
+  // 发不了话的小提示（票 71 B）：输入框上方一行小字，超长省略号截断，
+  // 不再叠出大块说明；明暗口径与动作区说明一致（不浅于第三档灰）。
+  &__hint {
+    margin: 0 0 var(--sp-1);
+    font-size: var(--fs-12);
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   // 主区头部短编号 meta 小字（票 34）：安静等宽小字。

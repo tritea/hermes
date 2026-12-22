@@ -208,7 +208,7 @@ func (s *Store) GetClaudeSessionByID(ctx context.Context, userID, sessionID stri
 // GetSessionRefsByIDs 批量取属主的会话标识摘要（票 03，services/notices
 // 的 SessionRefReader）：一条 IN 查询，user_id 条件保证只回自己的会话行
 // （ADR-0006）。查不到的 ID（已被到期清理）不在返回的 map 里，由调用方
-// 按“只带 id 的空块”处理。ids 为空时直接返回空 map，不发查询。
+// 按"只带 id 的空块"处理。ids 为空时直接返回空 map，不发查询。
 func (s *Store) GetSessionRefsByIDs(ctx context.Context, userID string, ids []string) (map[string]model.SessionRef, error) {
 	refs := make(map[string]model.SessionRef, len(ids))
 	if len(ids) == 0 {
@@ -245,7 +245,7 @@ func (s *Store) GetClaudeSessionViewByID(ctx context.Context, userID, sessionID 
 // （api.md 第 8 节 GET /sessions）。state 非空时按会话状态过滤
 // （system-design 2.3 的封闭词汇）。
 func (s *Store) ListClaudeSessionViewsByUser(ctx context.Context, userID, state string, page, limit int) ([]model.ClaudeSessionView, int64, error) {
-	// 票 65：只读跟随行不进任何 state 过滤下的列表（聊天页签树与“已接管”
+	// 票 65：只读跟随行不进任何 state 过滤下的列表（聊天页签树与"已接管"
 	// 投影都不该看到它）。
 	query := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
 		Where("user_id = ? AND view_only = ?", userID, false)
@@ -275,9 +275,11 @@ func (s *Store) ListClaudeSessionViewsByUser(ctx context.Context, userID, state 
 	return views, total, nil
 }
 
-// tokenMetaOf 取属主一条 Token 的名字与用途：会话列表的“来源 Token”列与
-// source 判定（票 02：用途是 agent 的会话行就是远程会话）。Token 行被并发
-// 删除时按空名字与 hooks 用途兜底——hook 是默认来源，不让整个列表失败。
+// tokenMetaOf 取属主一条 Token 的名字与用途：会话列表的"来源 Token"列与
+// source 判定（票 02：用途是 agent 的会话行就是远程会话）。已撤销或已过期
+// 的接入码视为不存在（票 68 收尾审查：interject 的 enabled 判定依赖用途，
+// 撤销后应降级为不可插话）。Token 行被并发删除时按空名字与 hooks 用途
+// 兜底——hook 是默认来源，不让整个列表失败。
 func (s *Store) tokenMetaOf(ctx context.Context, userID, tokenID string) (string, string, error) {
 	var row struct {
 		Name    string
@@ -285,7 +287,8 @@ func (s *Store) tokenMetaOf(ctx context.Context, userID, tokenID string) (string
 	}
 	err := dbtx.From(ctx, s.db).Model(&model.APIToken{}).
 		Select("name", "purpose").
-		Where("user_id = ? AND id = ?", userID, tokenID).
+		Where("user_id = ? AND id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+			userID, tokenID, time.Now()).
 		Scan(&row).Error
 	if err != nil {
 		return "", "", fmt.Errorf("failed to get token meta: %w", err)
@@ -339,7 +342,7 @@ func (s *Store) GetOwnedSessionBySessionKey(ctx context.Context, userID, session
 // CountRunningSessionsByTokens 统计属主在给定 Token 名下进行中（state=running
 // 且未结束）的会话数（票 05b 代理面板的 running_sessions；票 16 收紧口径，
 // spec 决策 24）：一轮跑完的会话是 idle——它还活着但没在干活，把空闲也算
-// 成“运行中”会让面板数字虚高，所以这里只认 running。一条 GROUP BY，不做
+// 成"运行中"会让面板数字虚高，所以这里只认 running。一条 GROUP BY，不做
 // N+1。没有会话的 Token 不出现在 map 里，调用方按 0 处理。
 func (s *Store) CountRunningSessionsByTokens(ctx context.Context, userID string, tokenIDs []string) (map[string]int64, error) {
 	counts := make(map[string]int64, len(tokenIDs))
@@ -373,7 +376,7 @@ func (s *Store) AgentSessionKeysOwned(ctx context.Context, userID string, keys [
 
 // HookSessionKeysOwned 与 AgentSessionKeysOwned 同形，只认 purpose=hooks 的
 // 会话行（票 47，spec 决策 53）：可续开列表用它把终端里跑的 Claude Code
-// （hook 上报的 transcript）从“远程对话”候选里剔除——它们归本机对话页签。
+// （hook 上报的 transcript）从"远程对话"候选里剔除——它们归本机对话页签。
 func (s *Store) HookSessionKeysOwned(ctx context.Context, userID string, keys []string) (map[string]bool, error) {
 	return s.sessionKeysOwnedByPurpose(ctx, userID, keys, model.APITokenPurposeHooks)
 }
@@ -401,16 +404,18 @@ func (s *Store) sessionKeysOwnedByPurpose(ctx context.Context, userID string, ke
 }
 
 // ListHookRowsBySessionKey 列出属主某会话键下属主 hooks 用途（终端 Claude
-// Code）的全部会话行（票 67 插话的本机行解析）：claude_sessions JOIN
-// api_tokens（purpose='hooks'，属主条件两边都带，ADR-0006），按
-// last_event_at 最新的在前（多个 hooks 接入码会在同一会话键上有多行，取
-// 最近的一条）。last_event_at 可空：NULLS LAST 让有事件的行排在前。空结果
-// 返回空切片，不是错误。
+// Code）的会话行（票 67 插话的本机行解析，票 71 重验收紧）：只认仍有效的
+// hooks 接入码——已撤销（revoked_at 非空）或已过期的不算“仍有有效 hooks
+// 接入码的本机行”，与详情 interject/插话接口的“没装 hook”判定一致。
+// 对话归并的历史本机行不受此限（用 ListHookMainRows）。按 last_event_at
+// 最新的在前（多个 hooks 接入码会在同一会话键上有多行，取最近的一条）。
+// last_event_at 可空：NULLS LAST 让有事件的行排在前。空结果返回空切片，
+// 不是错误。
 func (s *Store) ListHookRowsBySessionKey(ctx context.Context, userID, sessionKey string) ([]model.ClaudeSession, error) {
 	var rows []model.ClaudeSession
 	err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
-		Joins("JOIN api_tokens ON api_tokens.id = claude_sessions.api_token_id AND api_tokens.user_id = ? AND api_tokens.purpose = ?",
-			userID, model.APITokenPurposeHooks).
+		Joins("JOIN api_tokens ON api_tokens.id = claude_sessions.api_token_id AND api_tokens.user_id = ? AND api_tokens.purpose = ? AND api_tokens.revoked_at IS NULL AND (api_tokens.expires_at IS NULL OR api_tokens.expires_at > ?)",
+			userID, model.APITokenPurposeHooks, time.Now()).
 		Where("claude_sessions.user_id = ? AND claude_sessions.session_key = ?", userID, sessionKey).
 		Order("claude_sessions.last_event_at DESC NULLS LAST, claude_sessions.created_at DESC").
 		Find(&rows).Error
@@ -421,13 +426,16 @@ func (s *Store) ListHookRowsBySessionKey(ctx context.Context, userID, sessionKey
 }
 
 // TokenPurposeByID 取属主一条 Token 行的用途（票 02 指令通道的
-// AgentSessionReader 半边）：source=agent 判定。Token 行不存在或已删除时
-// 按 hooks 兜底——hook 是默认来源，缺行按“不是代理会话”处理是安全侧。
+// AgentSessionReader 半边）：source=agent 判定。已撤销或已过期的接入码
+// 视为不存在（票 68 收尾审查：interject 的 409 与 commands 的 409 都依赖
+// 用途判定）。Token 行不存在或已删除时按 hooks 兜底——hook 是默认来源，
+// 缺行按"不是代理会话"处理是安全侧。
 func (s *Store) TokenPurposeByID(ctx context.Context, userID, tokenID string) (string, error) {
 	var purpose string
 	err := dbtx.From(ctx, s.db).Model(&model.APIToken{}).
 		Select("purpose").
-		Where("user_id = ? AND id = ?", userID, tokenID).
+		Where("user_id = ? AND id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+			userID, tokenID, time.Now()).
 		Scan(&purpose).Error
 	if err != nil {
 		return "", fmt.Errorf("failed to get token purpose: %w", err)
@@ -552,7 +560,7 @@ func (s *Store) FollowRowIDOfLocal(ctx context.Context, userID, localRowID strin
 
 // UpdateAgentSessionStateFromViewOnly 是只读跟随行第一次起进程时的合并更新
 // （票 65 审查）：去掉 view_only、同步本机行标题、写新状态合并为一次 UPDATE，
-// 避免两步之间失败留下“view_only 为假且已结束”的空白远程对话。sessionKey
+// 避免两步之间失败留下"view_only 为假且已结束"的空白远程对话。sessionKey
 // 为空不改键；title 非空指针时同写。不存在或非属主回 model.ErrNotFound。
 func (s *Store) UpdateAgentSessionStateFromViewOnly(ctx context.Context, userID, rowID, sessionKey, state string, endedAt *time.Time, title *string) error {
 	fields := map[string]any{
@@ -584,7 +592,7 @@ func (s *Store) UpdateAgentSessionStateFromViewOnly(ctx context.Context, userID,
 
 // TouchViewOnlySessionLastEventAt 刷新一条只读跟随行的 last_event_at（票 65
 // 审查，messages.append 成功落库后调用）：只动 view_only=true 的行，非只读
-// 行不受影响也不报错；清理据此按“最后一次同步 30 天后”删除无关联跟随行。
+// 行不受影响也不报错；清理据此按"最后一次同步 30 天后"删除无关联跟随行。
 func (s *Store) TouchViewOnlySessionLastEventAt(ctx context.Context, userID, rowID string, at time.Time) error {
 	err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
 		Where("user_id = ? AND id = ? AND view_only = ?", userID, rowID, true).
@@ -633,7 +641,7 @@ func (s *Store) ListAgentSessionRowsByToken(ctx context.Context, tokenID string)
 
 // ListActiveAgentSessions 列出属主名下全部活跃（running/waiting/idle）且
 // 来源为代理 Token（join api_tokens.purpose='agent'）的会话行（票 23
-// “停止全部”的清单来源）。只返回代理通道需要的列；属主条件内建。
+// "停止全部"的清单来源）。只返回代理通道需要的列；属主条件内建。
 func (s *Store) ListActiveAgentSessions(ctx context.Context, userID string) ([]model.ClaudeSession, error) {
 	var rows []model.ClaudeSession
 	err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).
@@ -658,8 +666,8 @@ func (s *Store) ListActiveAgentSessions(ctx context.Context, userID string) ([]m
 // 先查后改（仓库既有写法，不用 RETURNING——SQLite 与 SQL Server 方言都
 // 兼容）：候选集只取 running/waiting 且未记结束的行；更新仍按同一状态
 // 条件收敛（防查改之间状态漂移的行被误标）；再读回终态作返回清单——
-// 查改之间被并发路径（代理上报 exited/error 等）收尾的行也算“已结束”，
-// 页面照样要收敛；仍在跑的行不进清单，不发“已结束”事件。
+// 查改之间被并发路径（代理上报 exited/error 等）收尾的行也算"已结束"，
+// 页面照样要收敛；仍在跑的行不进清单，不发"已结束"事件。
 func (s *Store) EndActiveSessionsByToken(ctx context.Context, tokenID string, at time.Time) ([]model.ClaudeSession, error) {
 	var candidates []model.ClaudeSession
 	if err := dbtx.From(ctx, s.db).Model(&model.ClaudeSession{}).

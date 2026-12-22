@@ -27,6 +27,7 @@ function conversation(overrides: Partial<Conversation> = {}): Conversation {
     project_name: 'hermes',
     title: '统一对话',
     display_name: '统一对话',
+    last_prompt: '',
     short_key: 'c3d4',
     sub_agent: false,
     web_session_id: 'web-1',
@@ -321,5 +322,33 @@ describe('mergeConversationRows（按 conversation_id 合并去重与电脑行�
     mergeConversationRows(rows, page, now, t)
     expect(rows).toEqual(rowsBefore)
     expect(page).toEqual(pageBefore)
+  })
+})
+// —— 票 72：侧栏对话行的名字优先级：显式标题 → last_prompt → 第一句话
+// 摘要 → 未命名对话；只在电脑上的条目没有 last_prompt，仍用扫描摘要。 ——
+describe('conversationTitle 名字优先级（票 72）', () => {
+  const now = new Date('2026-01-02T01:00:00Z')
+  const cases: Array<{
+    name: string
+    title: string
+    lastPrompt: string
+    summary: string
+    want: string
+  }> = [
+    { name: '标题优先于 last_prompt 与摘要', title: '显式标题', lastPrompt: '最后一条提问', summary: '第一句话摘要', want: '显式标题' },
+    { name: '无标题时 last_prompt 优先于摘要', title: '', lastPrompt: '最后一条提问', summary: '第一句话摘要', want: '最后一条提问' },
+    { name: '标题与 last_prompt 都空时回退扫描摘要', title: '', lastPrompt: '', summary: '第一句话摘要', want: '第一句话摘要' },
+    { name: '三者都空时回退未命名对话', title: '', lastPrompt: '', summary: '', want: 'agentPanel.untitledSession' },
+  ]
+  it.each(cases)('$name', ({ title, lastPrompt, summary, want }) => {
+    const matched = summary === '' ? undefined : resumable({ conversation_id: 'conv-1', summary })
+    const row = conversationRowView(conversation({ title, last_prompt: lastPrompt }), matched, now, t)
+    expect(row.title).toBe(want)
+  })
+
+  it('只在电脑上的条目没有 last_prompt：标题仍是扫描摘要', () => {
+    const merged = mergeConversationRows([], [resumable({ conversation_id: null, summary: '电脑上的第一句话' })], now, t)
+    expect(merged[0]!.onlyComputer).toBe(true)
+    expect(merged[0]!.title).toBe('电脑上的第一句话')
   })
 })

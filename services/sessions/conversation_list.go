@@ -218,6 +218,7 @@ func (s *Service) ListConversations(ctx context.Context, userID, agentID string,
 		if e.web != nil {
 			e.conv.WebSessionID = e.web.ID
 		}
+		e.conv.LastPrompt = s.lastPromptOf(ctx, userID, e.web)
 		driverState, updatedAt := DriverStateOf(e.local, e.localState, e.lastWindow, e.web, agentOnline, now)
 		e.conv.Driver = model.DriverView{State: driverState, AgentOnline: agentOnline, UpdatedAt: updatedAt}
 		out = append(out, e)

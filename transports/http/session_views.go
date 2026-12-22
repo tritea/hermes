@@ -385,7 +385,7 @@ func sessionDetailView(v *model.ClaudeSessionView, queued int64) gin.H {
 	}
 	body["interject"] = interjectViewJSON(v.Interject)
 	// 票 68：对话读取模型块（id/agent_id/web_session_id/local_session_id/
-	// row_ids/driver）；传同一对话任一成员行 ID 都得到同一份块。
+	// last_prompt/row_ids/driver）；传同一对话任一成员行 ID 都得到同一份块。
 	body["conversation"] = conversationDetailJSON(v.Conversation)
 	return body
 }

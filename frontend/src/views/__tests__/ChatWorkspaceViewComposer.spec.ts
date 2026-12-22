@@ -40,6 +40,7 @@ function conversationFor(detail: SessionDetail, overrides: Partial<Conversation>
     project_name: '',
     title: '',
     display_name: detail.display_name,
+    last_prompt: '',
     short_key: detail.short_key,
     sub_agent: detail.sub_agent,
     web_session_id: detail.id,
@@ -156,6 +157,7 @@ function conversationFromSession(row: ReturnType<typeof sessionRow>, overrides: 
     project_name: row.project_name ?? '',
     title: row.title ?? '',
     display_name: row.display_name,
+    last_prompt: '',
     short_key: row.short_key,
     sub_agent: row.sub_agent,
     web_session_id: row.id,
@@ -317,9 +319,10 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
     expect(unknown.find('[data-testid="chat-main-state"]').exists()).toBe(false)
   })
 
-  // 票 68：助手离线时禁用“在网页上继续”并给离线说明；同时保留输入框里的
-  // 服务端白话（主动点击仍会被 409 告知）。
-  it('远程助手离线：在网页上继续被禁用并给离线说明', async () => {
+  // 票 68：助手离线时禁用“在网页上继续”；票 71 B 起说明收敛成输入框上方
+  // 一行小提示，下方不再有大说明行；输入框里的服务端白话保留（主动点击
+  // 仍会被 409 告知）。
+  it('远程助手离线：输入框上方一行小提示，下方不再有大说明，输入框禁用', async () => {
     stubWide(true)
     getClaudeSession.mockResolvedValue(detailRow({
       state: 'ended',
@@ -331,12 +334,21 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
     const wrapper = mountWorkspace()
     await flush()
 
-    expect(wrapper.find('[data-testid="conversation-offline"]').text()).toContain('电脑上的远程助手不在线')
+    // 上方恰好一行小提示（复用离线文案键）；ChatComposerNotes 的同义离线
+    // 行不再重复渲染。
+    const hints = wrapper.findAll('[data-testid="composer-hint"]')
+    expect(hints, '发不了话的形态上方恰好一行小提示').toHaveLength(1)
+    expect(hints[0]!.text()).toBe('电脑上的远程助手不在线，恢复后才能在网页上继续或留话')
+    expect(wrapper.find('[data-testid="chat-agent-offline"]').exists(), 'ChatComposerNotes 的离线行不再重复').toBe(false)
+    // 下方不再有大说明行。
+    expect(wrapper.find('[data-testid="conversation-offline"]').exists()).toBe(false)
+    // 输入框禁用照旧；“在网页上继续”占位不变。
     expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="chat-input"] textarea').attributes('placeholder')).toBe('在网页上继续这条对话')
     expect(wrapper.find('[data-testid="chat-ended"]').exists()).toBe(false)
   })
 
-  it('本机行电脑上在跑（留话形态）：没有 chat-input', async () => {
+  it('本机行电脑上在跑（留话形态，没装 hook）：没有输入框，上方一行 noHook 小提示', async () => {
     stubWide(true)
     getClaudeSession.mockResolvedValue(detailRow({
       state: 'running',
@@ -353,6 +365,7 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
 
     expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="interject-input"]').exists(), '没有 interject 块时不渲染留话输入').toBe(false)
+    expect(wrapper.find('[data-testid="composer-hint"]').text()).toContain('还没装 Hermes 的 hook')
     expect(wrapper.find('[data-testid="chat-main-state"]').text()).toBe('电脑上在跑')
   })
 
@@ -525,6 +538,8 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
     expect(send.attributes('title')).toBe('在网页上继续')
     expect(wrapper.find('[data-testid="conversation-continue-computer"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="conversation-fork"]').text()).toBe('复制一份继续')
+    // 票 71 B：能发送的形态不给小提示（提示收敛只针对发不了的形态）。
+    expect(wrapper.find('[data-testid="composer-hint"]').exists()).toBe(false)
 
     await textarea.setValue('接着聊')
     await wrapper.find('[data-testid="chat-send"]').trigger('click')
@@ -558,7 +573,7 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
     expect(sendSessionMessage).toHaveBeenCalledWith('follow-1', '从网页接着聊')
   })
 
-  it('没有可用助手（noAgent）：不渲染输入框，给说明', async () => {
+  it('没有可用助手（noAgent）：不渲染输入框，上方一行小提示，下方无大说明（票 71 B）', async () => {
     stubWide(true)
     getClaudeSession.mockResolvedValue(detailRow({
       state: 'idle',
@@ -576,7 +591,9 @@ describe('对话页状态词、输入框与动作区（票 68）', () => {
 
     expect(wrapper.find('[data-testid="chat-input"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="interject-input"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="conversation-no-agent"]').text()).toContain('不能在网页上继续')
+    // 下方动作区整块退场；说明收敛成上方一行小提示（复用 noAgent 文案键）。
+    expect(wrapper.find('[data-testid="conversation-actions"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="composer-hint"]').text()).toContain('不能在网页上继续')
   })
 
   it('网页上在跑：输入框直接发消息，“在电脑上继续”确认后结束网页进程并提示', async () => {
@@ -663,6 +680,26 @@ describe('对话页全屏入口（AppHeader 提供，票 61）', () => {
     expect(button.attributes('aria-pressed')).toBe('true')
     expect(button.attributes('aria-label')).toBe('退出全屏')
     expect(button.attributes('title')).toBe('退出全屏')
+  })
+
+  it('全屏时工作台挂 chat-workspace--fullscreen 类，退出即摘（票 71 A）', async () => {
+    stubWide(true)
+    Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true })
+    Object.defineProperty(document.documentElement, 'requestFullscreen', { value: vi.fn().mockResolvedValue(undefined), configurable: true })
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    const wrapper = mountWorkspace()
+    await flush()
+    expect(wrapper.find('[data-testid="chat-workspace"]').classes()).not.toContain('chat-workspace--fullscreen')
+
+    Object.defineProperty(document, 'fullscreenElement', { value: document.body, configurable: true })
+    document.dispatchEvent(new Event('fullscreenchange'))
+    await flush()
+    expect(wrapper.find('[data-testid="chat-workspace"]').classes()).toContain('chat-workspace--fullscreen')
+
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    document.dispatchEvent(new Event('fullscreenchange'))
+    await flush()
+    expect(wrapper.find('[data-testid="chat-workspace"]').classes()).not.toContain('chat-workspace--fullscreen')
   })
 
   it('桌面双栏：页头不带全屏钮，侧栏可见的全屏按钮恰好一个（票 61 审查）', async () => {

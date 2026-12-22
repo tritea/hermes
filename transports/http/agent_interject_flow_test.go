@@ -21,6 +21,59 @@ func postInterject(k *testkit.Kit, token string, body map[string]any) (int, test
 	return k.DoJSON(http.MethodPost, "/api/v1/agent/sessions/interject", token, body)
 }
 
+// TestAgentInterject_RevokedHookTokenFollowRow 票 71 端到端重验（HTTP 全链路）：
+// 页面打开的是跟随行（view_only=true）时，撤销 hooks 接入码后详情
+// interject.enabled=false、插话接口以跟随行 ID 调回 409“没装 Hermes 的
+// hook…”，而不是下发到代理入口门才 403。
+func TestAgentInterject_RevokedHookTokenFollowRow(t *testing.T) {
+	k := testkit.New(t)
+	access, plain, publicID, tokenID, userID := newAgentUser(t, k, "interject-revoked-follow@example.com")
+	hooksPlain := k.CreateAPIToken("本机 hook")
+	hooksTokenID := agentTokenRowID(t, k, hooksPlain[len("hermes_"):][:12])
+
+	now := time.Now().UTC()
+	const key = "sess-revoked-follow"
+	require.NoError(t, k.DB.Create(&model.ClaudeSession{
+		ID: "local-revoked-follow", UserID: userID, APITokenID: hooksTokenID,
+		SessionKey: key, CWD: remoteFolder, ProjectName: "demo",
+		State: model.ClaudeSessionStateRunning, FirstSeenAt: now, CreatedAt: now,
+	}).Error)
+	require.NoError(t, k.DB.Create(&model.ClaudeSession{
+		ID: "row-follow-revoked-follow", UserID: userID, APITokenID: tokenID,
+		SessionKey: key, CWD: remoteFolder, ProjectName: "demo",
+		State: model.ClaudeSessionStateEnded, EndedAt: &now,
+		FirstSeenAt: now, CreatedAt: now, ViewOnly: true, FollowsSessionID: "local-revoked-follow",
+	}).Error)
+
+	ws := dialAgentWS(t, k)
+	authenticate(t, ws, plain)
+	writeAgentFrame(t, ws, whitelistAnnounceOf(1))
+	waitAnnounced(t, k, tokenID)
+
+	// 撤销前：跟随行详情 enabled=true（有效 hooks 接入码）。
+	before := sessionDetail(t, k, access, "row-follow-revoked-follow")
+	require.Equal(t, true, before["interject"].(map[string]any)["enabled"], "撤销前跟随行可插话")
+
+	// 撤销 hooks 接入码。
+	st, env := k.DoJSON(http.MethodDelete, "/api/v1/tokens/"+hooksTokenID, access, nil)
+	require.Equal(t, http.StatusNoContent, st, "%+v", env.Error)
+
+	// 撤销后：跟随行详情 enabled=false。
+	after := sessionDetail(t, k, access, "row-follow-revoked-follow")
+	interject := after["interject"].(map[string]any)
+	assert.Equal(t, false, interject["enabled"], "撤销后跟随行不可插话")
+	assert.Nil(t, interject["local_session_id"])
+
+	// 撤销后：以跟随行 ID 调插话接口 → 409 白话（不进代理入口门）。
+	st, env = postInterject(k, access, map[string]any{
+		"session_id": "row-follow-revoked-follow", "agent_id": publicID, "text": "留句话",
+	})
+	require.Equal(t, http.StatusConflict, st)
+	require.NotNil(t, env.Error)
+	assert.Equal(t, model.CodeConflict, env.Error.Code)
+	assert.Contains(t, env.Error.Message, "Hermes 的 hook", "按没装 hook 的 409 白话处理")
+}
+
 // TestAgentInterject_Flow 票 67 的 HTTP 全链路：门槛、成功往返、审计与本机行
 // 挂靠、跟随行解析、404 与 400。
 func TestAgentInterject_Flow(t *testing.T) {

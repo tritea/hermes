@@ -6,6 +6,7 @@ import type { ResumableSession, SessionDetail } from '@/api/schema'
 import { resumableShortKey, resumableTitle } from '@/components/agentPanelModel'
 import type { SidebarRowView } from '@/components/chatSidebarModel'
 import { relativeLabel, type Translate } from '@/components/chatWorkspaceModel'
+import { conversationDisplayName } from '@/components/conversationName'
 import { formatDate } from '@/utils/format'
 
 // DRIVER_KEYS 驱动状态 → 文案键（规划 §2.6 的 chatConversation.state.*）。
@@ -56,12 +57,12 @@ function conversationActivityISO(conv: Conversation): string {
   return conv.driver.updated_at !== '' ? conv.driver.updated_at : conv.created_at
 }
 
-// conversationTitle 对话行标题（与 knownRow 同一优先级）：标题 → 电脑上同
-// 一条记录的第一句话摘要 → “未命名对话”。项目名不当标题。
+// conversationTitle 对话行标题（票 72 统一规则）：显式标题 → last_prompt
+// （最近一条用户提问）→ 电脑上同一条记录的第一句话摘要 → “未命名对话”。
+// 项目名不当标题。只在电脑上的条目走 resumableTitle，没有 last_prompt。
 function conversationTitle(conv: Conversation, firstMessage: string, t: Translate): string {
-  if (conv.title !== '') return conv.title
-  if (firstMessage !== '') return firstMessage
-  return t('agentPanel.untitledSession')
+  const fallback = firstMessage !== '' ? firstMessage : t('agentPanel.untitledSession')
+  return conversationDisplayName({ title: conv.title, lastPrompt: conv.last_prompt, fallback })
 }
 
 // ConversationRowView 在 SidebarRowView 上带出驱动状态（规划 §3 C2 给

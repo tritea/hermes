@@ -8,18 +8,12 @@
 // 现读 isFullscreenSupported——不支持就给一句说明，不再按能力隐藏按钮。
 import { onBeforeUnmount, ref } from 'vue'
 import type { Ref } from 'vue'
-import { toggleFullscreen } from '@/utils/fullscreen'
+// isFullscreenNow 的判定与口径统一取自 utils（票 71 A 起是共享的唯一事实源）。
+import { isFullscreenNow, toggleFullscreen } from '@/utils/fullscreen'
 
 export interface UseFullscreenReturn {
   active: Ref<boolean>
   toggle: () => Promise<void>
-}
-
-// isFullscreenNow 全屏与否的当前判定：fullscreenElement 非空（jsdom 缺
-// 该属性时读到 undefined，同样按不在全屏收）。
-function isFullscreenNow(): boolean {
-  if (typeof document === 'undefined') return false
-  return document.fullscreenElement !== null && document.fullscreenElement !== undefined
 }
 
 export function useFullscreen(): UseFullscreenReturn {

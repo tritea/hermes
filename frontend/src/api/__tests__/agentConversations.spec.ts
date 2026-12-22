@@ -114,6 +114,19 @@ describe('conversationSchema（§2.1 列表条目与 §2.3 详情块）', () => 
     expect(parsed.agent_id).toBe('ag-1')
     expect(parsed.row_ids).toEqual(['web-1', 'local-1'])
     expect(parsed.driver.state).toBe('local_running')
+    // 票 72：旧服务端缺 last_prompt 按空串收。
+    expect(parsed.last_prompt).toBe('')
+  })
+
+  it('票 72：last_prompt 是字符串，列表条目与详情块原样收下', () => {
+    const listItem = conversationSchema.parse({ ...conversationItem, last_prompt: '最后一条提问' })
+    expect(listItem.last_prompt).toBe('最后一条提问')
+    const detailBlock = conversationSchema.parse({
+      id: 'web-1',
+      driver: { state: 'none', agent_online: true, updated_at: '2026-01-02T00:30:00Z' },
+      last_prompt: '最后一条提问',
+    })
+    expect(detailBlock.last_prompt).toBe('最后一条提问')
   })
 
   it('sessionDetailSchema 的 conversation 可为 null 或缺键（旧服务端/存量 fixture 不补也能通过）', () => {

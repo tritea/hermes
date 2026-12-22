@@ -90,12 +90,14 @@ type Config struct {
 	// 票 68 的对话读取模型依赖：AgentPresence 报告代理在线（缺省 nil 时
 	// agent_online 恒 false）；Tokens 反查网页行接入码的 public_id；
 	// AgentTokens/AgentFolders 决定本机行的目录覆盖归属（多个助手都覆盖
-	// 时取 Token 清单里第一个覆盖的）；LocalWindow 取最近一条本机窗口消息。
+	// 时取 Token 清单里第一个覆盖的）；LocalWindow 取最近一条本机窗口消息；
+	// LastPrompt 取最近一条用户文本消息（票 72，缺省 nil 时 last_prompt 为空串）。
 	AgentPresence AgentPresence
 	Tokens        PublicIDReader
 	AgentTokens   AgentTokenReader
 	AgentFolders  AgentFolderReader
 	LocalWindow   LocalWindowReader
+	LastPrompt    LastPromptReader
 	// Log 允许为 nil（用 slog.Default()）。票 67：插话块的查询降级时记 Warn。
 	Log *slog.Logger
 }
@@ -114,6 +116,7 @@ type Service struct {
 	agentTokens  AgentTokenReader
 	agentFolders AgentFolderReader
 	localWindow  LocalWindowReader
+	lastPrompt   LastPromptReader
 	log          *slog.Logger
 }
 
@@ -135,6 +138,7 @@ func New(cfg Config) *Service {
 		agentTokens:  cfg.AgentTokens,
 		agentFolders: cfg.AgentFolders,
 		localWindow:  cfg.LocalWindow,
+		lastPrompt:   cfg.LastPrompt,
 		log:          cfg.Log,
 	}
 }

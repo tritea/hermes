@@ -72,9 +72,13 @@ const (
 	InstructionDeliveryMaxChars = 10000
 )
 
-// instructionDeliveryHead 是服务端加的固定说明（ADR-0004：指令回应由服务端
-// 构造，内容是固定说明加用户正文）。长度计入 10000 上限。
-const instructionDeliveryHead = "用户通过 Hermes 补充了以下指令，请当作用户本人的要求继续执行："
+// InstructionDeliveryHead 是服务端加的固定说明（ADR-0004：指令回应由服务端
+// 构造，内容是固定说明加用户正文）。长度计入 10000 上限。票 72 起也用于
+// 从用户消息正文里剥掉插话固定说明（NormalizeLastPrompt）。
+const InstructionDeliveryHead = "用户通过 Hermes 补充了以下指令，请当作用户本人的要求继续执行："
+
+// instructionDeliveryHead 是包内旧名（与导出常量同一值）。
+const instructionDeliveryHead = InstructionDeliveryHead
 
 // 合并文本的结构：固定说明换一行接正文，多条之间空一行。
 const (

@@ -40,6 +40,7 @@ function conversationFor(detail: SessionDetail, overrides: Partial<Conversation>
     project_name: '',
     title: '',
     display_name: detail.display_name,
+    last_prompt: '',
     short_key: detail.short_key,
     sub_agent: detail.sub_agent,
     web_session_id: detail.id,
@@ -137,6 +138,7 @@ function conversationFromSession(row: ReturnType<typeof sessionRow>, overrides: 
     project_name: row.project_name ?? '',
     title: row.title ?? '',
     display_name: row.display_name,
+    last_prompt: '',
     short_key: row.short_key,
     sub_agent: row.sub_agent,
     web_session_id: row.id,
@@ -555,5 +557,91 @@ describe('ChatWorkspaceView 会话工作台（票 08）', () => {
 
     expect(wrapper.find('[data-testid="session-chat-tab"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('会话不存在')
+  })
+})
+
+// —— 票 72：对话页名字统一规则——显式标题 → conversation.last_prompt →
+// 原有回退（展示名）；头部长文本单行省略并带 title 全文；侧栏行同源。 ——
+describe('ChatWorkspaceView 对话名字（票 72）', () => {
+  function detailWithPrompt(lastPrompt: string, overrides: Partial<SessionDetail> = {}): SessionDetail {
+    const base = detailRow(overrides)
+    return { ...base, conversation: conversationFor(base, { title: base.title ?? '', last_prompt: lastPrompt }) }
+  }
+
+  it('头部无标题时显示 conversation.last_prompt，长文本带 title 属性', async () => {
+    stubWide(true)
+    const prompt = `${'长'.repeat(120)}…`
+    getClaudeSession.mockResolvedValue(detailWithPrompt(prompt))
+    const wrapper = mountWorkspace()
+    await flush()
+
+    const title = wrapper.find('.app-header__title')
+    expect(title.text()).toBe(prompt)
+    expect(title.attributes('title')).toBe(prompt)
+  })
+
+  it('头部有显式标题时标题优先于 last_prompt', async () => {
+    stubWide(true)
+    getClaudeSession.mockResolvedValue(
+      detailWithPrompt('最后一条提问', { title: '我的标题', display_name: '我的标题' }),
+    )
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('.app-header__title').text()).toBe('我的标题')
+  })
+
+  it('头部 last_prompt 为空时回退展示名', async () => {
+    stubWide(true)
+    const wrapper = mountWorkspace()
+    await flush()
+
+    expect(wrapper.find('.app-header__title').text()).toBe('hermes')
+  })
+
+  it('侧栏行无标题时显示 last_prompt，长文本单行截断且 title 为全文', async () => {
+    stubWide(true)
+    const prompt = `${'长'.repeat(120)}…`
+    sidebarConversations = [
+      conversationFromSession(sessionRow({ id: 'sess-a', title: '', display_name: 'hermes' }), { last_prompt: prompt }),
+    ]
+    const wrapper = mountWorkspace()
+    await flush()
+
+    const name = wrapper.find('[data-testid="chat-row"][data-session-id="sess-a"] [data-testid="chat-row-name"]')
+    expect(name.exists()).toBe(true)
+    expect(name.text()).toBe(prompt)
+    expect(name.attributes('title')).toBe(prompt)
+    expect(name.classes()).toContain('chat-row__title')
+  })
+
+  it('轮次信号刷新详情与列表：头部与侧栏行名字随 last_prompt 更新', async () => {
+    stubWide(true)
+    let prompt = '第一个问题'
+    getClaudeSession.mockImplementation(async (id: string) => {
+      const base = detailRow({ id, title: '', display_name: 'hermes' })
+      return { ...base, conversation: conversationFor(base, { last_prompt: prompt }) }
+    })
+    sidebarConversations = [
+      conversationFromSession(sessionRow({ id: 'sess-a', title: '', display_name: 'hermes' }), { last_prompt: prompt }),
+    ]
+    const wrapper = mountWorkspace()
+    await flush()
+    expect(wrapper.find('.app-header__title').text()).toBe('第一个问题')
+    expect(
+      wrapper.find('[data-testid="chat-row"][data-session-id="sess-a"] [data-testid="chat-row-name"]').text(),
+    ).toBe('第一个问题')
+
+    prompt = '第二个问题'
+    sidebarConversations = [
+      conversationFromSession(sessionRow({ id: 'sess-a', title: '', display_name: 'hermes' }), { last_prompt: prompt }),
+    ]
+    dispatchEvent(agentMessageEvent('sess-a', 40))
+    await flush()
+
+    expect(wrapper.find('.app-header__title').text()).toBe('第二个问题')
+    expect(
+      wrapper.find('[data-testid="chat-row"][data-session-id="sess-a"] [data-testid="chat-row-name"]').text(),
+    ).toBe('第二个问题')
   })
 })

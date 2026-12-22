@@ -17,6 +17,7 @@ function row(overrides: Partial<Conversation> = {}): Conversation {
     project_name: 'hermes',
     title: '统一对话',
     display_name: '统一对话',
+    last_prompt: '',
     short_key: 'c3d4',
     sub_agent: false,
     web_session_id: 'web-1',

@@ -32,6 +32,9 @@ export const conversationSchema = z.object({
   project_name: z.string().default(''),
   title: z.string().default(''),
   display_name: z.string().default(''),
+  // 票 72：最近一条用户提问（服务端已去换行、去插话固定前缀、超 120 字截断
+  // 加“…”）；空串表示没有。旧服务端缺键按空串收。
+  last_prompt: z.string().default(''),
   short_key: z.string().default(''),
   sub_agent: z.boolean().default(false),
   web_session_id: z.string().nullable().default(null),

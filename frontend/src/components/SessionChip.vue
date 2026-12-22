@@ -29,7 +29,8 @@ const gone = computed(() => props.name === '' && props.shortKey === '')
 <template>
   <span class="session-chip" :class="{ 'session-chip--gone': gone }">
     <template v-if="!gone">
-      <span class="session-chip__name">{{ props.name }}</span>
+      <!-- 票 72：名字单行省略，悬停 title 给完整文本。 -->
+      <span class="session-chip__name" :title="props.name">{{ props.name }}</span>
       <span v-if="props.shortKey !== ''" class="session-chip__key tabular">{{ props.shortKey }}</span>
       <span v-if="props.subAgent" class="session-chip__sub" :data-testid="props.testid">
         {{ t('inbox.subAgent') }}
@@ -45,8 +46,10 @@ const gone = computed(() => props.name === '' && props.shortKey === '')
   align-items: baseline;
   gap: 5px;
   min-width: 0;
+  max-width: 100%;
 
   &__name {
+    min-width: 0;
     font-size: var(--fs-14);
     font-weight: 600;
     color: var(--ink-1);

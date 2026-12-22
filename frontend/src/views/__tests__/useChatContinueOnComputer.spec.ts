@@ -42,6 +42,7 @@ function conversation(overrides: Partial<Conversation> = {}): Conversation {
     project_name: 'work',
     title: '',
     display_name: 'work',
+    last_prompt: '',
     short_key: 'c3d4',
     sub_agent: false,
     web_session_id: 'web-1',

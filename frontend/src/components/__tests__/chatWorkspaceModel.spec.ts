@@ -40,6 +40,43 @@ describe('chatWorkspaceModel（票 08）', () => {
     expect(sessionDisplayName(row({ display_name: '', title: '', project_name: undefined }))).toBe('sess-1')
   })
 
+  // 票 72：对话页头部与详情的名字优先级——显式标题 → last_prompt（最近
+  // 一条用户提问）→ 原有回退（展示名/项目名/会话 ID）。
+  it.each([
+    {
+      name: '显式标题优先于 last_prompt',
+      session: row({ title: '我的标题', display_name: '我的标题' }),
+      lastPrompt: '最后一条提问',
+      want: '我的标题',
+    },
+    {
+      name: '无标题时 last_prompt 优先于 display_name（项目名）',
+      session: row({ title: '', display_name: 'hermes' }),
+      lastPrompt: '最后一条提问',
+      want: '最后一条提问',
+    },
+    {
+      name: 'last_prompt 为空回退 display_name',
+      session: row({ title: '', display_name: 'hermes' }),
+      lastPrompt: '',
+      want: 'hermes',
+    },
+    {
+      name: 'display_name 也为空回退项目名',
+      session: row({ title: '', display_name: '', project_name: 'blog' }),
+      lastPrompt: '',
+      want: 'blog',
+    },
+    {
+      name: '都没有时回退会话 ID',
+      session: row({ title: '', display_name: '', project_name: undefined }),
+      lastPrompt: '',
+      want: 'sess-1',
+    },
+  ])('$name', ({ session, lastPrompt, want }) => {
+    expect(sessionDisplayName(session, lastPrompt)).toBe(want)
+  })
+
   it('stateLabelKey：封闭词汇映射文案键，缺键与未知取值返回 null（不渲染徽标）', () => {
     expect(stateLabelKey('running')).toBe('sessions.stateRunning')
     expect(stateLabelKey('waiting')).toBe('sessions.stateWaiting')

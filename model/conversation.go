@@ -5,7 +5,10 @@
 // services/sessions 与 services/agentserver。
 package model
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // 对话的“谁在驱动”状态词（封闭词汇，api.md 第 8 节，票 68）：
 // local_running 电脑上的窗口在跑（等你确认也算）；local_waiting 值守挂起
@@ -35,12 +38,16 @@ type DriverView struct {
 // pending_requests 等规范行字段取规范行的值。子代理行（agent_id 非空）
 // 是独立对话，不与主会话归并。
 type ConversationView struct {
-	ID              string
-	SessionKey      string
-	CWD             string
-	ProjectName     string
-	Title           string
-	DisplayName     string
+	ID          string
+	SessionKey  string
+	CWD         string
+	ProjectName string
+	Title       string
+	DisplayName string
+	// LastPrompt 是该对话网页行下最近一条用户文本消息的正文（票 72），经
+	// NormalizeLastPrompt 规范化：空白折叠、剥掉插话固定说明、超长截到
+	// 120 字符加“…”。没有网页行或没有用户消息时为空串。
+	LastPrompt      string
 	ShortKey        string
 	SubAgent        bool
 	ViewOnly        bool
@@ -60,4 +67,33 @@ type ConversationView struct {
 	// 的允许文件夹覆盖来定（多个都覆盖取 Token 清单里第一个）；没有任何
 	// 助手覆盖时为空串，传输层输出 null。
 	AgentID string
+}
+
+// LastPromptMaxRunes 是 last_prompt 的截断上限（票 72，与 agent/resumable.go
+// 的 resumableSummaryLimit 同口径：按 rune 计，超出加“…”）。
+const LastPromptMaxRunes = 120
+
+// NormalizeLastPrompt 把最近一条用户消息原文规范化成对话名用的 last_prompt
+// （票 72，纯函数）：去首尾空白、换行与连续空白收成单个空格；若以插话
+// 送达的固定说明开头（model.InstructionDeliveryHead）去掉前缀与紧随的
+// 换行只留用户原话；超过 LastPromptMaxRunes 个 rune 截断加“…”；空正文
+// 返回空串（视为没有这条，调用方按空串处理）。英文对应句当前仓库没有
+// 产出方（services/instructions、services/turns 与前端都只有中文固定说明）。
+func NormalizeLastPrompt(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, instructionDeliveryHead) {
+		s = strings.TrimSpace(s[len(instructionDeliveryHead):])
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) > LastPromptMaxRunes {
+		return string(runes[:LastPromptMaxRunes]) + "…"
+	}
+	return s
 }

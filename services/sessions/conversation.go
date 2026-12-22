@@ -137,26 +137,33 @@ func (s *Service) conversationOfView(ctx context.Context, userID string, view *m
 			w := row
 			web = &w
 			agentTokenID = row.APITokenID
-			rows, err := s.sessions.ListHookRowsBySessionKey(ctx, userID, row.SessionKey)
+			// 对话归并的历史本机行不受 hooks 接入码撤销影响（票 71 重验：
+			// 撤销只停新上报；用不过滤接入码状态的 ListHookMainRows 取同键
+			// 最新主行）。
+			picked, ok, err := s.latestMainLocalRowByKey(ctx, userID, row.SessionKey)
 			if err != nil {
 				s.log.Warn("failed to list hook rows for conversation; using web row only",
 					"user_id", userID, "session_id", row.ID, "err", err)
-			} else {
+			} else if ok {
 				// 跟随行指向子代理行时不把子代理并进主会话（票 68 审查第 8 条）。
 				followsSubAgent := false
-				if row.FollowsSessionID != "" {
-					for i := range rows {
-						if rows[i].ID == row.FollowsSessionID && rows[i].AgentID != "" {
-							followsSubAgent = true
-							break
+				if row.FollowsSessionID != "" && row.FollowsSessionID != picked.ID {
+					subs, serr := s.sessions.ListHookSubAgentRows(ctx, userID)
+					if serr != nil {
+						s.log.Warn("failed to list subagent rows for conversation",
+							"user_id", userID, "session_id", row.ID, "err", serr)
+					} else {
+						for i := range subs {
+							if subs[i].ID == row.FollowsSessionID {
+								followsSubAgent = true
+								break
+							}
 						}
 					}
 				}
 				if !followsSubAgent {
-					if picked, ok := latestMainLocalRow(rows); ok {
-						r := picked
-						local = &r
-					}
+					r := picked
+					local = &r
 				}
 			}
 			if local == nil && s.localWindow != nil && web != nil {
@@ -172,11 +179,11 @@ func (s *Service) conversationOfView(ctx context.Context, userID string, view *m
 			// hooks 用途或接入码已删除/未知用途：本机主行一律取同键最新主行。
 			r := row
 			if view.TokenPurpose == model.APITokenPurposeHooks {
-				rows, err := s.sessions.ListHookRowsBySessionKey(ctx, userID, row.SessionKey)
+				picked, ok, err := s.latestMainLocalRowByKey(ctx, userID, row.SessionKey)
 				if err != nil {
 					s.log.Warn("failed to list hook rows for conversation; using requested row",
 						"user_id", userID, "session_id", row.ID, "err", err)
-				} else if picked, ok := latestMainLocalRow(rows); ok {
+				} else if ok {
 					r = picked
 				}
 			}
@@ -218,6 +225,7 @@ func (s *Service) conversationOfView(ctx context.Context, userID string, view *m
 	if web != nil {
 		conv.WebSessionID = web.ID
 	}
+	conv.LastPrompt = s.lastPromptOf(ctx, userID, web)
 	conv.RowIDs = rowIDsOf(web, local, row.ID)
 
 	// 助手归属：网页行/归属规则给出的 Token ID 反查 public_id；都没有才是 null。
@@ -250,6 +258,31 @@ func (s *Service) conversationOfView(ctx context.Context, userID string, view *m
 		UpdatedAt:   updatedAt,
 	}
 	return conv
+}
+
+// latestMainLocalRowByKey 取属主某会话键下最新的 hooks 主行（agent_id 为空；
+// 子代理行不参与）。走 ListHookMainRows（不按接入码撤销过滤）：对话归并的
+// 历史成员不因撤销 hooks 接入码而消失（票 71 重验）。
+func (s *Service) latestMainLocalRowByKey(ctx context.Context, userID, sessionKey string) (model.ClaudeSession, bool, error) {
+	rows, err := s.sessions.ListHookMainRows(ctx, userID)
+	if err != nil {
+		return model.ClaudeSession{}, false, err
+	}
+	var best *model.ClaudeSession
+	for i := range rows {
+		r := rows[i]
+		if r.AgentID != "" || r.SessionKey != sessionKey {
+			continue
+		}
+		if best == nil || newerHookRow(&r, best) {
+			cp := r
+			best = &cp
+		}
+	}
+	if best == nil {
+		return model.ClaudeSession{}, false, nil
+	}
+	return *best, true, nil
 }
 
 // rowIDsOf 拼成员行 ID 集合（网页行在前、本机行在后，去重且保持顺序）；

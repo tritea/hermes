@@ -2,6 +2,7 @@ package model
 
 import (
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -46,7 +47,21 @@ const (
 	// 本机旧窗口写入、由代理监视补传的消息（与 services/agentserver 的
 	// MessageOriginLocalWindow 同值——帧契约与库内词汇各留一份，注释互指）。
 	AgentMessageOriginLocalWindow = "local_window"
+
+	// 工具步骤行的文本前缀（与 agent/upload.go 的文本契约同值，前端
+	// chatToolSteps.ts 按同一组前缀识别）。工具结果以 role=user、
+	// content_type=text 上传，不是用户提问；票 72 取最近用户消息时跳过。
+	AgentMessageToolResultPrefix = "工具结果："
+	AgentMessageToolErrorPrefix  = "工具出错："
 )
+
+// IsAgentMessageToolResultText 报告一条 role=user 消息是否工具结果摘要
+// （“工具结果：/工具出错：”开头，票 72）。
+func IsAgentMessageToolResultText(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	return strings.HasPrefix(trimmed, AgentMessageToolResultPrefix) ||
+		strings.HasPrefix(trimmed, AgentMessageToolErrorPrefix)
+}
 
 // AgentMessageSourceUUIDMaxLen 是消息 uuid 的最大长度（票 64）：列宽与入站
 // 校验共用一个数。

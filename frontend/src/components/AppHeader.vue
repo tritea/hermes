@@ -23,7 +23,8 @@ const { t } = useI18n({ useScope: 'global' })
       <!-- 左侧前导动作（票 53：对话页的“列表”按钮，跟在返回键之后）。
            缺省不渲染。 -->
       <slot name="leading" />
-      <h1 class="app-header__title">{{ title }}</h1>
+      <!-- 票 72：单行省略的标题悬停可见完整文本。 -->
+      <h1 class="app-header__title" :title="title">{{ title }}</h1>
       <div class="app-header__actions">
         <slot name="actions" />
         <!-- 全屏入口（票 61）：默认在场，排在页面动作之后（最右）。 -->

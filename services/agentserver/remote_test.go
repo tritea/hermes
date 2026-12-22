@@ -56,12 +56,13 @@ type fakeSessionRepo struct {
 	mu          sync.Mutex
 	rows        map[string]model.ClaudeSession // 按行 ID
 	purposes    map[string]string              // 按 Token 行 ID 存用途
+	revoked     map[string]bool                // 票 71 重验：按 Token 行 ID 标记已撤销/过期
 	created     []model.ClaudeSession          // CreateClaudeSession 的落行记录
 	errListRows error                          // ListAgentSessionRowsByToken 的注入错误（票 64）
 }
 
 func newFakeSessionRepo() *fakeSessionRepo {
-	return &fakeSessionRepo{rows: map[string]model.ClaudeSession{}, purposes: map[string]string{}}
+	return &fakeSessionRepo{rows: map[string]model.ClaudeSession{}, purposes: map[string]string{}, revoked: map[string]bool{}}
 }
 
 // seed 播种一行既有会话（带其 Token 的用途）。
@@ -281,7 +282,8 @@ func (f *fakeSessionRepo) ListHookRowsBySessionKey(_ context.Context, userID, se
 	defer f.mu.Unlock()
 	var rows []model.ClaudeSession
 	for _, row := range f.rows {
-		if row.UserID == userID && row.SessionKey == sessionKey && f.purposes[row.APITokenID] == model.APITokenPurposeHooks {
+		if row.UserID == userID && row.SessionKey == sessionKey && f.purposes[row.APITokenID] == model.APITokenPurposeHooks &&
+			!f.revoked[row.APITokenID] {
 			rows = append(rows, row)
 		}
 	}

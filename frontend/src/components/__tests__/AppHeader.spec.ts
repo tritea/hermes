@@ -41,6 +41,15 @@ describe('AppHeader（票 61：默认带全屏按钮）', () => {
     expect(wrapper.find('[data-testid="header-back"]').exists()).toBe(true)
   })
 
+  // 票 72：页头标题单行省略，悬停 title 给完整文本。
+  it('标题带 title 属性（完整文本，长标题悬停可见）', () => {
+    const longTitle = `${'长'.repeat(120)}…`
+    const wrapper = mountHeader({ props: { title: longTitle } })
+    const title = wrapper.find('.app-header__title')
+    expect(title.text()).toBe(longTitle)
+    expect(title.attributes('title')).toBe(longTitle)
+  })
+
   it('动作插槽内容排在全屏按钮之前（全屏钮始终最右）', () => {
     const wrapper = mountHeader({ slots: { actions: HeaderExtra } })
     const actions = wrapper.find('.app-header__actions')

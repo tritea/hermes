@@ -111,6 +111,21 @@ describe('票 55 审查样式契约', () => {
     expect(col).not.toContain('760px')
   })
 
+  it('票 71 A：全屏时正文列放宽——默认仍限宽 720px，工作台全屏类下经 :deep 放开（退出恢复）', () => {
+    const panel = read('components/SessionChatPanel.scss')
+    const col = panel.match(/&__col\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(col, '面板默认仍是 720px 居中限宽（退出全屏恢复这条）').toContain('max-width: 720px')
+
+    // 类名契约与放宽规则（jsdom 无布局，读源钉住）：工作台根元素随全屏
+    // 状态挂/摘 chat-workspace--fullscreen；其样式块经 :deep 下钻把正文列
+    // 放宽到占满（max-width: none，内边距在列自身规则里保留）。
+    const ws = read('views/ChatWorkspaceView.vue')
+    expect(ws).toContain("'chat-workspace--fullscreen'")
+    const override = ws.match(/&--fullscreen\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(override, '全屏类下钻到面板正文列').toContain(':deep(.session-chat__col)')
+    expect(override, '全屏时列放宽到占满').toContain('max-width: none')
+  })
+
   it('审查⑥：审批卡手机上第一行 [批准][拒绝][附言拒绝] 等宽，“不再询问”与提示放第二行', () => {
     const src = read('components/ChatPermissionCard.vue')
     const actions = src.match(/&__actions\s*\{([^}]*)\}/)?.[1] ?? ''

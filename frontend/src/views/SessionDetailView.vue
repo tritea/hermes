@@ -15,6 +15,7 @@ import { cancelInstruction, getClaudeSession, getSettings, listInstructions, lis
 import type { Instruction, SessionDetail, SessionEvent } from '@/api/schema'
 import { formatDate } from '@/utils/format'
 import AppHeader from '@/components/AppHeader.vue'
+import { conversationDisplayName } from '@/components/conversationName'
 import SessionChip from '@/components/SessionChip.vue'
 import SessionInboxPanel from '@/components/SessionInboxPanel.vue'
 import { useNoticesStore } from '@/stores/notices'
@@ -132,14 +133,18 @@ function stateLabel(detail: SessionDetail): string {
   return key === undefined ? (detail.state ?? '') : t(key)
 }
 
-// identityName 会话展示名（spec 4.1）：title 优先，回退后端拼好的
-// display_name，再回退项目名；与组头、提醒行的取名同一优先级。
+// identityName 会话展示名（spec 4.1；票 72 统一名字规则）：显式标题 →
+// 详情 conversation 块的 last_prompt（最近一条用户提问）→ 后端拼好的
+// display_name（标题优先、否则项目名）→ 项目名。与侧栏、页头同一份规则。
 const identityName = computed(() => {
   const row = session.value
   if (row === null) return ''
-  if (row.title !== undefined && row.title !== '') return row.title
-  if (row.display_name !== '') return row.display_name
-  return row.project_name ?? ''
+  const fallback = row.display_name !== '' ? row.display_name : (row.project_name ?? '')
+  return conversationDisplayName({
+    title: row.title,
+    lastPrompt: row.conversation?.last_prompt ?? '',
+    fallback,
+  })
 })
 
 // showIdentity 摘要卡的短标识行：名字与短标识都没有就不渲染，避免

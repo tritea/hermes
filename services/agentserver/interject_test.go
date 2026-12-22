@@ -717,6 +717,60 @@ func TestInterject_MinimalAssemblyInternal(t *testing.T) {
 // TestInterject_DeletedHookToken409 已删除的 hooks 接入码留下的本机行（Token
 // 行查不到 → 用途为空串）：与详情的 enabled=false 一致，插话接口也回 409
 // conflict，不发帧、不入队、不审计（票 67 审查）。
+// TestInterject_RevokedHookToken409 票 68 收尾审查：撤销 hooks 接入码后，
+// 插话接口按 409"没装 hook"处理（TokenPurposeByID 过滤 revoked → 空串 →
+// default 分支）。
+func TestInterject_RevokedHookToken409(t *testing.T) {
+	h := newInterjectHarness(t)
+	// 播种本机行，但把 hooks 接入码的用途置空（模拟真实仓储对已撤销
+	// TokenPurposeByID 返回空串——过滤逻辑在仓储用例里钉住）。
+	row := model.ClaudeSession{
+		ID: "local-revoked-token", UserID: agentToken.UserID, APITokenID: "tok-hooks-revoked",
+		SessionKey: "sess-revoked-token", CWD: `C:/work/demo`, ProjectName: "demo",
+		State: model.ClaudeSessionStateRunning,
+	}
+	h.repo.seed(row, "")
+	h.connect(t)
+	h.announce(t, `C:/work/demo`)
+
+	_, err := h.svc.Interject(context.Background(), agentToken.UserID,
+		agentserver.InterjectInput{SessionID: row.ID, AgentID: agentToken.PublicID, Text: "hi"})
+	require.Error(t, err)
+	assert.Equal(t, 409, statusOfErr(t, err))
+	assert.Equal(t, model.CodeConflict, codeOfErr(t, err))
+	assert.Contains(t, err.Error(), "hook")
+	assert.Zero(t, h.instructions.callCount())
+	assert.Zero(t, h.audit.count())
+	assert.Empty(t, interjectFramesOf(h))
+}
+
+// TestInterject_RevokedHookTokenFollowRow409 票 71 端到端重验：页面行是
+// 跟随行（view_only=true）时，撤销 hooks 接入码后插话接口按 409“没装
+// Hermes 的 hook”处理（ListHookRowsBySessionKey 只回有效接入码的本机行）。
+func TestInterject_RevokedHookTokenFollowRow409(t *testing.T) {
+	h := newInterjectHarness(t)
+	follow := seedFollowRow(h, "row-follow-revoked-token", "sess-follow-revoked-token")
+	local := model.ClaudeSession{
+		ID: "local-follow-revoked-hook", UserID: agentToken.UserID, APITokenID: "tok-hooks-revoked",
+		SessionKey: "sess-follow-revoked-token", CWD: `C:/work/demo`, ProjectName: "demo",
+		State: model.ClaudeSessionStateRunning,
+	}
+	h.repo.seed(local, model.APITokenPurposeHooks)
+	h.repo.revoked["tok-hooks-revoked"] = true
+	h.connect(t)
+	h.announce(t, `C:/work/demo`)
+
+	_, err := h.svc.Interject(context.Background(), agentToken.UserID,
+		agentserver.InterjectInput{SessionID: follow.ID, AgentID: agentToken.PublicID, Text: "hi"})
+	require.Error(t, err)
+	assert.Equal(t, 409, statusOfErr(t, err))
+	assert.Equal(t, model.CodeConflict, codeOfErr(t, err))
+	assert.Contains(t, err.Error(), "hook")
+	assert.Zero(t, h.instructions.callCount())
+	assert.Zero(t, h.audit.count())
+	assert.Empty(t, interjectFramesOf(h), "拒绝路径不发帧")
+}
+
 func TestInterject_DeletedHookToken409(t *testing.T) {
 	h := newInterjectHarness(t)
 	local := model.ClaudeSession{

@@ -4,7 +4,7 @@
 // 拒绝或同步抛错都静默跳过，全屏本身不受影响；不支持的环境（iOS Safari）
 // 判定为假，切换不产生任何调用。
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isFullscreenSupported, toggleFullscreen } from '@/utils/fullscreen'
+import { isFullscreenSupported, toggleFullscreen, useFullscreenActive } from '@/utils/fullscreen'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -108,5 +108,64 @@ describe('fullscreen（票 45；本票加竖屏锁定）', () => {
     expect(request, '全屏中切换走退出').not.toHaveBeenCalled()
     expect(lock, '退出不锁竖屏').not.toHaveBeenCalled()
     expect(unlock).toHaveBeenCalledTimes(1)
+  })
+})
+
+// 票 71 A：全屏状态的响应式判定（模块级单例）。与既有函数同一口径——
+// 判定在订阅时现读 document，不在模块加载期缓存，测试替换能力后立即生效。
+describe('useFullscreenActive（票 71 A：模块级单例）', () => {
+  it('判定随 fullscreenchange 翻转，返回只读状态', () => {
+    stubFullscreen(true)
+    const active = useFullscreenActive()
+    expect(active.value).toBe(false)
+
+    Object.defineProperty(document, 'fullscreenElement', { value: document.body, configurable: true })
+    document.dispatchEvent(new Event('fullscreenchange'))
+    expect(active.value).toBe(true)
+
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    document.dispatchEvent(new Event('fullscreenchange'))
+    expect(active.value).toBe(false)
+  })
+
+  it('多处订阅共享同一份状态，第二次订阅不再重复挂监听', () => {
+    stubFullscreen(true)
+    const addSpy = vi.spyOn(document, 'addEventListener')
+    const fullscreenAdds = (): number => addSpy.mock.calls.filter(([type]) => type === 'fullscreenchange').length
+
+    const first = useFullscreenActive()
+    const afterFirst = fullscreenAdds()
+    const second = useFullscreenActive()
+    expect(fullscreenAdds(), '多处订阅不重复挂 fullscreenchange').toBe(afterFirst)
+    expect(second).toBe(first)
+
+    Object.defineProperty(document, 'fullscreenElement', { value: document.body, configurable: true })
+    document.dispatchEvent(new Event('fullscreenchange'))
+    expect(first.value).toBe(true)
+    expect(second.value, '两个订阅者看到同一份状态').toBe(true)
+  })
+
+  it('订阅时现读 document：替换能力后立即生效（不在模块加载期缓存）', () => {
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    document.dispatchEvent(new Event('fullscreenchange'))
+    stubFullscreen(true)
+    const active = useFullscreenActive()
+    expect(active.value).toBe(false)
+
+    // 模拟“进入全屏”后不再发事件：新订阅者也立即读到当前状态。
+    Object.defineProperty(document, 'fullscreenElement', { value: document.body, configurable: true })
+    expect(useFullscreenActive().value).toBe(true)
+  })
+
+  it('document 没有事件能力（SSR/极老环境）：不抛错，状态退化常假', () => {
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    Object.defineProperty(document, 'addEventListener', { value: undefined, configurable: true })
+    try {
+      const active = useFullscreenActive()
+      expect(active.value).toBe(false)
+    } finally {
+      // 摘掉自有属性，恢复原型上的 addEventListener。
+      delete (document as unknown as Record<string, unknown>).addEventListener
+    }
   })
 })

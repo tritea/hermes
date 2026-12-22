@@ -55,6 +55,9 @@ type fakeStore struct {
 	// 票 68：查询错误注入（降级用例）。
 	webRowErr    error
 	hookRowsErr2 error
+	// 票 71 重验：按接入码 ID 模拟已撤销/过期（该接入码的行不出现在
+	// ListHookRowsBySessionKey 的结果里）。
+	revokedTokens map[string]bool
 }
 
 // FollowRowIDOfLocal 是详情读取本机行跟随行 ID 的记录型假实现（票 65）。
@@ -64,7 +67,8 @@ func (f *fakeStore) FollowRowIDOfLocal(_ context.Context, _, _ string) (string, 
 }
 
 // ListHookRowsBySessionKey 返回预置的 hooks 行清单（票 67 的 interject 解析
-// 假实现；清单已按“最新在前”预置）。
+// 假实现；清单已按“最新在前”预置）。票 71 重验：过滤 revokedTokens 里
+// 已撤销/过期的接入码的行，与真仓储的 JOIN 条件同语义。
 func (f *fakeStore) ListHookRowsBySessionKey(_ context.Context, _, _ string) ([]model.ClaudeSession, error) {
 	f.hookRowsCalls++
 	if f.hookRowsErr != nil {
@@ -73,7 +77,17 @@ func (f *fakeStore) ListHookRowsBySessionKey(_ context.Context, _, _ string) ([]
 	if f.hookRowsErr2 != nil {
 		return nil, f.hookRowsErr2
 	}
-	return f.hookRows, nil
+	if len(f.revokedTokens) == 0 {
+		return f.hookRows, nil
+	}
+	kept := make([]model.ClaudeSession, 0, len(f.hookRows))
+	for i := range f.hookRows {
+		if f.revokedTokens[f.hookRows[i].APITokenID] {
+			continue
+		}
+		kept = append(kept, f.hookRows[i])
+	}
+	return kept, nil
 }
 
 // GetWebRowOfLocal 票 68：返回预置的网页行，没有回 ErrNotFound。
@@ -119,14 +133,15 @@ func (f *fakeStore) ListHookSubAgentRows(_ context.Context, _ string) ([]model.C
 }
 
 // ListHookMainRows 票 68 审查第 4 条：返回预置的 hooks 主行（缺省回退到
-// unlinkedRows/linkedRows 的合集并按 last_event_at 最新在前，方便既有用例）。
+// linkedRows/unlinkedRows 与 hookRows 的合集，方便既有用例）。
 func (f *fakeStore) ListHookMainRows(_ context.Context, _ string) ([]model.ClaudeSession, error) {
 	if f.hookMainRows != nil {
 		return f.hookMainRows, nil
 	}
-	all := make([]model.ClaudeSession, 0, len(f.linkedRows)+len(f.unlinkedRows))
+	all := make([]model.ClaudeSession, 0, len(f.linkedRows)+len(f.unlinkedRows)+len(f.hookRows))
 	all = append(all, f.linkedRows...)
 	all = append(all, f.unlinkedRows...)
+	all = append(all, f.hookRows...)
 	return all, nil
 }
 
@@ -444,6 +459,68 @@ func TestGet_Interject_DegradesOnQueryError(t *testing.T) {
 		assert.Contains(t, buf.String(), "level=WARN", "记一条 Warn 日志")
 		assert.Contains(t, buf.String(), "interject")
 	})
+}
+
+// TestGet_Interject_RevokedHookTokenNotInterjectable 票 68 收尾审查：撤销
+// hooks 接入码后，详情的插话块降级 enabled=false（TokenPurposeByID 过滤
+// revoked → 空串 → default 分支）。
+func TestGet_Interject_RevokedHookTokenNotInterjectable(t *testing.T) {
+	store := &fakeStore{
+		detail: &model.ClaudeSessionView{
+			ClaudeSession: model.ClaudeSession{
+				ID: "local-revoked", SessionKey: "key-1", State: model.ClaudeSessionStateRunning,
+			},
+			TokenName:    "",
+			TokenPurpose: "", // 撤销后 TokenPurposeByID 返回空串 → 视图里用途为空
+		},
+		hookRows: []model.ClaudeSession{{ID: "local-other", State: model.ClaudeSessionStateRunning}},
+	}
+	svc := servicessessions.New(servicessessions.Config{
+		Clock:    clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Sessions: store, Instructions: store, Events: store, Holds: store,
+	})
+
+	view, _, err := svc.Get(context.Background(), "u", "local-revoked")
+	require.NoError(t, err)
+	require.NotNil(t, view.Interject)
+	assert.False(t, view.Interject.Enabled, "撤销的 hooks 接入码不可插话")
+	assert.Empty(t, view.Interject.LocalSessionID)
+}
+
+// TestGet_Interject_RevokedHookTokenFollowRowNotInterjectable 票 71 端到端
+// 重验：页面打开的是跟随行（view_only=true）时，撤销 hooks 接入码后
+// interject 块也必须降级 enabled=false（ListHookRowsBySessionKey 只回
+// 仍有效接入码的本机行）。
+func TestGet_Interject_RevokedHookTokenFollowRowNotInterjectable(t *testing.T) {
+	store := &fakeStore{
+		detail: followView("row-follow-revoked", "key-revoked"),
+		hookRows: []model.ClaudeSession{{
+			ID: "local-revoked-hook", APITokenID: "tok-hooks-revoked",
+			SessionKey: "key-revoked", State: model.ClaudeSessionStateRunning,
+		}},
+		revokedTokens: map[string]bool{"tok-hooks-revoked": true},
+	}
+	svc := servicessessions.New(servicessessions.Config{
+		Clock:    clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Sessions: store, Instructions: store, Events: store, Holds: store,
+	})
+
+	view, _, err := svc.Get(context.Background(), "u", "row-follow-revoked")
+	require.NoError(t, err)
+	require.NotNil(t, view.Interject)
+	assert.False(t, view.Interject.Enabled, "撤销 hooks 接入码后跟随行页面不可插话")
+	assert.Empty(t, view.Interject.LocalSessionID)
+	assert.Empty(t, view.Interject.State)
+	assert.Nil(t, view.Interject.HoldUntil)
+	assert.Empty(t, view.Interject.HoldNoticeID)
+
+	// 未撤销（接入码仍有效）时同一路径照常可插话。
+	store.revokedTokens = nil
+	view, _, err = svc.Get(context.Background(), "u", "row-follow-revoked")
+	require.NoError(t, err)
+	require.NotNil(t, view.Interject)
+	assert.True(t, view.Interject.Enabled, "有效的 hooks 接入码照常可插话")
+	assert.Equal(t, "local-revoked-hook", *localIDOf(view.Interject))
 }
 
 // TestGet_Interject_DeletedHookTokenNotInterjectable 接入码已被删除的本机行

@@ -3,16 +3,23 @@
 // 理选取（票 15）。组件只渲染这里的结果，不掺判定分支；输入数组与对象全
 // 程不被改动（不可变约定，单测钉住）。
 import type { AgentProxy, SessionSummary } from '@/api/schema'
+import { conversationDisplayName } from '@/components/conversationName'
 import { formatRelative } from '@/utils/format'
 
-// sessionDisplayName 会话行展示名（与组头/提醒行同一优先级，spec 4.1）：
-// display_name 是后端派生的展示名（标题优先，恒带），直接用它；旧服务端
-// 缺键时本地兜底：title → 项目名 → 会话 ID。
-export function sessionDisplayName(session: SessionSummary): string {
-  if (session.display_name !== '') return session.display_name
-  if (session.title !== undefined && session.title !== '') return session.title
-  if (session.project_name === undefined || session.project_name === '') return session.id
-  return session.project_name
+// sessionDisplayName 会话展示名（票 72 统一规则）：显式标题 → last_prompt
+// （最近一条用户提问，由调用方从详情的 conversation 块传入）→ 原有回退
+// ——display_name 是后端派生的展示名（标题优先，恒带），直接用；旧服务端
+// 缺键时本地兜底：title → 项目名 → 会话 ID。与侧栏行、会话详情同一份规则。
+export function sessionDisplayName(session: SessionSummary, lastPrompt = ''): string {
+  const fallback =
+    session.display_name !== ''
+      ? session.display_name
+      : session.title !== undefined && session.title !== ''
+        ? session.title
+        : session.project_name === undefined || session.project_name === ''
+          ? session.id
+          : session.project_name
+  return conversationDisplayName({ title: session.title, lastPrompt, fallback })
 }
 
 // stateLabelKey 状态徽标的 i18n 键：状态是封闭词汇（running/waiting/idle/

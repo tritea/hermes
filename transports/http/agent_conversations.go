@@ -129,7 +129,8 @@ func nullableID(s string) any {
 	return s
 }
 
-// conversationListItemJSON 拼 GET /agent/conversations 的条目（票 68 §2.1）。
+// conversationListItemJSON 拼 GET /agent/conversations 的条目（票 68 §2.1；
+// 票 72 起带 last_prompt）。
 func conversationListItemJSON(c model.ConversationView) gin.H {
 	return gin.H{
 		"id":               c.ID,
@@ -138,6 +139,7 @@ func conversationListItemJSON(c model.ConversationView) gin.H {
 		"project_name":     c.ProjectName,
 		"title":            c.Title,
 		"display_name":     c.DisplayName,
+		"last_prompt":      c.LastPrompt,
 		"short_key":        c.ShortKey,
 		"sub_agent":        c.SubAgent,
 		"web_session_id":   nullableID(c.WebSessionID),
@@ -153,7 +155,7 @@ func conversationListItemJSON(c model.ConversationView) gin.H {
 // conversationDetailJSON 拼 GET /sessions/{id} 的 conversation 块（票 68
 // §2.3，加主会话补充：没有网页行时 agent_id 按目录覆盖归属反查，仍无助手
 // 覆盖才是 null）：id、agent_id、web_session_id、local_session_id、
-// row_ids、driver。
+// last_prompt、row_ids、driver。
 func conversationDetailJSON(c *model.ConversationView) gin.H {
 	if c == nil {
 		return nil
@@ -167,6 +169,7 @@ func conversationDetailJSON(c *model.ConversationView) gin.H {
 		"agent_id":         nullableID(c.AgentID),
 		"web_session_id":   nullableID(c.WebSessionID),
 		"local_session_id": nullableID(c.LocalSessionID),
+		"last_prompt":      c.LastPrompt,
 		"row_ids":          rowIDs,
 		"driver":           conversationDriverJSON(c.Driver, c.CreatedAt),
 	}
