@@ -168,6 +168,11 @@ const summary = computed(() => {
 
   &__bar {
     align-self: flex-start;
+    // 票 77：条必须封顶（max-width）+ 可压缩（min-width: 0）——收缩适应
+    // 条没有上限时永远取内容宽度，长工具名清单会越过 86% 限宽与 720px
+    // 列撑出横向滚动条，__text 的省略号也永远不生效（条从不被压窄）。
+    max-width: 100%;
+    min-width: 0;
     display: inline-flex;
     align-items: center;
     gap: 7px;

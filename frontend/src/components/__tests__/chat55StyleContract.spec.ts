@@ -231,4 +231,14 @@ describe('票 74 侧栏第二层头部不重复安全区', () => {
     expect(origin).not.toContain('overflow-wrap')
     expect(origin).not.toContain('word-break')
   })
+
+  it('票 77：过程收起条封顶可压缩（长工具名清单不撑破限宽列），省略号随封顶生效', () => {
+    const src = read('components/ChatToolStepsBlock.vue')
+    const bar = src.match(/&__bar\s*\{([^}]*)\}/)?.[1] ?? ''
+    // 收缩适应条没有 max-width 时永远取内容宽度——长摘要越过 86% 限宽与
+    // 720px 列撑出横向滚动条；min-width: 0 让 __text 的省略号真正生效。
+    expect(bar).toContain('max-width: 100%')
+    expect(bar).toContain('min-width: 0')
+    expect(bar).toContain('align-self: flex-start')
+  })
 })
