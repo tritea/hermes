@@ -219,4 +219,16 @@ describe('票 74 侧栏第二层头部不重复安全区', () => {
     expect(zh).toMatch(/chatStepsSeparator: '、'/)
     expect(en).toMatch(/chatStepsSeparator: ', '/)
   })
+
+  it('票 76：补传标注行纵排（--relayed 切 column）、标注小字单行不折（nowrap，无共存换行属性）', () => {
+    const src = read('components/ChatTimelineRow.vue')
+    // jsdom 无布局：带标注的行靠 --relayed 类切纵排（标注在上、正文在下）。
+    const relayed = src.match(/\.session-chat__row--relayed\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(relayed).toContain('flex-direction: column')
+    // 标注小字保持单行：nowrap 是唯一换行口径，不与换行控制属性共存。
+    const origin = src.match(/\.session-chat__origin\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(origin).toContain('white-space: nowrap')
+    expect(origin).not.toContain('overflow-wrap')
+    expect(origin).not.toContain('word-break')
+  })
 })

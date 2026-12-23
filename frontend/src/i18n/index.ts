@@ -23,6 +23,8 @@ import zhCNHoldInterject from '@/i18n/locales/zh-CN.holdInterject'
 import enUSHoldInterject from '@/i18n/locales/en-US.holdInterject'
 import zhCNConversation from '@/i18n/locales/zh-CN.conversation'
 import enUSConversation from '@/i18n/locales/en-US.conversation'
+import zhCNHarnessMarks from '@/i18n/locales/zh-CN.harnessMarks'
+import enUSHarnessMarks from '@/i18n/locales/en-US.harnessMarks'
 
 export type Locale = 'zh-CN' | 'en-US'
 export const locales: Locale[] = ['zh-CN', 'en-US']
@@ -66,6 +68,7 @@ const zhCNExtras: readonly Record<string, unknown>[] = [
   zhCNInterject,
   zhCNHoldInterject,
   zhCNConversation,
+  zhCNHarnessMarks,
 ] as unknown as Record<string, unknown>[]
 const enUSExtras: readonly Record<string, unknown>[] = [
   enUSModel,
@@ -78,6 +81,7 @@ const enUSExtras: readonly Record<string, unknown>[] = [
   enUSInterject,
   enUSHoldInterject,
   enUSConversation,
+  enUSHarnessMarks,
 ] as unknown as Record<string, unknown>[]
 
 export const localeMessages = {

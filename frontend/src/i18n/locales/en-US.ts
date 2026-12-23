@@ -375,8 +375,11 @@ export default {
     // Collapsed tool-step bar (ticket 55, spec decision 65): adjacent tool steps fold into one compact bar summarising the count and the tools; expand to see each step.
     chatStepsSummary: 'Ran {n} steps · {tools}',
     chatStepsSeparator: ', ',
-    // Local-window badge (remote-agent ticket 33): source label next to messages written by the old local window after a takeover and back-filled by the agent; the fork warning is carried by the system-line copy, not the badge.
-    chatLocalWindow: 'Local window',
+    // Local-window relay note (remote-agent ticket 33, repositioned by
+    // ticket 76): a faded small line above messages written by the old local
+    // window after a takeover and back-filled by the agent; the fork warning
+    // is carried by the system-line copy, not this note.
+    chatLocalWindow: 'Relayed from local window',
     // In-chat permission card (remote-agent ticket 09, spec decision 13). Status vocabulary is add-only: pending never renders a decided label; see chatPermissions.ts permDecidedStatusOf.
     chatAwaitingApproval: 'Waiting for approval',
     chatPermTitle: 'Permission request',

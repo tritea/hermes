@@ -380,9 +380,10 @@ export default {
     chatStepsSummary: '已执行 {n} 步 · {tools}',
     // 步骤摘要条里工具名的连接符（审查⑭）：中文顿号、英文逗号。
     chatStepsSeparator: '、',
-    // 本机窗口徽标（remote-agent 票 33）：接管后旧窗口写入、由代理补传的
-    // 消息旁的来源标注；分叉警示以系统行文案承载，不走徽标。
-    chatLocalWindow: '本机窗口',
+    // 本机窗口补传标注（remote-agent 票 33 建、票 76 改位）：接管后旧窗口
+    // 写入、由代理补传的消息，标注是正文上方一行淡色小字；分叉警示以系统
+    // 行文案承载，不走这条标注。
+    chatLocalWindow: '本机窗口补传',
     // 对话内权限审批卡（remote-agent 票 09，spec 决策 13）。状态词汇只增
     // 不改：pending 在模板里不渲染已决策标签；closed vocabulary 见
     // chatPermissions.ts 的 permDecidedStatusOf。

@@ -3,9 +3,11 @@
 // 卡 / 决策痕迹 / 发送回显 / 持久化消息。票 55 的版式——助手回复是页面底
 // 色上的普通文本（不加底色块、限宽、行高放宽）；用户消息是浅色圆角气泡
 // （--bubble-user-bg 配深色字），送达状态移到气泡外；“本轮结束”收敛成末
-// 尾淡色小字，“已停止”保持醒目（警示色小胶囊）。纯展示：判定在
-// chatTimeline，决策提交在面板。
-import { computed } from 'vue'
+// 尾淡色小字，“已停止”保持醒目（警示色小胶囊）。票 76：本机窗口补传标
+// 注挪到正文上方一行淡色小字；user 行里的 CLI 注入标签收敛成安静小字行
+// + 可展开的原文。纯展示：判定在 chatTimeline / chatHarnessMarks，决策
+// 提交在面板。
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ChatPermissionCard from '@/components/ChatPermissionCard.vue'
 import ChatImageBubble from '@/components/ChatImageBubble.vue'
@@ -17,6 +19,8 @@ import { interjectionPending } from '@/components/chatInterjectModel'
 import { instructionNoteKey, sayRouteNoteKey } from '@/components/chatSayRoute'
 import { isStoppedMarker, turnEndOf } from '@/components/chatTimeline'
 import type { TimelineItem } from '@/components/chatTimeline'
+import { parseHarnessMarks } from '@/components/chatHarnessMarks'
+import type { HarnessSegment } from '@/components/chatHarnessMarks'
 import { isImageMessage } from '@/api/images'
 import MarkdownBody from '@/components/MarkdownBody.vue'
 
@@ -90,6 +94,79 @@ const turnEndStopped = computed(() => {
   if (props.item.kind !== 'message') return false
   return turnEndOf(props.item.msg.text)?.stopped === true
 })
+
+// —— CLI 注入标签的收敛（票 76）——
+// HarnessRow 是模板友好的分段行：text 行照走 MarkdownBody；标注行带单行
+// 文案（i18n 在组件层拼）与展开区原文，index 是展开状态在 expandedMarks
+// 里的键（同一消息内按段编号）。
+type HarnessRow =
+  | { kind: 'text'; text: string }
+  | { kind: 'mark'; index: number; line: string; originals: readonly string[] }
+
+// harnessRows 只对持久化的 user 纯文本行生效（票 76）：回显、插话气泡、
+// 流式气泡、图片与 assistant/system 行不做；无标签时返回单个 text 行，
+// 模板走原通道，观感不变。行文案拼完为空串（如空标签提取不出任何原料）
+// 时回退 ideGeneric 兜底文案，不让小字行只剩一个箭头（审查轻5）。
+const harnessRows = computed<readonly HarnessRow[]>(() => {
+  if (props.item.kind !== 'message') return []
+  const msg = props.item.msg
+  if (msg.role !== 'user' || msg.content_type !== 'text') return []
+  const segments = parseHarnessMarks(msg.text)
+  return segments.map((segment, index) =>
+    segment.kind === 'text'
+      ? { kind: 'text', text: segment.text }
+      : {
+          kind: 'mark',
+          index,
+          line: markLine(segment) || t('chatHarnessMarks.ideGeneric'),
+          originals: segment.originals,
+        },
+  )
+})
+
+// hasHarnessMarks 这条消息里有没有标注段：有才走分段渲染，没有整段照旧。
+const hasHarnessMarks = computed(() => harnessRows.value.some((row) => row.kind === 'mark'))
+
+// markLine 标注段的单行文案：解析给的原料（路径/命令/计数）从这里拼进
+// i18n；提不出原料时按票面回退（IDE 打开回退截断原文一行、命令退“命令
+// 输出”、选中省略简报）。
+function markLine(segment: HarnessSegment): string {
+  switch (segment.kind) {
+    case 'ide-open':
+      return segment.file !== null
+        ? t('chatHarnessMarks.ideOpened', { file: segment.file })
+        : segment.fallback
+    case 'ide-select':
+      return segment.brief !== null
+        ? t('chatHarnessMarks.ideSelected', { brief: segment.brief })
+        : t('chatHarnessMarks.ideSelectedPlain')
+    case 'run':
+      if (segment.command !== null) {
+        return segment.hasOutput
+          ? t('chatHarnessMarks.commandRunOutput', { command: segment.command })
+          : t('chatHarnessMarks.commandRun', { command: segment.command })
+      }
+      return t('chatHarnessMarks.commandOutput')
+    case 'notes':
+      // 复数按 count 走（zh 两份同形、en note/notes）；具名 {n} 与复数
+      // 数量都传（vue-i18n v10+ 的 t(key, named, plural) 签名，审查轻4）。
+      return t('chatHarnessMarks.reminders', { n: segment.count }, segment.count)
+    case 'text':
+      return ''
+  }
+}
+
+// expandedMarks 本消息内已展开的标注段（票 76）：组件内 ref、默认收起、
+// 不落库——行实例按消息 seq 键控，展开状态天然随行隔离（与回显 route 标
+// 注同约定）。不可变更新。
+const expandedMarks = ref<ReadonlySet<number>>(new Set<number>())
+
+function toggleHarness(index: number): void {
+  const next = new Set(expandedMarks.value)
+  if (next.has(index)) next.delete(index)
+  else next.add(index)
+  expandedMarks.value = next
+}
 
 function onDecide(body: DecisionBody): void {
   if (props.item.kind === 'card') emit('decide', props.item, body)
@@ -195,12 +272,16 @@ function onRevoke(): void {
     <div
       v-else
       class="session-chat__row"
-      :class="`session-chat__row--${isStoppedMarker(props.item.msg) ? 'system' : props.item.msg.role}`"
+      :class="[
+        `session-chat__row--${isStoppedMarker(props.item.msg) ? 'system' : props.item.msg.role}`,
+        { 'session-chat__row--relayed': props.item.msg.origin === 'local_window' },
+      ]"
       data-testid="chat-message"
       :data-seq="props.item.msg.seq"
       :data-role="props.item.msg.role"
     >
-      <!-- 本机窗口徽标（票 33）：接管后旧窗口写入、由代理补传的消息。 -->
+      <!-- 本机窗口补传标注（票 33 建、票 76 改位）：接管后旧窗口写入、由
+           代理补传的消息——正文上方一行淡色小字，不再占行内一列。 -->
       <span v-if="props.item.msg.origin === 'local_window'" class="session-chat__origin" data-testid="chat-origin-local">
         {{ t('sessions.chatLocalWindow') }}
       </span>
@@ -215,13 +296,62 @@ function onRevoke(): void {
         </svg>
         {{ t('sessions.chatStoppedMarker') }}
       </span>
-      <!-- 助手回复：页面底色上的普通文本（票 55：不加底色块）。 -->
-      <MarkdownBody
-        v-else-if="props.item.msg.role !== 'system'"
-        class="session-chat__bubble"
-        :class="{ 'session-chat__bubble--assistant': props.item.msg.role === 'assistant' }"
-        :text="props.item.msg.text"
-      />
+      <!-- user 正文（票 76）：CLI 注入标签收敛成安静小字行 + 可展开的原文
+           （展开区纯文本插值，原文走 Vue 的转义通道、不进 HTML 绑定）；
+           无标签时整段照走原通道，观感不变。 -->
+      <template v-else-if="props.item.msg.role !== 'system'">
+        <template v-if="hasHarnessMarks">
+          <template v-for="(row, rowIndex) in harnessRows" :key="rowIndex">
+            <MarkdownBody v-if="row.kind === 'text'" class="session-chat__bubble" :text="row.text" />
+            <div v-else class="session-chat__harness">
+              <button
+                type="button"
+                class="session-chat__harness-bar"
+                :aria-expanded="expandedMarks.has(row.index) ? 'true' : 'false'"
+                :title="row.line"
+                data-testid="chat-harness-toggle"
+                @click="toggleHarness(row.index)"
+              >
+                <span class="session-chat__harness-text">{{ row.line }}</span>
+                <!-- 内联 SVG 箭头（票 55：不引入图标库），旋转同 ChatToolStepsBlock。 -->
+                <svg
+                  class="session-chat__harness-chev"
+                  :class="{ 'session-chat__harness-chev--open': expandedMarks.has(row.index) }"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M3.5 6 8 10.5 12.5 6" />
+                </svg>
+              </button>
+              <!-- 展开区：原文纯文本插值（多段间画分隔线），淡底圆角块。 -->
+              <div
+                v-if="expandedMarks.has(row.index)"
+                class="session-chat__harness-body"
+                data-testid="chat-harness-body"
+              >
+                <div
+                  v-for="(original, originalIndex) in row.originals"
+                  :key="originalIndex"
+                  class="session-chat__harness-orig"
+                >{{ original }}</div>
+              </div>
+            </div>
+          </template>
+        </template>
+        <!-- 无标注的正文：user 走气泡、assistant 走页面底色上的普通文本
+             （票 55：不加底色块）——与票 76 之前的渲染一致。 -->
+        <MarkdownBody
+          v-else
+          class="session-chat__bubble"
+          :class="{ 'session-chat__bubble--assistant': props.item.msg.role === 'assistant' }"
+          :text="props.item.msg.text"
+        />
+      </template>
       <!-- “本轮结束”系统行（票 34/39）：末尾一行淡色小字；用户主动停止的
            轮次保持醒目；原文进悬浮 title；带错误附言与格式不明的行不收敛
            （错误要完整可读），走原 markdown 通道。 -->
@@ -361,17 +491,111 @@ function onRevoke(): void {
   }
 }
 
-// 本机窗口徽标（票 33）：来源提示，弱化呈现。
+// 本机窗口补传标注（票 33 建、票 76 改位）：正文上方一行淡色小字，不再
+// 占行内一列——去 pill 的边框与底色，单行不折（nowrap 是有效属性，别与
+// 换行控制属性共存，审查轻3）；随行版式对齐（user 右、assistant 左、
+// system 居中见 --relayed）。
 .session-chat__origin {
   flex: none;
-  align-self: center;
-  padding: 1px var(--sp-2);
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--ink-3);
   font-size: var(--fs-12);
+  color: var(--ink-3);
   white-space: nowrap;
+}
+
+// 带补传标注的行纵排（票 76）：标注行在上、正文在下；无标注的行版式不变
+// （jsdom 无布局，组件用例按这个类名钉版式契约）。
+.session-chat__row--relayed {
+  flex-direction: column;
+  align-items: flex-start;
+  row-gap: 2px;
+
+  &.session-chat__row--user {
+    align-items: flex-end;
+  }
+
+  &.session-chat__row--system {
+    align-items: center;
+  }
+}
+
+// CLI 注入标签的收敛行（票 76）：安静小字行 + 展开箭头——视觉语言与
+// ChatToolStepsBlock 的收起条同族（--fs-12、--ink-3、chevron 旋转），但
+// 不带描边底条（比过程组更安静：它是这条消息的附注，不是一组过程）。
+.session-chat__harness {
+  min-width: 0;
+  max-width: 82%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.session-chat__harness-bar {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0;
+  font-size: var(--fs-12);
+  color: var(--ink-3);
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease);
+
+  &:hover {
+    color: var(--ink-2);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+}
+
+.session-chat__harness-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-chat__harness-chev {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  // 可读性下限（票 55 审查⑬同口径）：不浅于第三档灰。
+  color: var(--ink-3);
+  transition: transform var(--dur) var(--ease);
+
+  &--open {
+    transform: rotate(180deg);
+  }
+}
+
+// 展开区：淡底圆角块，原文纯文本插值（走 Vue 的转义通道）；多段
+// 原文之间画分隔线（系统提示注记逐段展示）。
+.session-chat__harness-body {
+  max-width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--fs-12);
+}
+
+.session-chat__harness-orig {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+
+  & + & {
+    border-top: 1px solid var(--border);
+    padding-top: var(--sp-2);
+  }
 }
 
 // 流式中的气泡（票 08）的打字光标挂在面板的行包装上；这里只管终稿。
