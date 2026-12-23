@@ -14,6 +14,10 @@ folders:                                    # 白名单目录（本机权威）�
 max_sessions: 3                             # 并发会话上限（默认 3）；机器吃紧时调小
 claude_path: "claude"                       # claude 可执行文件（默认 PATH 里的 claude）；不在 PATH 时写绝对路径
 
+# ===== 会话行为（票 75；整段不写 = idle_exit_minutes 取默认 10） =====
+sessions:
+  idle_exit_minutes: 10  # 一轮结束后空闲多少分钟自动退场：关 stdin 让 claude 进程干净退出（exit 0），行保持空闲、不标“已结束”，下一条消息自动续开（付一次 CLI 启动成本，约 3.5 秒）；0 = 关闭该功能，进程保持常驻（既有行为）；负数按 0 处理
+
 # ===== 标准安全档（以下全部是默认值；按需修改，不需要的键可以删掉） =====
 security:
   mode: standard                            # off=拒绝一切远程指令 | observe=只读 | standard=默认 | strict=红色一律禁止

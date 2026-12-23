@@ -86,6 +86,11 @@ const (
 	SessionStateError    = "error"
 )
 
+// session.state exited 的退场原因封闭词汇（票 75，只增不改）：idle = 一轮
+// 结束后空闲到点的自动退场。缺省（帧不带 reason）= 用户结束/崩溃等既有语
+// 义。老服务器忽略未知字段；老代理不带 reason，行为不变。
+const SessionExitReasonIdle = "idle"
+
 // 消息来源标注的封闭词汇（票 33，只增不改）：local_window 是接管后被本机
 // 旧窗口写入、由代理的 transcript 监视补传到网页的消息。服务器校验封闭词
 // 汇，落 agent_messages.origin 列；网页据此渲染“本机窗口”徽标。
@@ -138,9 +143,14 @@ type Frame struct {
 	// 按行回挂上传。
 	SessionRowID string `json:"session_row_id,omitempty"`
 	State        string `json:"state,omitempty"` // session.state 的状态（封闭词汇）
-	Cwd          string `json:"cwd,omitempty"`   // session.start 的工作目录（白名单校验后）
-	Text         string `json:"text,omitempty"`  // session.start 首条消息 / message.send 文本
-	Fork         bool   `json:"fork,omitempty"`  // session.resume 的分叉标记（ADR-0014）
+	// Reason 是 session.state exited 的退场原因（票 75，可选，封闭词汇见
+	// SessionExitReason*）：只随 exited 帧出现，idle = 空闲自动退场——服务
+	// 器把行收敛为 idle（不写 ended_at、不发“已结束”事件）。缺省不带 =
+	// 既有语义（用户结束/崩溃），行收敛 ended。
+	Reason string `json:"reason,omitempty"`
+	Cwd    string `json:"cwd,omitempty"`  // session.start 的工作目录（白名单校验后）
+	Text   string `json:"text,omitempty"` // session.start 首条消息 / message.send 文本
+	Fork   bool   `json:"fork,omitempty"` // session.resume 的分叉标记（ADR-0014）
 	// ImportHistory 是 resume 帧的历史回填标记（票 20，spec 决策 32）：目标
 	// 行当前没有任何 agent 消息时置 true，代理据此读取本机 transcript 把
 	// user/assistant 历史回填上传；行上已有消息不带（幂等：重复 resume 不

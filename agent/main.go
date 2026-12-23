@@ -218,6 +218,9 @@ func run() int {
 		Models: cfg.Models,
 		// 票 69：收件箱快路。InboxDir 留空用缺省 ~/.hermes-agent/inbox。
 		InboxAccept: inboxAccept,
+		// 票 75：空闲退场时限（sessions.idle_exit_minutes，默认 10 分钟；
+		// 0 = 关闭该功能，进程保持常驻）。
+		IdleExit: time.Duration(cfg.Sessions.IdleExitMinutes) * time.Minute,
 	})
 	manager.cfg.Security.PauseFile = pauseFile
 

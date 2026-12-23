@@ -125,7 +125,7 @@ queued ──▶ delivered   被某次事件带走
 
 会话列表与详情的 `state` 在读视图层按事实校正（票 06）：有 pending 请求就是 `waiting`、`ended_at` 非空就是 `ended`、存值 `waiting` 且已无 pending 就是 `running`，其余照存值——校正只影响回应，不改库里的状态机，也不发事件（决策热路径不回写状态、SessionEnd 只记时间点，读端点按同一份事实给出可信状态）。
 
-**两套状态机（票 68）**：同一列 `state` 对两类行含义不同。本机行的 `running`/`waiting`/`idle` 由 hook 事件推进（UserPromptSubmit→running、PermissionRequest→waiting、Stop/StopFailure→idle，SessionEnd 只记 `ended_at`），表示电脑上的窗口在干什么；网页行的 `running`/`idle`/`ended` 由远程助手上报的 `session.state` 推进（spawning/running→running、idle→idle、exited/error→ended；代理下线把未结束的行标 `ended`），表示网页这边的进程在干什么。读取层把两行各自校正后的状态合成**谁在驱动**：电脑上在跑（`local_running`）、电脑上在等你回话（`local_waiting`，值守挂起中）、网页上在跑（`web_running`）、没在跑（`none`），同时成立时按 `web_running` > `local_waiting` > `local_running` > `none` 取一个；判定细节与已知限制见 `api.md` §7.2。
+**两套状态机（票 68）**：同一列 `state` 对两类行含义不同。本机行的 `running`/`waiting`/`idle` 由 hook 事件推进（UserPromptSubmit→running、PermissionRequest→waiting、Stop/StopFailure→idle，SessionEnd 只记 `ended_at`），表示电脑上的窗口在干什么；网页行的 `running`/`idle`/`ended` 由远程助手上报的 `session.state` 推进（spawning/running→running、idle→idle、exited/error→ended；代理下线把未结束的行标 `ended`），表示网页这边的进程在干什么；票 75 起 `exited` 带 `reason=idle`（空闲自动退场，进程短进程化）收敛为 `idle` 而不是 `ended`——不写 `ended_at`，行留在“打开着的对话”组。读取层把两行各自校正后的状态合成**谁在驱动**：电脑上在跑（`local_running`）、电脑上在等你回话（`local_waiting`，值守挂起中）、网页上在跑（`web_running`）、没在跑（`none`），同时成立时按 `web_running` > `local_waiting` > `local_running` > `none` 取一个；判定细节与已知限制见 `api.md` §7.2。
 ### 2.4 用户状态
 `pending` 在验证码验证通过后变为 `active`。管理员可以在 `active` 与 `disabled` 之间切换。被停用的用户不能登录，其 API Token 立即失效。停用用户时，该用户正在挂起的调用立即回空回应，对应的请求转入 `abandoned`。
 ## 3. 核心流程

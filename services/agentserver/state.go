@@ -66,6 +66,16 @@ func (s *Service) handleSessionState(ctx context.Context, tok model.APIToken, fr
 		existing = row
 		prior = row.State
 	}
+	// 票 75：空闲退场的 exited 收敛为 idle——不写 ended_at、不发“已结束”
+	// 事件（shouldNotifySessionEnded 只对 next=ended 发布），行照常留在“打
+	// 开着的对话”组；下一条消息走既有的自动续开（票 10 场景 C）。老代理不
+	// 带 reason、reason 缺省或未知值都走上面的普通映射（ended），行为不变。
+	// 票 75 审查：已被用户/服务器结束的行（prior=ended）不被迟到的空闲退
+	// 场帧复活（也覆盖重放帧）。
+	if idleExitConverged(frame.State, frame.Reason) && prior != model.ClaudeSessionStateEnded {
+		rowState = model.ClaudeSessionStateIdle
+		ended = false
+	}
 	var endedAt *time.Time
 	if ended {
 		t := s.clock.Now()
@@ -265,4 +275,11 @@ func mapAgentSessionState(state string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// idleExitConverged 报告一帧 exited 是否为空闲退场（票 75）：state 恰为
+// exited 且 reason 恰为 idle 才收敛；其余 reason（缺省/未知值）按老语义
+// ended——未知值不当 idle 处理，宁可多结束不误留。
+func idleExitConverged(frameState, reason string) bool {
+	return frameState == SessionStateExited && reason == SessionExitReasonIdle
 }

@@ -73,6 +73,11 @@ type SessionConfig struct {
 	// RelaunchExitGrace 是“切换模型时等旧进程退出”的上限（票 58 的测试缝）：
 	// 零值用 DefaultRelaunchExitGrace（10 秒）；到点 Kill 再继续。
 	RelaunchExitGrace time.Duration
+	// IdleExit 是一轮 result 后空闲退场的时限（票 75）：0 = 关闭该功能（保
+	// 持常驻）——零值语义留给直连构造 SessionConfig 的测试；生产由
+	// loadConfig 落默认（sessions.idle_exit_minutes，默认 10 分钟）。计时经
+	// cfg.Clock 取（测试注入假时钟确定性推进）。负数同关闭。
+	IdleExit time.Duration
 	// Models 是可选模型与推理强度清单（票 58）：零值 = 内置默认（档位
 	// haiku/sonnet/opus、四档推理强度、清单含“默认”项）。
 	Models ModelsConfig
@@ -197,9 +202,22 @@ type managedSession struct {
 	// 规则）：收尾 result 只有带着证据才改写成白话“已停止”行——只请求未
 	// 生效的 result 原样保留。m.mu 内访问。
 	stopMarkerSeen bool
-	// exiting 标记进程已退出、会话正在排空/收尾（票 42）：此时到达的权限
-	// 请求就地拒绝，不再转发成注定超时的审批卡。m.mu 内访问。
+	// exiting 标记“本进程已到终局”：进程退出后的排空/收尾（票 42，此时到
+	// 达的权限请求就地拒绝，不再转发成注定超时的审批卡），以及票 75 空闲
+	// 退场看门狗关 stdin 后的窗口（stdin 已关、进程未及真正退出）——这个
+	// 窗口里到达的 message.send 按“无存活进程”自动续开，不写必死的 stdin。
+	// m.mu 内访问。
 	exiting bool
+	// exitReason 是本次进程退出的定性（票 75，取值 agentserver 的
+	// SessionExitReason*）：空闲退场 = idle，随收尾的 exited 帧带出（服务
+	// 器据此把行收敛为 idle 而不是 ended）；空串 = 既有语义（用户结束/崩溃
+	// 等），帧不带 reason。看门狗在锁内置位，handleStop 清空（用户结束优
+	// 先）。m.mu 内访问。
+	exitReason string
+	// idleGen 是空闲退场计时的代次（票 75）：result 边界每次启动计时 +1，
+	// 用户点结束也 +1 作废挂起计时；看门狗到点核对代次，不一致即弃权。
+	// m.mu 内访问。
+	idleGen int
 	// batch 是待上传的消息（按轮合帧）。
 	batch []agentserver.IncomingMessage
 	// perms 是等待服务器决策的权限转发（票 03）：按 tool_use_id 关联，
@@ -608,6 +626,14 @@ func (m *SessionManager) spawnAndRun(frame agentserver.Frame, kind, firstMessage
 	m.sessions[frame.SessionRowID] = sess
 	m.mu.Unlock()
 	m.reportState(sess, stateSpawning)
+	// 票 75 审查：无首条消息的 resume/fork 停在 spawning 等第一条输入——
+	// “复制一份继续/在电脑上继续”拉起后没人发话的进程最能空闲，同样起空
+	// 闲计时（到点无人发话就退场，行保持空闲；首条输入一到计时自然让位）。
+	if sess.awaitingFirstInput {
+		m.mu.Lock()
+		m.scheduleIdleExitLocked(sess)
+		m.mu.Unlock()
+	}
 	// 票 64：同步 + 起监视器 + 会话循环在同一协程里串行（同步先于一切事件
 	// 上传；监视器从同步偏移起，没有盲窗）。
 	go m.startFollow(sess, firstMessage, frame.ImportHistory)
@@ -631,6 +657,32 @@ func (m *SessionManager) tryAutoResume(frame agentserver.Frame) bool {
 	return true
 }
 
+// resumeForSend 是“行上没有存活进程”的发话路径（票 10 场景 C；票 75 审查
+// 起空闲退场的窗口同样走这里）：等本行上一个进程真正退出并记下退出时刻
+// （票 64 的归因材料），过活跃守卫，再按帧上的 cwd 原地 --resume 自动续开
+// 后投递；帧缺 cwd（旧服务器帧）回 unknown_session。
+func (m *SessionManager) resumeForSend(frame agentserver.Frame) {
+	// 票 64：先等本行上一个进程真正退出并记下退出时刻（单写者；守卫的
+	// 归因材料——只靠监视器下一拍来记，结束后立刻再发会被误拒）。
+	m.awaitRowExit(frame.SessionRowID)
+	// 票 64 守卫 (A)：自动续开前判“本机窗口可能正在写”，命中回
+	// session_active_locally（再起一个进程会坏记录）。
+	if m.autoResumeBlocked(frame) {
+		m.SendFrame(agentserver.Frame{
+			Type:         agentserver.FrameError,
+			Error:        agentserver.AgentRejectSessionActiveLocally,
+			Received:     frame.Type,
+			SessionRowID: frame.SessionRowID,
+			Message:      takeoverActiveReason,
+		})
+		return
+	}
+	if m.tryAutoResume(frame) {
+		return
+	}
+	m.sessionError(frame, "unknown_session")
+}
+
 // handleMessageSend 处理 message.send：spawning 排队、running/idle 直写
 // （idle 的直写就是下一轮的开始）、无存活进程时先试自动续开（票 10 场景
 // C）：帧带 cwd（服务器侧会话行的权威数据）就按原会话 --resume 重启进程
@@ -641,25 +693,19 @@ func (m *SessionManager) handleMessageSend(frame agentserver.Frame) {
 	sess, ok := m.sessions[frame.SessionRowID]
 	if !ok {
 		m.mu.Unlock()
-		// 票 64：先等本行上一个进程真正退出并记下退出时刻（单写者；守卫的
-		// 归因材料——只靠监视器下一拍来记，结束后立刻再发会被误拒）。
-		m.awaitRowExit(frame.SessionRowID)
-		// 票 64 守卫 (A)：自动续开前判“本机窗口可能正在写”，命中回
-		// session_active_locally（再起一个进程会坏记录）。
-		if m.autoResumeBlocked(frame) {
-			m.SendFrame(agentserver.Frame{
-				Type:         agentserver.FrameError,
-				Error:        agentserver.AgentRejectSessionActiveLocally,
-				Received:     frame.Type,
-				SessionRowID: frame.SessionRowID,
-				Message:      takeoverActiveReason,
-			})
-			return
+		m.resumeForSend(frame)
+		return
+	}
+	// 票 75 审查：空闲退场的窗口里（看门狗已关 stdin、进程还没真正退出、
+	// 收尾还没跑）到达的消息不写必死的 stdin——按“无存活进程”收：摘出会
+	// 话表，等退出、过守卫、自动续开。idle 轮间与“等首条输入”的 spawning
+	// 都适用（两者正是计时会启动的状态）。
+	if sess.exiting && (sess.state == stateIdle || sess.awaitingFirstInput) {
+		if m.sessions[frame.SessionRowID] == sess {
+			delete(m.sessions, frame.SessionRowID)
 		}
-		if m.tryAutoResume(frame) {
-			return
-		}
-		m.sessionError(frame, "unknown_session")
+		m.mu.Unlock()
+		m.resumeForSend(frame)
 		return
 	}
 	switch sess.state {
@@ -751,6 +797,10 @@ func (m *SessionManager) handleStop(frame agentserver.Frame) {
 	if ok {
 		// 票 58：用户要停，不再重启——收尾时走原退出路径。
 		sess.relaunch = nil
+		// 票 75：用户点结束优先于空闲计时——作废挂起的空闲计时、清掉已定
+		// 性的退场原因，此后收尾按老语义上报（行收敛已结束）。
+		sess.idleGen++
+		sess.exitReason = ""
 		m.requestStopLocked(sess) // 票 39：running/spawning 轮置位（见 stopmarker.go）
 	}
 	m.mu.Unlock()
@@ -1114,6 +1164,11 @@ func (m *SessionManager) handleEvent(sess *managedSession, ev claudeEvent) {
 	if ev.Type == "result" {
 		queued = sess.queue
 		sess.queue = nil
+		// 票 75：干净的轮边界才启动空闲退场计时——刚放行了队列消息的边界
+		// 不算，那些消息马上开新一轮，由它们自己的 result 重新计时。
+		if len(queued) == 0 {
+			m.scheduleIdleExitLocked(sess)
+		}
 	}
 	rowID := sess.rowID
 	claudeSID := sess.claudeSID
@@ -1487,6 +1542,8 @@ func (m *SessionManager) finishSession(sess *managedSession) {
 	claudeSID := sess.claudeSID
 	batch := sess.batch
 	sess.batch = nil
+	// 票 75：退场定性在锁内取走（空闲退场的 exited 随帧带 reason=idle）。
+	exitReason := sess.exitReason
 	// 票 58：切换模型引起的收尾不是“对话结束”——不删会话、不清“本对话内
 	// 不再询问”（换模型不是用户结束对话）、不上报 exited；冲洗批量后带
 	// 最新 pending 取值原地重启（session_model.go）。
@@ -1507,7 +1564,12 @@ func (m *SessionManager) finishSession(sess *managedSession) {
 	// 的：收尾批次若在退出后冲洗，形态已在 handleEvent 定死）。
 	sess.stopRequested = false
 	sess.stopMarkerSeen = false
-	delete(m.sessions, rowID)
+	// 票 75 审查：只摘除自己——排空上限把收尾拖到自动续开之后时，迟到的
+	// 收尾不得删掉/压制同行的后继会话（行状态归后继，退出也不由它上报）。
+	succeeded := m.sessions[rowID] != sess
+	if !succeeded {
+		delete(m.sessions, rowID)
+	}
 	m.mu.Unlock()
 	// 票 28：对话结束（进程退出且没有紧接着续开）→“本对话内不再询问”的
 	// 记忆自动失效；同一行再次续开会重新询问。
@@ -1515,7 +1577,23 @@ func (m *SessionManager) finishSession(sess *managedSession) {
 	if len(batch) > 0 {
 		m.sendAppend(rowID, batch)
 	}
-	m.reportStateByID(rowID, claudeSID, stateExited)
+	if succeeded {
+		return
+	}
+	m.reportExited(rowID, claudeSID, exitReason)
+}
+
+// reportExited 上报进程退出（票 75 起 reason 可选）：空闲退场带
+// reason=idle（服务器把行收敛 idle 而不是 ended）；缺省与老语义一致（用户
+// 结束/崩溃等，行收敛 ended），不带 reason 字段。
+func (m *SessionManager) reportExited(rowID, claudeSID, reason string) {
+	m.SendFrame(agentserver.Frame{
+		Type:            agentserver.FrameSessionState,
+		SessionRowID:    rowID,
+		ClaudeSessionID: claudeSID,
+		State:           stateExited,
+		Reason:          reason,
+	})
 }
 
 // AnnounceStates 在（重）连接认证通过后重报全部会话状态：断线期间服务器

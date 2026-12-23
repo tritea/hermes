@@ -147,6 +147,39 @@ func TestLoadConfig_TranscriptWatchProbation(t *testing.T) {
 	assert.Equal(t, 2*time.Second, cfg.Security.TranscriptWatchProbation)
 }
 
+// TestLoadConfig_IdleExitMinutes 票 75：sessions.idle_exit_minutes 未写落
+// 默认 10；显式 0 = 关闭该功能（保持常驻）；负数按 0 处理（同样关闭——
+// 不值得为“关掉一个已关闭的功能”拒绝启动整台代理）。
+func TestLoadConfig_IdleExitMinutes(t *testing.T) {
+	// 未写该键：默认 10。
+	cfg, err := loadConfig("", Config{Server: "https://x", Token: "t"})
+	require.NoError(t, err)
+	assert.Equal(t, DefaultIdleExitMinutes, cfg.Sessions.IdleExitMinutes)
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.yaml")
+	write := func(body string) {
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	}
+	// 显式 0：关闭该功能（默认值先落、YAML 覆盖——0 不是“未配置”）。
+	write("server: https://x\ntoken: t\nsessions:\n  idle_exit_minutes: 0\n")
+	cfg, err = loadConfig(path, Config{})
+	require.NoError(t, err)
+	assert.Equal(t, 0, cfg.Sessions.IdleExitMinutes, "显式 0 = 关闭空闲退场")
+
+	// 显式正值：按分钟生效。
+	write("server: https://x\ntoken: t\nsessions:\n  idle_exit_minutes: 3\n")
+	cfg, err = loadConfig(path, Config{})
+	require.NoError(t, err)
+	assert.Equal(t, 3, cfg.Sessions.IdleExitMinutes)
+
+	// 负数：按 0 处理（关闭）。
+	write("server: https://x\ntoken: t\nsessions:\n  idle_exit_minutes: -5\n")
+	cfg, err = loadConfig(path, Config{})
+	require.NoError(t, err)
+	assert.Equal(t, 0, cfg.Sessions.IdleExitMinutes, "负数按 0 处理（关闭）")
+}
+
 // TestDecodeConfig_HooksSection 票 66：hooks.token 与 hooks.token_file 解析；
 // loadRelayConfig 只要求 server，不要求代理 Token；loadConfig 行为不变。
 func TestDecodeConfig_HooksSection(t *testing.T) {

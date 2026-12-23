@@ -17,6 +17,9 @@ import (
 const (
 	DefaultMaxSessions = 3
 	DefaultClaudePath  = "claude"
+	// DefaultIdleExitMinutes 是 sessions.idle_exit_minutes 的默认值（票 75）：
+	// 一轮 result 后空闲 10 分钟自动退场；显式写 0 关闭该功能（保持常驻）。
+	DefaultIdleExitMinutes = 10
 )
 
 // Config 是 hermes-agent 的运行配置。
@@ -33,6 +36,17 @@ type Config struct {
 	// Hooks 是转发 hook 用的接入码配置（票 66）：只上报用途的接入码，与代
 	// 理自己的 token 分开；不参与代理通道认证。
 	Hooks HooksConfig `yaml:"hooks"`
+	// Sessions 是会话行为配置（票 75）：网页这边进程的短进程化。
+	Sessions SessionsConfig `yaml:"sessions"`
+}
+
+// SessionsConfig 是 agent.yaml 的 sessions 段（票 75）：空闲自动退场。
+type SessionsConfig struct {
+	// IdleExitMinutes 是一轮 result 后空闲多少分钟自动退场（关 stdin 让
+	// claude 进程干净退出，下一条消息照常自动续开）。0 = 关闭该功能（进
+	// 程保持常驻，既有行为）；负数按 0 处理（同样关闭——不为“关掉一个已
+	// 关闭的功能”拒绝启动整台代理）。
+	IdleExitMinutes int `yaml:"idle_exit_minutes"`
 }
 
 // HooksConfig 是 agent.yaml 的 hooks 段（票 66）：接入码明文或接入码文件
@@ -50,6 +64,9 @@ func decodeConfig(path string) (Config, error) {
 	cfg := Config{
 		MaxSessions: DefaultMaxSessions,
 		ClaudePath:  DefaultClaudePath,
+		// 票 75：默认值先落、YAML 覆盖——键不写 = 默认 10，显式写 0 才是
+		// “关闭该功能”（与 MaxSessions 的落法同型）。
+		Sessions: SessionsConfig{IdleExitMinutes: DefaultIdleExitMinutes},
 	}
 	if path != "" {
 		raw, err := os.ReadFile(path)
@@ -68,6 +85,10 @@ func decodeConfig(path string) (Config, error) {
 	}
 	if cfg.ClaudePath == "" {
 		cfg.ClaudePath = DefaultClaudePath
+	}
+	// 票 75：负数按 0 处理（关闭）。
+	if cfg.Sessions.IdleExitMinutes < 0 {
+		cfg.Sessions.IdleExitMinutes = 0
 	}
 	// 票 33：transcript 监视间隔未配置时落默认 5s。默认在 loadConfig 落而
 	// 不是 Resolved：0/负数的“关闭”语义必须对直连构造 SessionConfig 的测

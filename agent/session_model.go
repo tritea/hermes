@@ -184,6 +184,11 @@ func (m *SessionManager) relaunchSession(sess *managedSession, plan *relaunchPla
 		sess.pendingEffort = ""
 	}
 	sess.exiting = false
+	// 票 75 审查：重启复位退场定性、作废挂起的空闲计时——复用的会话对象
+	// 上残留的老进程定性不得带进重启后的进程（否则它日后崩溃收尾会被误标
+	// 成空闲退场）。
+	sess.exitReason = ""
+	sess.idleGen++
 	sess.stopRequested = false
 	sess.stopMarkerSeen = false
 	sess.awaitingFirstInput = false
