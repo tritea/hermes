@@ -94,8 +94,11 @@ func (s *Service) RequestStepUpCode(ctx context.Context, userID, sessionID strin
 
 // VerifyStepUpCode 校验验证码。错码累计失败次数，达到上限时烧毁验证码、
 // 锁定账号高危功能并发安全告警邮件；正确时消费验证码、清零计数、给当前
-// 登录会话置解锁到期时间。
-func (s *Service) VerifyStepUpCode(ctx context.Context, userID, sessionID, code string) (StepUpStatus, error) {
+// 登录会话置解锁到期时间。rememberDays 是「N 天内不再要求」的勾选档位
+// （票 78）：1–7 写 now+N*24h（只对本次登录会话有效，重新登录/换设备/
+// 主动上锁后仍要重验），0/缺省维持现状 30 分钟滑动窗，越界由
+// normalizeRememberDays 收敛（>7 归 7、负数按 0）。
+func (s *Service) VerifyStepUpCode(ctx context.Context, userID, sessionID, code string, rememberDays int) (StepUpStatus, error) {
 	if !s.stepUp.Enabled {
 		return StepUpStatus{}, stepUpDisabledError()
 	}
@@ -137,6 +140,9 @@ func (s *Service) VerifyStepUpCode(ctx context.Context, userID, sessionID, code 
 	if !matched {
 		return StepUpStatus{}, s.registerStepUpFailure(ctx, user, row, now)
 	}
+	// 归一化后的记住档位（票 78）：审计里记它与生成的 until，和
+	// registerStepUpFailure 记 attempts 的先例一致。
+	days := normalizeRememberDays(rememberDays)
 	var until time.Time
 	err = s.tx.WithinTx(ctx, func(ctx context.Context) error {
 		consumed, err := s.users.ConsumeEmailCodeByID(ctx, userID, row.ID, model.EmailCodePurposeStepUp, now)
@@ -149,12 +155,22 @@ func (s *Service) VerifyStepUpCode(ctx context.Context, userID, sessionID, code 
 		if err := s.users.ResetUserStepUp(ctx, userID, now); err != nil {
 			return err
 		}
+		// 解锁到期时间（票 78）：勾选记住 N 天时写更远的 now+N*24h，否则
+		// 现状 now+ttl。验证是显式重验，直接写新值（与守卫的只延长不同：
+		// 主动上锁清空后，用户重新勾选的档位照常生效）。
 		until = now.Add(s.stepUp.UnlockTTL)
+		if days > 0 {
+			until = now.Add(time.Duration(days) * 24 * time.Hour)
+		}
 		if err := s.users.SetLoginSessionStepUpVerifiedUntil(ctx, userID, sessionID, until); err != nil {
 			return err
 		}
 		return s.audit.Record(ctx, s.newAuditEntry(ctx, userID, model.AuditAuthStepUpVerified, userID,
-			map[string]any{"session_id": sessionID}))
+			map[string]any{
+				"session_id":    sessionID,
+				"remember_days": days,
+				"until":         until.UTC().Format(time.RFC3339),
+			}))
 	})
 	if err != nil {
 		var serviceErr *services.Error

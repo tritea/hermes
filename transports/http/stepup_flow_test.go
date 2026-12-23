@@ -122,6 +122,42 @@ func TestStepUpFlow_UnlockRelockAndGuardedEndpoints(t *testing.T) {
 	assert.Equal(t, model.CodeStepUpRequired, env.Error.Code)
 }
 
+// TestStepUpFlow_RememberDays78 覆盖线上键名（票 78）：verify 带
+// remember_days: 7 → /status 的 expires_at 距今约 7 天，通过守卫的高危
+// 操作不缩水；不带键的现状路径维持 30 分钟窗口。
+func TestStepUpFlow_RememberDays78(t *testing.T) {
+	k := stepUpKit(t)
+	k.NewUser("stepup-remember@example.com", "password-123")
+
+	// 勾 7 天：expires_at 距今约 7 天（容差吃秒级执行误差）。
+	code := sendStepUpCode(t, k)
+	status, env := k.PostJSON("/api/v1/auth/step-up/verify", map[string]any{"code": code, "remember_days": 7})
+	require.Equal(t, http.StatusOK, status, "%+v", env.Error)
+	st := stepUpStatusOf(t, k)
+	expiresAt, err := time.Parse(time.RFC3339, st["expires_at"].(string))
+	require.NoError(t, err)
+	assert.WithinDuration(t, k.Clock.Now().Add(7*24*time.Hour), expiresAt, time.Second)
+
+	// 通过守卫的高危操作（建接入码）不把记住窗口缩回 30 分钟。
+	status, env = k.PostJSON("/api/v1/tokens", map[string]string{"name": "remembered"})
+	require.Equal(t, http.StatusCreated, status, "%+v", env.Error)
+	st = stepUpStatusOf(t, k)
+	expiresAt, err = time.Parse(time.RFC3339, st["expires_at"].(string))
+	require.NoError(t, err)
+	assert.WithinDuration(t, k.Clock.Now().Add(7*24*time.Hour), expiresAt, time.Second,
+		"守卫续期只延长不缩短：记住窗口不被缩回 30 分钟")
+
+	// 不带 remember_days 的现状路径：显式重验后 expires_at ≈30 分钟。
+	k.Clock.Advance(61 * time.Second)
+	code = sendStepUpCode(t, k)
+	status, env = k.PostJSON("/api/v1/auth/step-up/verify", map[string]string{"code": code})
+	require.Equal(t, http.StatusOK, status, "%+v", env.Error)
+	st = stepUpStatusOf(t, k)
+	expiresAt, err = time.Parse(time.RFC3339, st["expires_at"].(string))
+	require.NoError(t, err)
+	assert.WithinDuration(t, k.Clock.Now().Add(30*time.Minute), expiresAt, time.Second)
+}
+
 // TestStepUpFlow_LockoutStillAllowsStopLoss 覆盖连续输错锁定：5 次错码后
 // 429 step_up_locked（带 retry_after）并发告警邮件；锁定期间读写默认全拦
 // （票 46），但止损照旧可用：权限拒绝与登录/登出免验证。

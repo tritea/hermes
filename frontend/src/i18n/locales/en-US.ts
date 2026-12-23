@@ -581,6 +581,12 @@ export default {
     resendIn: 'Resend in {seconds}s',
     codeLabel: '6-digit code',
     codePlaceholder: 'Enter the 6 digits from the email',
+    // Ticket 78: "skip for N days" checkbox, tiers (1/3/7) and scope note.
+    rememberLabel: 'Do not ask again for N days',
+    rememberDay1: '1 day',
+    rememberDay3: '3 days',
+    rememberDay7: '7 days',
+    rememberHint: 'Applies to this sign-in only (up to 7 days). You will still verify once after signing in again, on another device, or after locking.',
     verify: 'Verify and continue',
     relocked: 'Locked now',
     statusTitle: 'Email security check',

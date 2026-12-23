@@ -132,14 +132,16 @@ export const useStepUpStore = defineStore('stepUp', {
       }
     },
 
-    // verify 提交 6 位验证码；成功后关闭弹窗并让原请求重试。
-    async verify(code: string): Promise<void> {
+    // verify 提交 6 位验证码；成功后关闭弹窗并让原请求重试。rememberDays
+    // 是「N 天内不再要求」的勾选档位（票 78：1/3/7，0=不勾，缺省 0）。
+    // 「0=不带键」的请求体规则只在 endpoints 一处收敛（审查修复轻5）。
+    async verify(code: string, rememberDays = 0): Promise<void> {
       if (this.verifying || this.isLocked()) return
       this.verifying = true
       this.errorKey = ''
       this.errorText = ''
       try {
-        const status = await verifyStepUpCode(code)
+        const status = await verifyStepUpCode(code, rememberDays)
         this.applyStatus(status)
         this.finish(true)
         // 票 46：默认全拦后 403 会停掉长轮询，验证成功要发信号让

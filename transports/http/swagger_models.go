@@ -121,9 +121,13 @@ type EmailRequest struct {
 	Email string `json:"email"`
 }
 
-// StepUpVerifyRequest 是邮箱安全验证的请求体（票 26）。
+// StepUpVerifyRequest 是邮箱安全验证的请求体（票 26；票 78 加可选记住天数）。
 type StepUpVerifyRequest struct {
 	Code string `json:"code" example:"123456"`
+	// RememberDays 是「N 天内不再要求」的档位（票 78，可选）：1–7 在本次
+	// 登录会话内 N 天不再要求；0/缺省维持 30 分钟滑动窗；超过 7 服务端
+	// 收敛为 7，负数按 0；主动上锁后立即失效。
+	RememberDays int `json:"remember_days,omitempty" example:"7"`
 }
 
 // StepUpStatusPayload 是邮箱安全验证状态（票 26）：required 表示服务端

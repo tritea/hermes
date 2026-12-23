@@ -33,6 +33,9 @@ type stepUpHandlers struct {
 
 type stepUpVerifyReq struct {
 	Code string `json:"code" binding:"required"`
+	// RememberDays 可选（票 78）：勾选「N 天内不再要求」的档位 1–7；
+	// 0/缺省维持 30 分钟滑动窗，越界（>7、负数）由服务层收敛。
+	RememberDays int `json:"remember_days"`
 }
 
 // status 返回当前登录的二次验证状态。
@@ -76,12 +79,12 @@ func (h *stepUpHandlers) request(c *gin.Context) {
 // verify 校验验证码并解锁当前登录。
 //
 // @Summary     校验邮箱安全验证码
-// @Description 校验 6 位验证码。通过后当前登录在 30 分钟内可执行高危操作（每次通过守卫滑动续期），返回解锁状态；连续输错达到上限会锁定高危功能并返回 429 step_up_locked。
+// @Description 校验 6 位验证码。通过后当前登录在 30 分钟内可执行高危操作（每次通过守卫滑动续期、只延长不缩短），返回解锁状态；可选 remember_days（票 78）= 1–7 时本次登录内 N 天不再要求（超过 7 收敛为 7，负数按 0；主动上锁立即失效）；连续输错达到上限会锁定高危功能并返回 429 step_up_locked。
 // @Tags        认证
 // @Accept      json
 // @Produce     json
 // @Security    BearerAuth
-// @Param       body body     http.StepUpVerifyRequest true "6 位验证码"
+// @Param       body body     http.StepUpVerifyRequest true "6 位验证码；remember_days 可选记住天数 1–7"
 // @Success     200  {object} httpx.Envelope
 // @Failure     400  {object} httpx.Envelope "validation_failed：验证码不正确、已使用或已过期"
 // @Failure     401  {object} httpx.Envelope "unauthorized"
@@ -92,7 +95,7 @@ func (h *stepUpHandlers) verify(c *gin.Context) {
 	if !bindJSON(c, &req) {
 		return
 	}
-	st, err := h.auth.VerifyStepUpCode(c.Request.Context(), userIDOf(c), sessionIDOf(c), req.Code)
+	st, err := h.auth.VerifyStepUpCode(c.Request.Context(), userIDOf(c), sessionIDOf(c), req.Code, req.RememberDays)
 	if err != nil {
 		writeServiceError(c, h.log, err)
 		return

@@ -36,6 +36,9 @@ const (
 	// StepUpFailWindow 是“连续失败”的滚动窗口：验证码本身 10 分钟有效，
 	// 超过这个窗口的旧失败不再累计。
 	StepUpFailWindow = 10 * time.Minute
+	// StepUpMaxRememberDays 是「N 天内不再要求」的档位上限（票 78 用户拍板
+	// 封顶 7 天）：verify 请求的记住天数超过它一律收敛为它，负数按缺省。
+	StepUpMaxRememberDays = 7
 	// 每地址上限，与现有认证端点同一量级。
 	StepUpRequestsPerIPPerHour = 10
 	StepUpVerifiesPerIPPerHour = 30
@@ -69,6 +72,21 @@ func normalizeStepUpConfig(cfg StepUpConfig) StepUpConfig {
 		cfg.LockDuration = defaultStepUpLockDuration
 	}
 	return cfg
+}
+
+// normalizeRememberDays 收敛 verify 请求的 remember_days（票 78）：勾选
+// 「N 天内不再要求」时本次登录会话的解锁到期写 now+N*24h。0（缺省）维持
+// 现状 30 分钟滑动窗；负数按 0；超过 StepUpMaxRememberDays 收敛为上限
+// （用户拍板封顶 7 天，不提供更长档位）。
+func normalizeRememberDays(days int) int {
+	switch {
+	case days < 0:
+		return 0
+	case days > StepUpMaxRememberDays:
+		return StepUpMaxRememberDays
+	default:
+		return days
+	}
 }
 
 // StepUpEnabled 报告守卫是否生效。
@@ -115,7 +133,8 @@ func (s *Service) StepUpStatus(ctx context.Context, userID, sessionID string) (S
 
 // RequireStepUp 是统一守卫：账号锁定时 429 step_up_locked（带 retry_after），
 // 当前登录未解锁或已过期时 403 step_up_required。通过时把解锁到期时间滑动
-// 续到 now+unlock_ttl——用户连续操作时不会中途重新验证。
+// 续到 now+unlock_ttl——用户连续操作时不会中途重新验证；续期只延长不缩短
+// （票 78），勾选记住 N 天后第一次通过守卫不会把更远的到期缩回 30 分钟。
 func (s *Service) RequireStepUp(ctx context.Context, userID, sessionID string) error {
 	if !s.stepUp.Enabled {
 		return nil
@@ -147,9 +166,11 @@ func (s *Service) RequireStepUp(ctx context.Context, userID, sessionID string) e
 	if session.StepUpVerifiedUntil == nil || !session.StepUpVerifiedUntil.After(now) {
 		return services.NewError(403, model.CodeStepUpRequired, "请先完成邮箱安全验证")
 	}
-	// 滑动续期：每次通过守卫的高危操作都把解锁到期时间延长到 now+ttl。
-	until := now.Add(s.stepUp.UnlockTTL)
-	if err := s.users.SetLoginSessionStepUpVerifiedUntil(ctx, userID, sessionID, until); err != nil {
+	// 滑动续期只延长不缩短（票 78；审查修复改走 CAS 写）：现值更早才写
+	// now+ttl——记住 N 天时现值更晚，写不进去不缩水；lock 已清空（NULL
+	// 不满足比较条件）也写不进去，守卫带旧读值的迟到延长不会撤销主动上锁。
+	// 没有匹配行是正常结果（无需延长或已上锁），不是错误。
+	if err := s.users.ExtendLoginSessionStepUpVerifiedUntil(ctx, userID, sessionID, now.Add(s.stepUp.UnlockTTL)); err != nil {
 		return err
 	}
 	return nil

@@ -586,6 +586,12 @@ export default {
     resendIn: '{seconds} 秒后可重新发送',
     codeLabel: '6 位验证码',
     codePlaceholder: '请输入邮件里的 6 位数字',
+    // 票 78：本次登录内「N 天内不再要求」的勾选、档位（1/3/7）与范围说明。
+    rememberLabel: 'N 天内不再要求',
+    rememberDay1: '1 天',
+    rememberDay3: '3 天',
+    rememberDay7: '7 天',
+    rememberHint: '勾选后本次登录内不再要求验证（最长 7 天）；重新登录、换设备或手动锁定后仍要验证一次。',
     verify: '验证并继续',
     relocked: '已立即锁定',
     statusTitle: '邮箱安全验证',

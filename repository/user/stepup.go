@@ -75,6 +75,22 @@ func (s *Store) SetLoginSessionStepUpVerifiedUntil(ctx context.Context, userID, 
 	return nil
 }
 
+// ExtendLoginSessionStepUpVerifiedUntil 只延长登录的解锁到期时间（票 78
+// 审查修复）：CAS 写入——现值严格小于目标才 UPDATE。NULL 不满足比较条件
+// （SQL 里 NULL < ? 结果为 NULL，不匹配），所以 lock 清空后守卫带旧读值的
+// 迟到延长写不进去，主动上锁不会被静默撤销。没有匹配行（无需延长或已
+// 上锁）视为成功无事发生，不算 not-found。SQLite 与 PostgreSQL 对 NULL
+// 参与比较的语义一致，双方言都吃这条参数化 WHERE。
+func (s *Store) ExtendLoginSessionStepUpVerifiedUntil(ctx context.Context, userID, sessionID string, until time.Time) error {
+	result := dbtx.From(ctx, s.db).Model(&model.LoginSession{}).
+		Where("id = ? AND user_id = ? AND step_up_verified_until < ?", sessionID, userID, until).
+		Update("step_up_verified_until", until)
+	if result.Error != nil {
+		return fmt.Errorf("failed to extend step-up verified until: %w", result.Error)
+	}
+	return nil
+}
+
 // ClearLoginSessionStepUpVerifiedUntil 主动上锁：清空当前登录的解锁态。
 func (s *Store) ClearLoginSessionStepUpVerifiedUntil(ctx context.Context, userID, sessionID string) error {
 	if err := dbtx.From(ctx, s.db).Model(&model.LoginSession{}).

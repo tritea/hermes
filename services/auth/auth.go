@@ -64,6 +64,9 @@ type UserStore interface {
 	ResetUserStepUp(ctx context.Context, userID string, now time.Time) error
 	LockUserStepUp(ctx context.Context, userID string, until, now time.Time) error
 	SetLoginSessionStepUpVerifiedUntil(ctx context.Context, userID, sessionID string, until time.Time) error
+	// ExtendLoginSessionStepUpVerifiedUntil 是守卫滑动续期的只延长 CAS 写
+	// （票 78 审查修复）：现值更早才写，NULL（已主动上锁）不写。
+	ExtendLoginSessionStepUpVerifiedUntil(ctx context.Context, userID, sessionID string, until time.Time) error
 	ClearLoginSessionStepUpVerifiedUntil(ctx context.Context, userID, sessionID string) error
 
 	// 异地登录地区守卫（票 25）：单一可信地区与地区验证失败锁定。

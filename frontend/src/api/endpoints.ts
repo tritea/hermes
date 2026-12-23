@@ -178,11 +178,16 @@ export function requestStepUpCode(): Promise<void> {
   return request({ method: 'POST', path: '/auth/step-up/request', schema: emptyObjectSchema }).then(() => undefined)
 }
 
-export function verifyStepUpCode(code: string): Promise<StepUpStatus> {
+// verifyStepUpCode 提交 6 位验证码（票 78：rememberDays>0 时带可选的
+// remember_days，即「N 天内不再要求」的勾选档位；不勾不带该键，请求体
+// 与现状字节一致——服务端按 0 处理，维持 30 分钟滑动窗）。
+export function verifyStepUpCode(code: string, rememberDays = 0): Promise<StepUpStatus> {
+  const body: Record<string, unknown> = { code }
+  if (rememberDays > 0) body.remember_days = rememberDays
   return request({
     method: 'POST',
     path: '/auth/step-up/verify',
-    body: { code },
+    body,
     schema: stepUpStatusSchema,
   }).then((r) => r.data)
 }

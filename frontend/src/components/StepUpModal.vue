@@ -13,6 +13,14 @@ const code = ref('')
 const now = ref(Date.now())
 let ticker: number | undefined
 
+// 票 78：「N 天内不再要求」勾选与档位（1/3/7，用户拍板封顶 7 天）。默认
+// 不勾——verify 请求与现状完全一致；勾选后出现档位选择，默认最短的
+// 1 天（审查修复轻3：安全功能默认保守，要更长档位用户自己点）。记住
+// 范围只是本次登录会话内（服务端收敛越界档位）。
+const REMEMBER_DAY_CHOICES = [1, 3, 7] as const
+const remember = ref(false)
+const rememberDays = ref<number>(1)
+
 // 弹窗打开期间每秒刷新倒计时；关闭就停，避免常驻计时器。
 watch(
   () => store.modalOpen,
@@ -36,7 +44,11 @@ onBeforeUnmount(() => {
 watch(
   () => store.modalOpen,
   (open) => {
-    if (open) code.value = ''
+    // 每次打开都回到默认态：清空验证码、取消「记住 N 天」勾选（票 78）。
+    if (!open) return
+    code.value = ''
+    remember.value = false
+    rememberDays.value = 1
   },
 )
 
@@ -53,7 +65,8 @@ function send(): void {
 
 function verify(): void {
   if (!canVerify.value) return
-  store.verify(code.value).catch(() => undefined)
+  // 勾选时带勾选档位；不勾传 0（服务端按缺省处理，请求体与现状一致）。
+  store.verify(code.value, remember.value ? rememberDays.value : 0).catch(() => undefined)
 }
 
 function cancel(): void {
@@ -109,6 +122,30 @@ function onShow(show: boolean): void {
           :placeholder="t('stepUp.codePlaceholder')"
           data-testid="step-up-code"
         />
+
+        <!-- 票 78：本次登录内「N 天内不再要求」的勾选与档位（默认不勾）。 -->
+        <div class="step-up-modal__remember">
+          <van-checkbox v-model="remember" shape="round" data-testid="step-up-remember-toggle">
+            {{ t('stepUp.rememberLabel') }}
+          </van-checkbox>
+          <template v-if="remember">
+            <div class="step-up-modal__remember-tiers" data-testid="step-up-remember-tiers">
+              <van-button
+                v-for="days in REMEMBER_DAY_CHOICES"
+                :key="days"
+                size="small"
+                :type="rememberDays === days ? 'primary' : 'default'"
+                :data-testid="`step-up-remember-${days}`"
+                @click="rememberDays = days"
+              >
+                {{ t(`stepUp.rememberDay${days}`) }}
+              </van-button>
+            </div>
+            <p class="step-up-modal__remember-hint" data-testid="step-up-remember-hint">
+              {{ t('stepUp.rememberHint') }}
+            </p>
+          </template>
+        </div>
 
         <p
           v-if="store.errorKey !== '' && store.errorKey !== 'stepUp.lockedError'"
@@ -183,6 +220,23 @@ function onShow(show: boolean): void {
     font-size: var(--fs-13);
     line-height: 1.5;
     color: var(--danger, #dc2626);
+  }
+
+  &__remember {
+    margin-top: var(--sp-2);
+  }
+
+  &__remember-tiers {
+    display: flex;
+    gap: var(--sp-2);
+    margin-top: var(--sp-2);
+  }
+
+  &__remember-hint {
+    margin: var(--sp-2) 0 0;
+    font-size: var(--fs-13);
+    line-height: 1.5;
+    color: var(--ink-3, #9ca3af);
   }
 
   &__actions {

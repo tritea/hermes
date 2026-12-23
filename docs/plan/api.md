@@ -131,7 +131,7 @@
 | `POST /auth/reset-password` | `{token, new_password}` | 204，所有登录全部下线 |
 | `GET /auth/step-up/status` | | `{required, unlocked, expires_at, locked_until, retry_after}` |
 | `POST /auth/step-up/request` | | 202，恒定回应 `{}`，给当前用户邮箱发 6 位一次性验证码 |
-| `POST /auth/step-up/verify` | `{code}` | 200，解锁状态（形态同 status） |
+| `POST /auth/step-up/verify` | `{code, remember_days?}` | 200，解锁状态（形态同 status）；`remember_days` 是「N 天内不再要求」的档位（票 78）：1–7 在本次登录内 N 天不再要求，0/缺省维持 30 分钟滑动窗，超过 7 服务端收敛为 7，负数按 0 |
 | `POST /auth/step-up/lock` | | 204，立即清空当前登录的解锁态 |
 
 - 注册、重发验证码、找回密码三个接口无论邮箱是否存在，回应都一样，避免被用来探测邮箱。
@@ -144,7 +144,8 @@
 云厂商级的二次验证：即使账号密码或登录凭证全部泄漏，操作远程助手、批准权限、创建接入码、修改密码等高危动作都要求当前登录先收一次邮箱验证码并解锁。
 
 - **解锁态绑定当前登录**（`login_sessions.step_up_verified_until`）：换设备、新登录、登出、到期或主动上锁立即失效；refresh 轮换把解锁态原样带到同一登录族的新行，不因续期丢失，也不会被延长。
-- **滑动续期**：`unlock_ttl` 默认 30 分钟；每次通过守卫的高危操作把到期时间延长到“现在 + `unlock_ttl`”。
+- **滑动续期**：`unlock_ttl` 默认 30 分钟；每次通过守卫的高危操作把到期时间延长到“现在 + `unlock_ttl`”，且**只延长不缩短**（票 78：记住 N 天后，第一次通过守卫的操作不会把更远的到期缩回 30 分钟）。
+- **记住 N 天（票 78，spec 决策 85）**：verify 请求可带 `remember_days`（档位 1/3/7，服务端封顶 7 天），勾选后本次**登录会话内**的解锁到期写“现在 + N×24 小时”——闲置超过 30 分钟不再要求重验；重新登录、换设备、refresh 失效或主动上锁后仍要验证一次（不引入跨登录设备记忆）。账号惩罚锁（连续输错的 30 分钟）期间状态视图照旧不显示已解锁，惩罚锁到期后记住窗口自动恢复有效——旧版 `unlock_ttl` 恰等于惩罚锁时长总能“耗过”，记住 N 天后不能，故在此写明。复用 `step_up_verified_until` 列，无迁移；`/status` 的 `expires_at` 原样反映记住窗口。
 - **发码**：`code_ttl` 默认 10 分钟、`resend_cooldown` 默认 60 秒。同一登录重复发码会把上一条未用的验证码作废。验证码只存 Argon2id 散列，明文只出现在邮件里。
 - **失败锁定**：账号级累计失败次数（`users.step_up_fail_count`）在 10 分钟滚动窗口内达到 `max_attempts`（默认 5）时，烧毁当前验证码、把 `users.step_up_locked_until` 置为“现在 + `lock_duration`”（默认 30 分钟）、发安全告警邮件，并返回 429 `step_up_locked` + `meta.retry_after`。锁定期间禁止发码与验证；计数与锁定状态落库，服务重启不丢失。到期后自动恢复。
 - **受守卫保护的端点**（认证之后、业务处理之前拦截）：

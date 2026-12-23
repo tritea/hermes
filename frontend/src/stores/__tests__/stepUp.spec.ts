@@ -54,7 +54,22 @@ describe('stepUp store', () => {
     expect(store.modalOpen).toBe(false)
     expect(store.unlocked).toBe(true)
     expect(store.expiresAt).toBe(unlockedStatus.expires_at)
-    expect(endpoints.verifyStepUpCode).toHaveBeenCalledWith('123456')
+    // 票 78：rememberDays 缺省 0，端点层据此不带 remember_days 键。
+    expect(endpoints.verifyStepUpCode).toHaveBeenCalledWith('123456', 0)
+  })
+
+  // 票 78：档位原样传给接口（0=不勾，端点层据此不带 remember_days 键）。
+  it('verify 把记住档位原样传给接口（0=不勾）', async () => {
+    const store = useStepUpStore()
+    vi.mocked(endpoints.verifyStepUpCode).mockResolvedValue(unlockedStatus)
+    store.begin(new ApiError(403, 'step_up_required', '请先完成邮箱安全验证'))
+
+    await store.verify('123456')
+    expect(endpoints.verifyStepUpCode).toHaveBeenCalledWith('123456', 0)
+
+    vi.mocked(endpoints.verifyStepUpCode).mockClear()
+    await store.verify('123456', 7)
+    expect(endpoints.verifyStepUpCode).toHaveBeenCalledWith('123456', 7)
   })
 
   // 票 46：默认全拦后长轮询也会因 403 停下，验证成功要发出接线信号让
